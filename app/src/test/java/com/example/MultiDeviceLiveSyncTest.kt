@@ -533,7 +533,8 @@ class MultiDeviceLiveSyncTest {
             stockQty = 30,
             mrp = 680.0,
             sellingPrice = 600.0,
-            purchaseCost = 560.0
+            purchaseCost = 560.0,
+            trayCount = 20
         )
         val variant = com.example.data.model.ProductVariantEntity(
             id = "VAR-RECALC-1",
@@ -598,7 +599,8 @@ class MultiDeviceLiveSyncTest {
             stockQty = 5,
             mrp = 640.0,
             sellingPrice = 600.0,
-            purchaseCost = 550.0
+            purchaseCost = 550.0,
+            trayCount = 20
         )
         val shop = com.example.data.model.ShopEntity(
             id = shopId,

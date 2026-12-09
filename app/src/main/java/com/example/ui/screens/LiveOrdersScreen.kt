@@ -260,9 +260,9 @@ fun LiveOrdersScreen(
                                     liveSnapshotStatus.ordersLive ->
                                         "SnapshotListener Live • Auto-updating orders"
                                     googleSheetsWorkbook != null ->
-                                        "Firestore Live + Google Sheet '${googleSheetsWorkbook?.spreadsheetTitle}'"
+                                        "Firestore Live + Sheet Webhook '${googleSheetsWorkbook?.spreadsheetTitle}'"
                                     else ->
-                                        "Firestore Live + Connect Google Sheet"
+                                        "Firestore Live • Optional Sheet Webhook"
                                 },
                                 fontSize = 11.sp,
                                 color = PureWhite.copy(alpha = 0.82f),
@@ -573,7 +573,7 @@ fun LiveOrdersScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "New orders submitted by delivery staff signed into Google sync live across phones.",
+                            text = "New orders confirmed by delivery staff sync live via Firestore & Apps Script Webhook across phones.",
                             fontSize = 12.5.sp,
                             color = SecondaryMuted,
                             textAlign = TextAlign.Center

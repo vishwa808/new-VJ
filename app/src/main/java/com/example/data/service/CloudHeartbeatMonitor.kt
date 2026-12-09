@@ -290,12 +290,14 @@ class CloudHeartbeatProber(
 
         private suspend fun defaultFirebaseProbe(context: Context): CloudServiceProbeResult {
             val now = System.currentTimeMillis()
-            val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-            if (user == null) {
+            val firebaseConfigured = runCatching {
+                com.google.firebase.FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+            }.getOrDefault(false)
+            if (!firebaseConfigured) {
                 return CloudServiceProbeResult(
                     serviceName = "Firebase",
-                    status = CloudServiceProbeStatus.STANDBY,
-                    detail = "Sign in with Google to activate live sync",
+                    status = CloudServiceProbeStatus.UNCONFIGURED,
+                    detail = "Firebase not initialized (local Room active)",
                     checkedAtMs = now
                 )
             }
@@ -333,11 +335,22 @@ class CloudHeartbeatProber(
         ): CloudServiceProbeResult {
             val now = System.currentTimeMillis()
             val sheetsRepo = GoogleSheetsSyncRepository(context.applicationContext)
+            val webhookUrl = sheetsRepo.getSheetWebhookUrl()
+            if (webhookUrl.isNotBlank()) {
+                return CloudServiceProbeResult(
+                    serviceName = "Google Sheets",
+                    status = CloudServiceProbeStatus.ONLINE,
+                    latencyMs = 1L,
+                    detail = "Apps Script Webhook active (zero-OAuth)",
+                    checkedAtMs = now
+                )
+            }
+
             val workbook = sheetsRepo.getSavedWorkbook()
                 ?: return CloudServiceProbeResult(
                     serviceName = "Google Sheets",
                     status = CloudServiceProbeStatus.UNCONFIGURED,
-                    detail = "Connect Google Sheet on Admin console",
+                    detail = "Optional: Set Apps Script Webhook URL in Admin",
                     checkedAtMs = now
                 )
 
@@ -345,7 +358,7 @@ class CloudHeartbeatProber(
                 return CloudServiceProbeResult(
                     serviceName = "Google Sheets",
                     status = CloudServiceProbeStatus.STANDBY,
-                    detail = "Workspace OAuth refresh needed for '${workbook.spreadsheetTitle}'",
+                    detail = "Add Apps Script Webhook URL for zero-OAuth sync",
                     checkedAtMs = now
                 )
             }

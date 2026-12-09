@@ -99,8 +99,8 @@ class FirestoreLiveSnapshotRepository(
     private fun isLegacyProductId(productId: String): Boolean =
         productId.startsWith("PROD-ARO-") || productId.startsWith("PROD-HAT-")
 
-    private fun activeFirebaseUid(): String? =
-        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getApps(db.app.applicationContext).isNotEmpty() }.getOrDefault(false)
 
     /**
      * Real-time Firestore SnapshotListener for the `orders` collection.
@@ -110,9 +110,8 @@ class FirestoreLiveSnapshotRepository(
         isAdminScope: Boolean,
         scopedStaffId: String
     ): Flow<LiveSnapshotState<OrderSnapshotDelta>> {
-        val uid = activeFirebaseUid()
         val cleanStaffId = scopedStaffId.trim()
-        if (uid == null || (!isAdminScope && cleanStaffId.isBlank())) {
+        if (!isFirebaseInitialized() || (!isAdminScope && cleanStaffId.isBlank())) {
             return flowOf(LiveSnapshotState.Standby)
         }
 
@@ -126,9 +125,7 @@ class FirestoreLiveSnapshotRepository(
             var isInitialSnapshot = true
             val registration = query.addSnapshotListener { snapshots, error ->
                 if (error != null) {
-                    if (activeFirebaseUid() != null) {
-                        handleFirestoreError(error, OperationType.LIST, "orders")
-                    }
+                    handleFirestoreError(error, OperationType.LIST, "orders")
                     trySend(
                         LiveSnapshotState.Error(
                             message = error.localizedMessage ?: "Unable to observe live orders",
@@ -181,7 +178,7 @@ class FirestoreLiveSnapshotRepository(
      * Real-time Firestore SnapshotListener for the shared `products` catalog (stock + rates + variants).
      */
     fun observeLiveProductsSnapshot(): Flow<LiveSnapshotState<ProductSnapshotDelta>> {
-        if (activeFirebaseUid() == null) {
+        if (!isFirebaseInitialized()) {
             return flowOf(LiveSnapshotState.Standby)
         }
 
@@ -189,9 +186,7 @@ class FirestoreLiveSnapshotRepository(
             val registration = db.collection("products")
                 .addSnapshotListener { snapshots, error ->
                     if (error != null) {
-                        if (activeFirebaseUid() != null) {
-                            handleFirestoreError(error, OperationType.LIST, "products")
-                        }
+                        handleFirestoreError(error, OperationType.LIST, "products")
                         trySend(
                             LiveSnapshotState.Error(
                                 message = error.localizedMessage ?: "Unable to observe live products",
@@ -250,9 +245,8 @@ class FirestoreLiveSnapshotRepository(
         isAdminScope: Boolean,
         scopedStaffId: String
     ): Flow<LiveSnapshotState<VanInventorySnapshotDelta>> {
-        val uid = activeFirebaseUid()
         val cleanStaffId = scopedStaffId.trim()
-        if (uid == null || (!isAdminScope && cleanStaffId.isBlank())) {
+        if (!isFirebaseInitialized() || (!isAdminScope && cleanStaffId.isBlank())) {
             return flowOf(LiveSnapshotState.Standby)
         }
 
@@ -265,9 +259,7 @@ class FirestoreLiveSnapshotRepository(
         return callbackFlow {
             val registration = query.addSnapshotListener { snapshots, error ->
                 if (error != null) {
-                    if (activeFirebaseUid() != null) {
-                        handleFirestoreError(error, OperationType.LIST, "van_inventory")
-                    }
+                    handleFirestoreError(error, OperationType.LIST, "van_inventory")
                     trySend(
                         LiveSnapshotState.Error(
                             message = error.localizedMessage ?: "Unable to observe van inventory",

@@ -31,6 +31,9 @@ import com.example.data.repository.SyncResult
 import com.example.data.service.LiveSyncForegroundService
 import com.example.data.service.LiveSyncHealthStatus
 import com.example.data.service.LiveSyncStatusRegistry
+import com.example.data.update.OtaReleaseInfo
+import com.example.data.update.OtaUpdateManager
+import com.example.data.update.OtaUpdateUiState
 import org.json.JSONObject
 import com.example.util.WhatsAppHelper
 import com.example.util.WhatsAppLaunchResult
@@ -399,8 +402,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _inwardSyncState = MutableStateFlow<SupplierInwardSyncState>(SupplierInwardSyncState.Idle)
     val inwardSyncState: StateFlow<SupplierInwardSyncState> = _inwardSyncState.asStateFlow()
 
-    // Google Sheets Live Orders Mirror & Bidirectional Admin Sync
+    // Google Sheets Live Orders Mirror & Apps Script Webhook (Zero OAuth)
     val googleSheetsSyncRepository = com.example.data.sheets.GoogleSheetsSyncRepository(application)
+
+    private val _sheetWebhookUrl = MutableStateFlow(googleSheetsSyncRepository.getSheetWebhookUrl())
+    val sheetWebhookUrl: StateFlow<String> = _sheetWebhookUrl.asStateFlow()
 
     private val _googleSheetsWorkbook = MutableStateFlow(googleSheetsSyncRepository.getSavedWorkbook())
     val googleSheetsWorkbook: StateFlow<com.example.data.sheets.GoogleSheetsWorkbookConfig?> = _googleSheetsWorkbook.asStateFlow()
@@ -419,7 +425,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     val isSheetSyncing: StateFlow<Boolean> = _isSheetSyncing.asStateFlow()
 
     private val _dailyClosingSheetsSyncState = MutableStateFlow<DailyClosingSheetsSyncState>(
-        if (googleSheetsSyncRepository.getSavedWorkbook() != null) {
+        if (googleSheetsSyncRepository.getSavedWorkbook() != null || _sheetWebhookUrl.value.isNotBlank()) {
             DailyClosingSheetsSyncState.Idle
         } else {
             DailyClosingSheetsSyncState.NeedsSetup
@@ -427,8 +433,121 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     )
     val dailyClosingSheetsSyncState: StateFlow<DailyClosingSheetsSyncState> = _dailyClosingSheetsSyncState.asStateFlow()
 
+    fun saveSheetWebhookUrl(rawUrl: String) {
+        val clean = rawUrl.trim()
+        val updatedWb = googleSheetsSyncRepository.saveSheetWebhookUrl(clean)
+        _sheetWebhookUrl.value = googleSheetsSyncRepository.getSheetWebhookUrl()
+        _googleSheetsWorkbook.value = updatedWb
+        if (clean.isNotBlank() && updatedWb != null) {
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
+            if (_dailyClosingSheetsSyncState.value is DailyClosingSheetsSyncState.NeedsSetup) {
+                _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Idle
+            }
+            viewModelScope.launch {
+                if (isFirebaseConfigured()) {
+                    firestoreSyncManager.saveGoogleSheetsConfig(
+                        config = updatedWb,
+                        driveFolder = googleDriveBackupRepository.getSavedFolder(),
+                        appVersion = com.example.BuildConfig.VERSION_NAME
+                    )
+                }
+            }
+            _uiMessage.value = UiMessage.Success("Apps Script Webhook URL saved. Orders, stock & cash will sync automatically.")
+        } else {
+            if (updatedWb == null) {
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
+            }
+            _uiMessage.value = UiMessage.Info("Sheet Webhook URL cleared; Google Sheets sync will skip silently.")
+        }
+    }
+
+    fun testSheetWebhookUrl(overrideUrl: String? = null) {
+        val target = (overrideUrl ?: _sheetWebhookUrl.value).trim()
+        if (target.isBlank()) {
+            _uiMessage.value = UiMessage.Info("Webhook URL is blank; Sheets sync skips silently without errors.")
+            return
+        }
+        viewModelScope.launch {
+            _isSheetSyncing.value = true
+            try {
+                val res = googleSheetsSyncRepository.testWebhookConnection(target)
+                if (res.isSuccess) {
+                    val info = res.getOrThrow()
+                    val wb = googleSheetsSyncRepository.saveSheetWebhookUrl(target)
+                    _sheetWebhookUrl.value = target
+                    _googleSheetsWorkbook.value = wb
+                    if (wb != null) {
+                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
+                            workbook = wb,
+                            lastSyncAt = System.currentTimeMillis(),
+                            latencyMs = info.latencyMs
+                        )
+                    }
+                    _uiMessage.value = UiMessage.Success("Apps Script Webhook verified (${info.latencyMs}ms, HTTP ${info.statusCode})!")
+                } else {
+                    val msg = res.exceptionOrNull()?.localizedMessage ?: "Webhook check failed"
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = msg,
+                        workbook = _googleSheetsWorkbook.value
+                    )
+                    _uiMessage.value = UiMessage.Error("Webhook test failed: $msg")
+                }
+            } finally {
+                _isSheetSyncing.value = false
+            }
+        }
+    }
+
     private val _completedOrderHistoryState = MutableStateFlow(CompletedOrderHistoryUiState())
     val completedOrderHistoryState: StateFlow<CompletedOrderHistoryUiState> = _completedOrderHistoryState.asStateFlow()
+
+    // Automatic In-App OTA Update Manager
+    private val otaUpdateManager = OtaUpdateManager(application)
+    val otaUpdateUiState: StateFlow<OtaUpdateUiState> = otaUpdateManager.uiState
+    val isCheckingOtaUpdate: StateFlow<Boolean> = otaUpdateManager.isChecking
+
+    fun checkForAppUpdate(force: Boolean = false) {
+        viewModelScope.launch {
+            val res = otaUpdateManager.checkForUpdates(force = force)
+            if (force) {
+                res.onSuccess { hasUpdate ->
+                    if (!hasUpdate) {
+                        _uiMessage.value = UiMessage.Success(
+                            "VJ Agency is up to date (v${com.example.BuildConfig.VERSION_NAME} • ${com.example.BuildConfig.VERSION_CODE})."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiMessage.value = UiMessage.Info(
+                        "Unable to check for updates right now: ${err.localizedMessage ?: "Offline"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun startOtaUpdate(info: OtaReleaseInfo) {
+        otaUpdateManager.startDownloadAndInstall(info)
+    }
+
+    fun cancelOtaDownload() {
+        otaUpdateManager.cancelDownload()
+    }
+
+    fun installDownloadedOtaApk(info: OtaReleaseInfo, apkFile: java.io.File) {
+        otaUpdateManager.launchPackageInstaller(info, apkFile)
+    }
+
+    fun openOtaInstallSettings() {
+        otaUpdateManager.openUnknownSourcesSettings()
+    }
+
+    fun dismissOtaUpdateDialog() {
+        otaUpdateManager.dismissDialog()
+    }
+
+    fun onOtaHostResume() {
+        otaUpdateManager.onHostResume()
+    }
 
     // Google Drive Cloud Auto-Backup & In-App Snapshot Restore
     val googleDriveBackupRepository = com.example.data.drive.GoogleDriveBackupRepository(application)
@@ -516,23 +635,18 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _cloudWatchdogState.value = _cloudWatchdogState.value.copy(isRecovering = true)
             try {
                 networkMonitor.refreshSnapshot()
-                val signedIn = isFirebaseConfigured() &&
-                    runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+                val firebaseReady = isFirebaseConfigured()
+                val webhookReady = _sheetWebhookUrl.value.isNotBlank()
                 val deviceOnline = networkMonitor.isNetworkOnline.value
 
-                if (!signedIn) {
+                if (!firebaseReady && !webhookReady) {
                     _isFirestoreConnected.value = false
                     _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
                         isHeartbeatActive = false,
                         activeListenerCount = firestoreSyncManager.activeListenerCount,
-                        lastRecoveryReason = "AWAITING_GOOGLE_SIGN_IN",
+                        lastRecoveryReason = "CLOUD_UNCONFIGURED",
                         isRecovering = false
                     )
-                    if (showFeedback) {
-                        _uiMessage.value = UiMessage.Info(
-                            "Sign in with Google once to keep Firestore, Sheets & Drive always online."
-                        )
-                    }
                     return@launch
                 }
 
@@ -552,74 +666,42 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // 1. Firebase Firestore self-healing: wake network, restore any dropped core listeners, drain outbox
-                firestoreSyncManager.ensureNetworkEnabled()
-                val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
-                LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
-                if (!LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning) {
-                    LiveSyncForegroundService.start(getApplication(), reason = reason)
-                } else if (reason == "NETWORK_SWITCH" || isManual) {
-                    LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), reason = reason)
-                }
-                val expectedScopeKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
-                val listenersWereIncomplete = !firestoreSyncManager.areAllCoreListenersActive ||
-                    firestoreSyncManager.activeSyncScopeKey != expectedScopeKey
-                if (listenersWereIncomplete) {
-                    startCloudRealtimeSyncChannels()
+                // 1. Firebase Firestore + Webhook self-healing (unrestricted, no OAuth required)
+                var listenersWereIncomplete = false
+                if (firebaseReady) {
+                    firestoreSyncManager.ensureNetworkEnabled()
+                    val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+                    LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+                    if (!LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning) {
+                        LiveSyncForegroundService.start(getApplication(), reason = reason)
+                    } else if (reason == "NETWORK_SWITCH" || isManual) {
+                        LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), reason = reason)
+                    }
+                    val expectedScopeKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
+                    listenersWereIncomplete = !firestoreSyncManager.areAllCoreListenersActive ||
+                        firestoreSyncManager.activeSyncScopeKey != expectedScopeKey
+                    if (listenersWereIncomplete) {
+                        startCloudRealtimeSyncChannels()
+                    }
                 }
                 syncPendingOutboxWithFirestoreInternal()
-                flushLocalOrdersToFirestoreInternal()
-
-                val completedAt = System.currentTimeMillis()
-                val pingIsStale = (completedAt - _cloudWatchdogState.value.lastHeartbeatAtMs) >= 40_000L
-                if (forcePing || pingIsStale || listenersWereIncomplete) {
-                    runCatching { firestoreSyncManager.measureFirestorePingLatency() }
-                }
-                _isFirestoreConnected.value = firestoreSyncManager.isConnected
-
-                if (reason == "NETWORK_SWITCH" || isManual) {
-                    refetchProductCacheAuthoritative()
-                }
-
-                // 2. Google Sheets & Google Drive proactive silent OAuth token renewal & error recovery
-                var refreshedTokenTs = _cloudWatchdogState.value.lastTokenRefreshAtMs
-                val savedWorkbook = _googleSheetsWorkbook.value
-                val savedDriveFolder = googleDriveBackupRepository.getSavedFolder()
-                val sheetsErrored = _googleSheetsState.value is com.example.data.sheets.GoogleSheetsConnectionState.Error
-                val driveErrored = _googleDriveState.value is com.example.data.drive.GoogleDriveBackupState.Error
-                val tokenExpiring = com.example.data.sheets.GoogleSheetsOAuthHelper.isTokenExpiringSoon()
-
-                val shouldCheckWorkspace = (savedWorkbook != null || savedDriveFolder != null) &&
-                    (forceTokenRefresh || tokenExpiring || sheetsErrored || driveErrored || _activeAdminSession.value != null)
-
-                if (shouldCheckWorkspace) {
-                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                        .tryGetCachedOrSilentWorkspaceToken(
-                            context = getApplication(),
-                            forceRefresh = forceTokenRefresh || tokenExpiring
-                        )
-                    if (!silentToken.isNullOrBlank()) {
-                        if (forceTokenRefresh || tokenExpiring) {
-                            refreshedTokenTs = System.currentTimeMillis()
-                        }
-                        if (sheetsErrored && savedWorkbook != null) {
-                            _googleSheetsState.value =
-                                com.example.data.sheets.GoogleSheetsConnectionState.Connected(savedWorkbook)
-                        }
-                        if (driveErrored && savedDriveFolder != null) {
-                            _googleDriveState.value = googleDriveBackupRepository.buildRestoredInitialState()
-                        }
-                        if (_activeAdminSession.value != null &&
-                            savedWorkbook != null &&
-                            !_isSheetSyncing.value &&
-                            (reason == "NETWORK_SWITCH" || reason == "RESUME" || isManual || sheetsErrored)
-                        ) {
-                            syncOrdersWithGoogleSheetNowInternal(
-                                explicitAccessToken = silentToken,
-                                silent = true
-                            )
-                        }
+                if (firebaseReady) {
+                    flushLocalOrdersToFirestoreInternal()
+                    val completedAt = System.currentTimeMillis()
+                    val pingIsStale = (completedAt - _cloudWatchdogState.value.lastHeartbeatAtMs) >= 40_000L
+                    if (forcePing || pingIsStale || listenersWereIncomplete) {
+                        runCatching { firestoreSyncManager.measureFirestorePingLatency() }
                     }
+                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                    if (reason == "NETWORK_SWITCH" || isManual) {
+                        refetchProductCacheAuthoritative()
+                    }
+                }
+
+                // 2. Apps Script Sheet Webhook sync (skips silently if blank; no OAuth required)
+                val refreshedTokenTs = _cloudWatchdogState.value.lastTokenRefreshAtMs
+                if (webhookReady && !_isSheetSyncing.value && (reason == "NETWORK_SWITCH" || reason == "RESUME" || isManual)) {
+                    syncOrdersWithGoogleSheetSilentlyIfReady()
                 }
 
                 val prev = _cloudWatchdogState.value
@@ -636,7 +718,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
                 if (showFeedback) {
                     _uiMessage.value = UiMessage.Success(
-                        "All cloud servers verified • Firestore ${firestoreSyncManager.activeListenerCount}/10 streams live"
+                        "Live sync active • Firestore ${firestoreSyncManager.activeListenerCount}/10 streams"
                     )
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -697,13 +779,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     email = null,
                     displayName = null
                 )
-                stopRepositorySnapshotCollectors()
-                firestoreSyncManager.stopListeners()
-                firestoreCashClosingRepository.stopObserving()
-                _isFirestoreConnected.value = false
-                _adminLiveOrderAlertState.value = AdminLiveOrderAlertState()
-                _newInboundOrderAlert.value = null
-                stockMonitoringService.setRealtimeActive(false)
+                // Unrestricted mode: keep live Firestore & webhook sync channels running even without Google OAuth.
             }
         }
         firebaseAuthListener = authListener
@@ -763,8 +839,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     if (fgsState.lastHeartbeatAtMs > 0L) {
                         _lastRealtimePing.value = fgsState.lastHeartbeatAtMs
                     }
-                    val fgsOnline = fgsState.isFirebaseAuthenticated &&
-                        (fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED || fgsState.activeCoreListenerCount > 0)
+                    val fgsOnline = fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED ||
+                        fgsState.activeCoreListenerCount > 0
                     _isFirestoreConnected.value = fgsOnline || firestoreSyncManager.isConnected
                     _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
                         ordersLive = fgsState.ordersListenerActive || repoOrdersSnapshotJob?.isActive == true,
@@ -808,28 +884,24 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Foreground active Google Sheets polling (every 45 seconds) strictly on Admin consoles
+        // Foreground periodic Sheet Webhook / outbox flush (every 45 seconds)
         sheetsPollingJob = viewModelScope.launch {
             while (isActive) {
                 delay(45_000L)
-                if (_activeAdminSession.value != null && _googleSheetsWorkbook.value != null && !_isSheetSyncing.value) {
-                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                        .tryGetCachedOrSilentWorkspaceToken(getApplication())
-                    if (!silentToken.isNullOrBlank()) {
-                        syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
-                    }
+                if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank() && !_isSheetSyncing.value) {
+                    syncOrdersWithGoogleSheetNowInternal(silent = true)
                 }
             }
         }
 
-        // Foreground Always-Online Cloud Heartbeat Watchdog (every 45s) across Firestore, Sheets & Drive
+        // Foreground Always-Online Cloud Heartbeat Watchdog (every 45s) — unrestricted (no OAuth gate)
         cloudHeartbeatJob = viewModelScope.launch {
-            if (initialCloudUser != null) {
+            if (firebaseReady || _sheetWebhookUrl.value.isNotBlank()) {
                 ensureAllCloudServersOnline(reason = "COLD_START", forcePing = true)
             }
             while (isActive) {
                 delay(45_000L)
-                if (_isFirebaseCloudSignedIn.value) {
+                if (isFirebaseConfigured() || _sheetWebhookUrl.value.isNotBlank()) {
                     ensureAllCloudServersOnline(reason = "HEARTBEAT", forcePing = false)
                 }
             }
@@ -1154,8 +1226,15 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         firestoreSyncManager.startGoogleSheetsConfigListener(
             onConfigUpdated = { sharedWorkbook ->
                 val local = _googleSheetsWorkbook.value
+                if (sharedWorkbook.sheetWebhookUrl.isNotBlank() &&
+                    sharedWorkbook.sheetWebhookUrl != _sheetWebhookUrl.value
+                ) {
+                    googleSheetsSyncRepository.saveSheetWebhookUrl(sharedWorkbook.sheetWebhookUrl)
+                    _sheetWebhookUrl.value = sharedWorkbook.sheetWebhookUrl
+                }
                 if (local == null ||
                     local.spreadsheetId != sharedWorkbook.spreadsheetId ||
+                    local.sheetWebhookUrl != sharedWorkbook.sheetWebhookUrl ||
                     sharedWorkbook.syncedOrderCount > local.syncedOrderCount
                 ) {
                     googleSheetsSyncRepository.saveSharedWorkbook(sharedWorkbook)
@@ -1166,7 +1245,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     firestoreSyncManager.logSyncEvent(
                         "INBOUND_GOOGLE_SHEETS",
                         "GOOGLE_SHEETS",
-                        "Linked shared Sheet '${sharedWorkbook.spreadsheetTitle}' (${sharedWorkbook.syncedOrderCount} orders)",
+                        "Linked shared Sheet config '${sharedWorkbook.spreadsheetTitle}' (${sharedWorkbook.syncedOrderCount} orders)",
                         18L,
                         true
                     )
@@ -1219,14 +1298,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
      * Firebase Auth is active so incoming remote employee orders immediately raise the live alert banner.
      */
     fun ensureAdminOrdersSnapshotListenerActive() {
-        val signedIn = if (isFirebaseConfigured()) {
-            runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        } else {
-            null
-        }
         val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
         val expectedKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
-        if (!signedIn.isNullOrBlank() &&
+        if (isFirebaseConfigured() &&
             (!firestoreSyncManager.isOrdersListening || firestoreSyncManager.activeSyncScopeKey != expectedKey)
         ) {
             startCloudRealtimeSyncChannels()
@@ -1598,10 +1672,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
             val allProds = withContext(Dispatchers.IO) { repository.getAllProductsSnapshot() }
             val allCats = withContext(Dispatchers.IO) { repository.getAllCategoriesList() }
-            val signedIn = isFirebaseConfigured() &&
-                runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
-            if (!signedIn) {
-                _uiMessage.value = UiMessage.Info("Verified all ${allProds.size} CSV inventory items locally. Sign in with Google to broadcast to Employee devices.")
+            if (!isFirebaseConfigured()) {
+                _uiMessage.value = UiMessage.Info("Verified all ${allProds.size} CSV inventory items locally (Firestore offline).")
                 return@launch
             }
             val prodRes = firestoreSyncManager.syncCatalogReplacementToFirestore(allProds)
@@ -1853,13 +1925,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 _lastRealtimePing.value = System.currentTimeMillis()
                 if (isFirebaseConfigured()) {
-                    val signedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
                     val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
                     LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
-                    if (signedIn && !_liveSnapshotStatus.value.productsLive) {
+                    if (!_liveSnapshotStatus.value.productsLive) {
                         startCloudRealtimeSyncChannels()
                     }
-                    if (signedIn && networkMonitor.isNetworkOnline.value) {
+                    if (networkMonitor.isNetworkOnline.value) {
                         LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "MANUAL_POLL")
                     }
                     withContext(Dispatchers.IO) {
@@ -1899,7 +1970,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 val result = repository.authenticateAdmin(identifier, pin)
                 result.onSuccess { admin ->
                     _activeAdminSession.value = admin
-                    if (_isFirebaseCloudSignedIn.value) {
+                    if (isFirebaseConfigured()) {
                         startCloudRealtimeSyncChannels()
                     }
                     _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
@@ -1933,7 +2004,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     _activeStaffSession.value = staff
                     _currentUser.value = staff
                     _isLoggedIn.value = true
-                    if (_isFirebaseCloudSignedIn.value) {
+                    if (isFirebaseConfigured()) {
                         startCloudRealtimeSyncChannels()
                     }
                     _uiMessage.value = UiMessage.Success("Welcome, ${staff.name} (${staff.route})")
@@ -1951,7 +2022,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Unified secure login supporting separate roles ('Admin' and 'Delivery Employee').
-     * Enforces that employees can only access their assigned delivery routes while admins have full dashboard oversight.
+     * Works immediately with local PIN credentials (0ms) without requiring Google OAuth login.
      */
     fun loginWithRoleAuth(
         identifier: String,
@@ -1970,26 +2041,21 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         _activeAdminSession.value = admin
                         _isLoggedIn.value = true
                         if (isFirebaseConfigured()) {
-                            runCatching { Firebase.auth.currentUser }.getOrNull()
-                        } else {
-                            null
-                        }?.let { fbUser ->
-                            firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
-                            _isCloudEmailVerifiedForSync.value = true
-                            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
-                                isAuthenticated = true,
-                                uid = fbUser.uid,
-                                email = fbUser.email.orEmpty(),
-                                role = FirebaseAuthenticatedRole.ADMIN,
-                                matchedUserId = admin.id,
-                                matchedUserName = admin.name,
-                                matchedRoute = admin.route,
-                                resolutionSource = "PIN_VERIFIED_ADMIN_BINDING"
-                            )
-                            startAdminDirectorySyncChannel(admin)
-                        }
-                        _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name} (Full Dashboard Oversight)")
-                        if (_isFirebaseCloudSignedIn.value) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()?.let { fbUser ->
+                                firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
+                                _isCloudEmailVerifiedForSync.value = true
+                                _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
+                                    isAuthenticated = true,
+                                    uid = fbUser.uid,
+                                    email = fbUser.email.orEmpty(),
+                                    role = FirebaseAuthenticatedRole.ADMIN,
+                                    matchedUserId = admin.id,
+                                    matchedUserName = admin.name,
+                                    matchedRoute = admin.route,
+                                    resolutionSource = "PIN_VERIFIED_ADMIN_BINDING"
+                                )
+                                startAdminDirectorySyncChannel(admin)
+                            }
                             startCloudRealtimeSyncChannels()
                             ensureAdminOrdersSnapshotListenerActive()
                             launch {
@@ -1997,8 +2063,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                 firestoreSyncManager.syncCatalogReplacementToFirestore(repository.getAllProductsSnapshot())
                                 firestoreSyncManager.syncAllCategoriesToFirestore(repository.getAllCategoriesList())
                             }
-                            syncOrdersWithGoogleSheetSilentlyIfReady()
                         }
+                        syncOrdersWithGoogleSheetSilentlyIfReady()
+                        _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name} (Full Dashboard Oversight)")
                         onSuccess(admin)
                     }.onFailure { err ->
                         val errorMsg = err.message ?: "Admin authentication failed"
@@ -2008,21 +2075,13 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     val result = repository.authenticateStaff(identifier, pinOrPassword)
                     result.onSuccess { staff ->
-                        val matchedByGmail = _matchedEmployeeForCloudEmail.value
-                        if (matchedByGmail != null && matchedByGmail.id != staff.id) {
-                            val errMsg = "This device's Google account (${matchedByGmail.email.ifBlank { _firebaseUserEmail.value }}) is assigned to ${matchedByGmail.name} (${matchedByGmail.route}). Enter their Staff PIN or switch Google accounts."
-                            _uiMessage.value = UiMessage.Error(errMsg)
-                            onError(errMsg)
-                            return@onSuccess
-                        }
                         _activeStaffSession.value = staff
                         _currentUser.value = staff
                         _isLoggedIn.value = true
-                        val currentCloudRole = _firebaseAuthRoleState.value.role
                         val fbUser = if (isFirebaseConfigured()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
                         } else null
-                        if (fbUser != null && currentCloudRole != FirebaseAuthenticatedRole.UNREGISTERED_EMAIL) {
+                        if (fbUser != null) {
                             firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.STAFF, staff.id)
                             _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
                                 isAuthenticated = true,
@@ -2034,14 +2093,13 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                 matchedRoute = staff.route,
                                 resolutionSource = "PIN_VERIFIED_EMPLOYEE_BINDING"
                             )
+                        }
+                        if (isFirebaseConfigured()) {
                             startCloudRealtimeSyncChannels()
                         }
                         staffQuickLoginPrefs.edit().putString("last_staff_id", staff.id).apply()
                         _lastRememberedStaffId.value = staff.id
-                        val statusHint = if (fbUser != null && currentCloudRole == FirebaseAuthenticatedRole.UNREGISTERED_EMAIL) {
-                            " (Local mode — ask Admin to link ${fbUser.email.orEmpty()} for Live Sync)"
-                        } else ""
-                        _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}$statusHint")
+                        _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}")
                         onSuccess(staff)
                     }.onFailure { err ->
                         val errorMsg = err.message ?: "Staff authentication failed"
@@ -2126,11 +2184,37 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 // 1. Save to Room database
                 repository.insertCashCollection(entity)
 
-                // 2. Queue in sync outbox & immediately relay to Firestore
+                // 2. Queue in sync outbox (with Apps Script webhook fields) & immediately relay
+                val cashPayloadJson = org.json.JSONObject().apply {
+                    put("action", "CASH_COLLECTION")
+                    put("branchId", entity.route.ifBlank { "VJ-HQ" })
+                    put("timestamp", now)
+                    put("totalAmount", amountCollected)
+                    put("staffName", staff.name)
+                    put("collectionId", collectionId)
+                    put("receiptNumber", receiptNumber)
+                    put("amount", amountCollected)
+                    put("shopId", shopId)
+                    put("shopName", shopName)
+                    put("staffId", staff.id)
+                    put(
+                        "items",
+                        org.json.JSONArray().put(
+                            org.json.JSONObject().apply {
+                                put("collectionId", collectionId)
+                                put("receiptNumber", receiptNumber)
+                                put("shopId", shopId)
+                                put("shopName", shopName)
+                                put("paymentMode", "CASH")
+                                put("amount", amountCollected)
+                            }
+                        )
+                    )
+                }.toString()
                 repository.queueOutboxEvent(
                     eventType = "CASH_COLLECTION",
                     entityId = collectionId,
-                    payloadJson = """{"collectionId":"$collectionId","receiptNumber":"$receiptNumber","amount":$amountCollected,"shopId":"$shopId","staffId":"${staff.id}"}"""
+                    payloadJson = cashPayloadJson
                 )
                 launch {
                     syncPendingOutboxWithFirestoreInternal()
@@ -2658,56 +2742,41 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                 Log.w("AgencyViewModel", "Atomic stock transaction deferred: ${it.message}")
                                 com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
                             }
-                            if (_activeAdminSession.value != null) {
-                                var activeWorkbook = _googleSheetsWorkbook.value
-                                if (activeWorkbook == null) {
-                                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                                        .tryGetCachedOrSilentAccessToken(getApplication())
-                                    if (!silentToken.isNullOrBlank()) {
-                                        val sharedConfig = firestoreSyncManager.fetchGoogleSheetsConfigOnce()
-                                        val ensured = googleSheetsSyncRepository.ensureWorkbookConfigured(
-                                            accessToken = silentToken,
-                                            existingConfig = sharedConfig
-                                        ).getOrNull()
-                                        if (ensured != null) {
-                                            activeWorkbook = ensured
-                                            _googleSheetsWorkbook.value = ensured
-                                            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(ensured)
-                                            firestoreSyncManager.saveGoogleSheetsConfig(ensured)
-                                        }
+                            val webhookUrl = _sheetWebhookUrl.value.trim()
+                            if (webhookUrl.isNotBlank()) {
+                                val webhookRes = googleSheetsSyncRepository.postOrderToWebhook(
+                                    order = order,
+                                    items = orderItems,
+                                    route = shop.route,
+                                    overrideUrl = webhookUrl
+                                )
+                                if (webhookRes.isSuccess) {
+                                    _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                                    val wb = googleSheetsSyncRepository.getSavedWorkbook()
+                                    if (wb != null) {
+                                        _googleSheetsWorkbook.value = wb
+                                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(wb)
                                     }
+                                    firestoreSyncManager.logSyncEvent(
+                                        "OUTBOUND_GOOGLE_SHEETS",
+                                        "GOOGLE_SHEETS",
+                                        "Posted Order #${order.id.takeLast(6)} (${shop.name}, ₹${order.totalAmount.toInt()}) to Apps Script Webhook",
+                                        webhookRes.getOrNull()?.latencyMs ?: 24L,
+                                        true
+                                    )
                                 }
-                                if (activeWorkbook != null) {
+                            } else if (_activeAdminSession.value != null) {
+                                val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+                                if (!cachedToken.isNullOrBlank() && _googleSheetsWorkbook.value != null) {
                                     val sheetRes = googleSheetsSyncRepository.pushOrderToSheet(
                                         context = getApplication(),
                                         order = order,
                                         items = orderItems,
-                                        route = shop.route
+                                        route = shop.route,
+                                        explicitAccessToken = cachedToken
                                     )
                                     if (sheetRes.isSuccess) {
                                         _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
-                                        val updatedWb = googleSheetsSyncRepository.getSavedWorkbook()
-                                        if (updatedWb != null) {
-                                            _googleSheetsWorkbook.value = updatedWb
-                                            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
-                                            firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
-                                        }
-                                        firestoreSyncManager.logSyncEvent(
-                                            "OUTBOUND_GOOGLE_SHEETS",
-                                            "GOOGLE_SHEETS",
-                                            "Mirrored Order #${order.id.takeLast(6)} (${shop.name}, ₹${order.totalAmount.toInt()}) to Sheet row #${sheetRes.getOrNull() ?: 2}",
-                                            24L,
-                                            true
-                                        )
-                                    } else {
-                                        val errMsg = sheetRes.exceptionOrNull()?.message ?: "Auth needed"
-                                        firestoreSyncManager.logSyncEvent(
-                                            "OUTBOUND_GOOGLE_SHEETS",
-                                            "GOOGLE_SHEETS",
-                                            "Order #${order.id.takeLast(6)} saved to Firestore; Sheet queued ($errMsg)",
-                                            20L,
-                                            false
-                                        )
                                     }
                                 }
                             }
@@ -3287,22 +3356,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         } else {
                             repository.markOutboxEventRetryByKey(outboxKey)
-                            val err = fsResult.exceptionOrNull()
-                            val needsAuth = err is IllegalStateException && err.message?.contains("Google Sign-In", ignoreCase = true) == true
-                            if (needsAuth) {
-                                _inwardSyncState.value = SupplierInwardSyncState.SavedLocallyPendingAuth(
-                                    invoiceNumber = inv.invoiceNumber,
-                                    totalCrates = inv.totalCratesOrUnits,
-                                    batchSummary = inv.batchSummary
-                                )
-                                _uiMessage.value = UiMessage.Info(
-                                    "Inward ${inv.invoiceNumber} saved locally (+${inv.totalCratesOrUnits} crates). Sign in with Google to push live."
-                                )
-                            } else {
-                                val errMsg = err?.localizedMessage ?: "Firestore sync failed"
-                                _inwardSyncState.value = SupplierInwardSyncState.Error(errMsg)
-                                _uiMessage.value = UiMessage.Error("Saved locally & queued for retry: $errMsg")
-                            }
+                            val errMsg = fsResult.exceptionOrNull()?.localizedMessage ?: "Cloud sync deferred"
+                            _inwardSyncState.value = SupplierInwardSyncState.Error(errMsg)
+                            _uiMessage.value = UiMessage.Info("Saved locally & queued for cloud sync: $errMsg")
                         }
                     } finally {
                         inFlightStockTxProductIds.removeAll(distinctIds)
@@ -3485,18 +3541,65 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            val webhookUrl = _sheetWebhookUrl.value.trim()
             val savedWorkbook = googleSheetsSyncRepository.getSavedWorkbook()
+            if (webhookUrl.isNotBlank()) {
+                _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Syncing
+                var posted = 0
+                var lastErr: Throwable? = null
+                for (closing in currentClosings) {
+                    val outboxEvent = SyncOutboxEntity(
+                        id = "CLOSING-WH-${closing.id}",
+                        eventType = "DAILY_CLOSING_LOCKED",
+                        entityId = closing.id,
+                        payloadJson = org.json.JSONObject().apply {
+                            put("action", "DAILY_CLOSING_LOCKED")
+                            put("closingId", closing.id)
+                            put("staffName", closing.staffName)
+                            put("totalAmount", closing.actualCountedCash)
+                            put("timestamp", closing.closedAt)
+                        }.toString(),
+                        idempotencyKey = "CLOSING-WH-${closing.id}"
+                    )
+                    val res = googleSheetsSyncRepository.postOutboxEventToWebhook(
+                        event = outboxEvent,
+                        repository = repository,
+                        overrideUrl = webhookUrl
+                    )
+                    if (res.isSuccess) posted++ else lastErr = res.exceptionOrNull()
+                }
+                if (posted > 0 || lastErr == null) {
+                    val now = System.currentTimeMillis()
+                    _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Synced(
+                        spreadsheetTitle = savedWorkbook?.spreadsheetTitle ?: "Apps Script Webhook Sheet",
+                        spreadsheetUrl = webhookUrl,
+                        syncedCount = posted,
+                        syncedAt = now
+                    )
+                    if (!silent) {
+                        _uiMessage.value = UiMessage.Success("Posted $posted daily closing report(s) to Apps Script Webhook!")
+                    }
+                } else {
+                    val errMsg = lastErr?.localizedMessage ?: "Webhook sync failed"
+                    _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Error(errMsg)
+                    if (!silent) {
+                        _uiMessage.value = UiMessage.Error("Webhook closing sync failed: $errMsg")
+                    }
+                }
+                return@launch
+            }
+
             if (savedWorkbook == null) {
                 _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.NeedsSetup
+                // Blank webhook URL -> skip silently when silent=true
                 if (!silent) {
-                    _uiMessage.value = UiMessage.Info("Connect Google Sheets first to sync daily cash closing reports.")
+                    _uiMessage.value = UiMessage.Info("No Apps Script Webhook URL configured; daily closings stay saved locally & in Firestore.")
                 }
                 return@launch
             }
 
             _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Syncing
             val connectedEmail = savedWorkbook.connectedEmail
-                .ifBlank { runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty() }.getOrDefault("") }
             val res = googleSheetsSyncRepository.syncDailyClosingsToSheet(
                 context = getApplication(),
                 closings = currentClosings,
@@ -3518,20 +3621,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (!silent) {
                     _uiMessage.value = UiMessage.Success(
-                        "Synced ${info.syncedClosingCount} daily cash closing report(s) to Google Sheets (${info.spreadsheetTitle} • Cash_Closing tab)!"
+                        "Synced ${info.syncedClosingCount} daily cash closing report(s) to Google Sheets!"
                     )
                 }
             } else {
                 val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Google Sheets sync failed"
-                val needsAuth = errMsg.contains("authorization", ignoreCase = true) ||
-                    errMsg.contains("not connected", ignoreCase = true)
-                _dailyClosingSheetsSyncState.value = if (needsAuth) {
-                    DailyClosingSheetsSyncState.NeedsSetup
-                } else {
-                    DailyClosingSheetsSyncState.Error(errMsg)
-                }
+                _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.NeedsSetup
                 if (!silent) {
-                    _uiMessage.value = UiMessage.Error("Google Sheets closing sync failed: $errMsg")
+                    _uiMessage.value = UiMessage.Info("Daily closings saved in Firestore; configure Apps Script Webhook URL in Sync Settings to push to Sheets.")
                 }
             }
         }
@@ -4542,34 +4639,33 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun triggerCloudSync() {
         viewModelScope.launch {
             _syncInProgress.value = true
-            val signedIn = isFirebaseConfigured() &&
-                runCatching { com.google.firebase.Firebase.auth.currentUser != null }.getOrDefault(false)
+            val firebaseReady = isFirebaseConfigured()
             val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
             LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
-            if (signedIn && !firestoreSyncManager.isConnected) {
+            if (firebaseReady && !firestoreSyncManager.isConnected) {
                 startCloudRealtimeSyncChannels()
             }
-            if (signedIn && networkMonitor.isNetworkOnline.value) {
+            if (firebaseReady && networkMonitor.isNetworkOnline.value) {
                 LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "TRIGGER_CLOUD_SYNC")
             }
             val result = syncPendingOutboxWithFirestoreInternal()
-            if (signedIn) {
+            if (firebaseReady) {
                 flushLocalOrdersToFirestoreInternal()
                 refetchProductCacheAuthoritative()
                 runCatching { firestoreSyncManager.measureFirestorePingLatency() }
             }
             _isFirestoreConnected.value = firestoreSyncManager.isConnected
-            if (_activeAdminSession.value != null) {
-                val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                    .tryGetCachedOrSilentAccessToken(getApplication())
-                if (_googleSheetsWorkbook.value != null && !silentToken.isNullOrBlank()) {
-                    syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
-                }
+            if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank()) {
+                syncOrdersWithGoogleSheetNowInternal(silent = true)
             }
             _lastSyncResult.value = result
             _syncInProgress.value = false
             _uiMessage.value = UiMessage.Success(
-                if (signedIn) result.message else "Queued locally • Sign in with Google for atomic cloud sync"
+                if (firebaseReady || _sheetWebhookUrl.value.isNotBlank()) {
+                    result.message
+                } else {
+                    "Saved locally (${outboxEvents.value.count { it.status != "SYNCED" }} pending in queue)"
+                }
             )
         }
     }
@@ -4577,7 +4673,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Pull-to-refresh handler for AdminDashboardScreen:
      * Re-evaluates stock & alert monitors, refreshes connectivity, drains/pulls Firestore
-     * KPI & order data when authenticated, refreshes cash closing summary, and syncs Sheets/Drive.
+     * KPI & order data, refreshes cash closing summary, and flushes Apps Script webhook.
      */
     fun refreshAdminDashboard(onComplete: () -> Unit = {}) {
         if (_isDashboardRefreshing.value) return
@@ -4586,10 +4682,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val startedAt = System.currentTimeMillis()
             try {
                 networkMonitor.refreshSnapshot()
-                val signedIn = runCatching {
-                    com.google.firebase.FirebaseApp.getApps(getApplication()).isNotEmpty() &&
-                        com.google.firebase.Firebase.auth.currentUser != null
-                }.getOrDefault(false)
+                val firebaseReady = isFirebaseConfigured()
 
                 // Re-evaluate live stock & low-stock alerts immediately from current catalog
                 stockMonitoringService.onProductsSnapshot(
@@ -4598,32 +4691,28 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _lastRealtimePing.value = System.currentTimeMillis()
 
-                if (signedIn && networkMonitor.isNetworkOnline.value) {
+                if (networkMonitor.isNetworkOnline.value) {
                     val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
                     LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
-                    LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "DASHBOARD_PULL_REFRESH")
-                    firestoreSyncManager.ensureNetworkEnabled()
-                    if (!firestoreSyncManager.isConnected || !firestoreSyncManager.areAllCoreListenersActive) {
-                        startCloudRealtimeSyncChannels()
+                    if (firebaseReady) {
+                        LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "DASHBOARD_PULL_REFRESH")
+                        firestoreSyncManager.ensureNetworkEnabled()
+                        if (!firestoreSyncManager.isConnected || !firestoreSyncManager.areAllCoreListenersActive) {
+                            startCloudRealtimeSyncChannels()
+                        }
                     }
                     val syncResult = syncPendingOutboxWithFirestoreInternal()
-                    flushLocalOrdersToFirestoreInternal()
-                    refetchProductCacheAuthoritative()
-                    runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                    if (firebaseReady) {
+                        flushLocalOrdersToFirestoreInternal()
+                        refetchProductCacheAuthoritative()
+                        runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                        runCatching { firestoreCashClosingRepository.refreshOnce() }
+                    }
                     _isFirestoreConnected.value = firestoreSyncManager.isConnected
                     _lastSyncResult.value = syncResult
 
-                    runCatching { firestoreCashClosingRepository.refreshOnce() }
-
-                    if (_activeAdminSession.value != null) {
-                        val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                            .tryGetCachedOrSilentAccessToken(getApplication())
-                        if (_googleSheetsWorkbook.value != null && !silentToken.isNullOrBlank()) {
-                            syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
-                        }
-                        if (googleDriveBackupRepository.getSavedFolder() != null) {
-                            runCatching { refreshDriveBackupsListInternal() }
-                        }
+                    if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank()) {
+                        syncOrdersWithGoogleSheetNowInternal(silent = true)
                     }
                 } else {
                     _isFirestoreConnected.value = firestoreSyncManager.isConnected
@@ -4866,7 +4955,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     if (rec.syncedToFirestore) {
                         "Expense '₹${rec.amount}' (${rec.title}) saved & synced to Firestore!"
                     } else {
-                        "Expense '₹${rec.amount}' (${rec.title}) saved locally. Sign in with Google to sync to Firestore."
+                        "Expense '₹${rec.amount}' (${rec.title}) saved locally & queued for cloud sync."
                     }
                 )
             } else {
@@ -5002,13 +5091,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun syncOrdersWithGoogleSheetSilentlyIfReady() {
-        if (_googleSheetsWorkbook.value == null || _isSheetSyncing.value) return
+        val webhookUrl = _sheetWebhookUrl.value.trim()
+        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+        if ((webhookUrl.isBlank() && cachedToken.isNullOrBlank()) || _isSheetSyncing.value) return
         viewModelScope.launch {
-            val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-                .tryGetCachedOrSilentWorkspaceToken(getApplication())
-            if (!silentToken.isNullOrBlank()) {
-                syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
-            }
+            syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = cachedToken, silent = true)
         }
     }
 
@@ -5017,12 +5104,33 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         remoteItems: List<OrderItemEntity>,
         isStatusUpdate: Boolean
     ) {
-        if (_googleSheetsWorkbook.value == null) return
-        val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
-            .tryGetCachedOrSilentWorkspaceToken(getApplication()) ?: return
+        val webhookUrl = _sheetWebhookUrl.value.trim()
+        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+        if (webhookUrl.isBlank() && (cachedToken.isNullOrBlank() || _googleSheetsWorkbook.value == null)) return
         val route = repository.getShopById(remoteOrder.shopId)?.route ?: "Assigned Beat"
         val itemsToWrite = if (remoteItems.isNotEmpty()) remoteItems else repository.getOrderItems(remoteOrder.id)
 
+        if (webhookUrl.isNotBlank()) {
+            val res = googleSheetsSyncRepository.postOrderToWebhook(
+                order = remoteOrder,
+                items = itemsToWrite,
+                route = route,
+                overrideUrl = webhookUrl
+            )
+            if (res.isSuccess) {
+                _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                firestoreSyncManager.logSyncEvent(
+                    "OUTBOUND_GOOGLE_SHEETS",
+                    "GOOGLE_SHEETS",
+                    "Posted Order #${remoteOrder.id.takeLast(6)} (${remoteOrder.shopName}) to Apps Script Webhook",
+                    res.getOrNull()?.latencyMs ?: 20L,
+                    true
+                )
+            }
+            return
+        }
+
+        val token = cachedToken ?: return
         val res = if (isStatusUpdate && remoteOrder.id in _syncedSheetOrderIds.value) {
             googleSheetsSyncRepository.updateOrderStatusInSheet(
                 context = getApplication(),
@@ -5033,7 +5141,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 fallbackOrder = remoteOrder,
                 fallbackItems = itemsToWrite,
                 fallbackRoute = route,
-                explicitAccessToken = silentToken
+                explicitAccessToken = token
             )
         } else if (remoteOrder.id !in _syncedSheetOrderIds.value || isStatusUpdate) {
             googleSheetsSyncRepository.pushOrderToSheet(
@@ -5041,7 +5149,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 order = remoteOrder,
                 items = itemsToWrite,
                 route = route,
-                explicitAccessToken = silentToken
+                explicitAccessToken = token
             )
         } else {
             return
@@ -5074,6 +5182,109 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         explicitAccessToken: String? = null,
         silent: Boolean = false
     ): Result<com.example.data.sheets.GoogleSheetsSyncSummary> {
+        val webhookUrl = _sheetWebhookUrl.value.trim()
+        val token = explicitAccessToken?.takeIf { it.isNotBlank() }
+            ?: com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+
+        if (webhookUrl.isNotBlank() && token.isNullOrBlank()) {
+            _isSheetSyncing.value = true
+            val start = System.currentTimeMillis()
+            val wbBase = _googleSheetsWorkbook.value ?: googleSheetsSyncRepository.saveSheetWebhookUrl(webhookUrl)
+                ?: com.example.data.sheets.GoogleSheetsWorkbookConfig(
+                    spreadsheetId = com.example.data.sheets.GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID,
+                    spreadsheetTitle = "Apps Script Webhook Sheet",
+                    spreadsheetUrl = webhookUrl,
+                    sheetWebhookUrl = webhookUrl
+                )
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Syncing(wbBase)
+            return try {
+                val localOrders = repository.getAllOrdersSnapshot()
+                val alreadySynced = googleSheetsSyncRepository.getSyncedOrderIds()
+                var pushedCount = 0
+                var lastErr: Throwable? = null
+                for (ord in localOrders.sortedBy { it.createdAt }) {
+                    if (ord.id !in alreadySynced) {
+                        val ordItems = repository.getOrderItems(ord.id)
+                        val route = repository.getShopById(ord.shopId)?.route ?: "Assigned Beat"
+                        val postRes = googleSheetsSyncRepository.postOrderToWebhook(
+                            order = ord,
+                            items = ordItems,
+                            route = route,
+                            overrideUrl = webhookUrl
+                        )
+                        if (postRes.isSuccess) pushedCount++ else lastErr = postRes.exceptionOrNull()
+                    }
+                }
+                if (pushedCount == 0 && localOrders.isNotEmpty() && lastErr != null) {
+                    val err = lastErr ?: IllegalStateException("Webhook sync failed")
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = err.localizedMessage ?: "Apps Script Webhook error",
+                        workbook = wbBase
+                    )
+                    if (!silent) {
+                        _uiMessage.value = UiMessage.Error("Sheet Webhook sync failed: ${err.localizedMessage}")
+                    }
+                    return Result.failure(err)
+                }
+                _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                val updatedWb = wbBase.copy(
+                    syncedOrderCount = _syncedSheetOrderIds.value.size,
+                    updatedAt = System.currentTimeMillis(),
+                    sheetWebhookUrl = webhookUrl
+                )
+                googleSheetsSyncRepository.saveSharedWorkbook(updatedWb)
+                _googleSheetsWorkbook.value = updatedWb
+                val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
+                    workbook = updatedWb,
+                    lastSyncAt = System.currentTimeMillis(),
+                    latencyMs = latency
+                )
+                if (isFirebaseConfigured()) {
+                    firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
+                }
+                firestoreSyncManager.logSyncEvent(
+                    "OUTBOUND_GOOGLE_SHEETS",
+                    "GOOGLE_SHEETS",
+                    "Webhook synced +$pushedCount orders (${updatedWb.syncedOrderCount} mirrored)",
+                    latency,
+                    true
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Success("Sheet Webhook synced (+$pushedCount new orders mirrored)")
+                }
+                Result.success(
+                    com.example.data.sheets.GoogleSheetsSyncSummary(
+                        workbook = updatedWb,
+                        pushedCount = pushedCount,
+                        pulledRows = emptyList(),
+                        totalSheetOrders = updatedWb.syncedOrderCount,
+                        latencyMs = latency
+                    )
+                )
+            } finally {
+                _isSheetSyncing.value = false
+            }
+        }
+
+        if (token.isNullOrBlank()) {
+            // Zero-OAuth mode: if webhook URL is blank and no explicit OAuth token exists, skip silently without error popups.
+            val emptyWb = _googleSheetsWorkbook.value ?: com.example.data.sheets.GoogleSheetsWorkbookConfig(
+                spreadsheetId = "",
+                spreadsheetTitle = "Apps Script Webhook (Unconfigured)",
+                spreadsheetUrl = ""
+            )
+            return Result.success(
+                com.example.data.sheets.GoogleSheetsSyncSummary(
+                    workbook = emptyWb,
+                    pushedCount = 0,
+                    pulledRows = emptyList(),
+                    totalSheetOrders = 0,
+                    latencyMs = 0L
+                )
+            )
+        }
+
         _isSheetSyncing.value = true
         _googleSheetsWorkbook.value?.let { wb ->
             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Syncing(wb)
@@ -5088,7 +5299,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 stockFlows = stockFlowSnapshot.value.productFlows,
                 closings = closings.value,
                 connectedEmail = _googleSheetsWorkbook.value?.connectedEmail.orEmpty(),
-                explicitAccessToken = explicitAccessToken
+                explicitAccessToken = token
             )
             if (summaryRes.isFailure) {
                 val err = summaryRes.exceptionOrNull() ?: IllegalStateException("Sync failed")
@@ -5097,7 +5308,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     workbook = _googleSheetsWorkbook.value
                 )
                 if (!silent) {
-                    _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Google Sheets sync needs OAuth reconnect")
+                    _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Google Sheets sync failed")
                 }
                 return summaryRes
             }
@@ -5217,7 +5428,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     route = routeForOrder
                 )
                 var sheetMsg = ""
-                if (_googleSheetsWorkbook.value != null) {
+                val webhookUrl = _sheetWebhookUrl.value.trim()
+                if (webhookUrl.isNotBlank()) {
+                    val items = repository.getOrderItems(order.id)
+                    val whRes = googleSheetsSyncRepository.postOrderToWebhook(
+                        order = updatedOrder,
+                        items = items,
+                        route = routeForOrder,
+                        overrideUrl = webhookUrl
+                    )
+                    if (whRes.isSuccess) {
+                        _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                        sheetMsg = " & Sheet Webhook"
+                    }
+                } else if (_googleSheetsWorkbook.value != null &&
+                    !com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull().isNullOrBlank()
+                ) {
                     val items = repository.getOrderItems(order.id)
                     val route = repository.getShopById(order.shopId)?.route ?: "Assigned Beat"
                     val sheetRes = googleSheetsSyncRepository.updateOrderStatusInSheet(
@@ -5235,16 +5461,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         _googleSheetsWorkbook.value?.let { wb ->
                             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(wb)
                         }
-                        firestoreSyncManager.logSyncEvent(
-                            "OUTBOUND_GOOGLE_SHEETS",
-                            "GOOGLE_SHEETS",
-                            "Admin status '$newStatus / $newDeliveryStatus' written to Sheet row #${sheetRes.getOrNull() ?: 2}",
-                            20L,
-                            true
-                        )
                         sheetMsg = " & Google Sheet"
-                    } else {
-                        sheetMsg = " (Sheet sync pending OAuth)"
                     }
                 }
                 markDriveDirtyAndScheduleAutoBackup()
@@ -5634,6 +5851,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         networkMonitor.stop()
+        otaUpdateManager.release()
         firestoreCashClosingRepository.stopObserving()
         firestoreSyncManager.stopListeners()
     }

@@ -6,6 +6,7 @@ import com.example.R
 import com.example.data.model.DailyClosingEntity
 import com.example.data.model.OrderEntity
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -143,15 +144,15 @@ class FirestoreCashClosingRepository(private val context: Context) {
         recomputeSummaryState()
     }
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+
+    private fun optionalUid(): String =
+        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
+
     fun startObserving() {
         stopObserving()
-        val currentUser = try {
-            Firebase.auth.currentUser
-        } catch (_: Exception) {
-            null
-        }
-
-        if (currentUser == null) {
+        if (!isFirebaseInitialized()) {
             lastFirestoreError = null
             hasReceivedAnySnapshot = false
             recomputeSummaryState()
@@ -285,12 +286,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
     }
 
     suspend fun refreshOnce(): Result<List<DailyCashClosingSummary>> = withContext(Dispatchers.IO) {
-        val currentUser = try {
-            Firebase.auth.currentUser
-        } catch (_: Exception) {
-            null
-        }
-        if (currentUser == null) {
+        if (!isFirebaseInitialized()) {
             recomputeSummaryState()
             val summaries = buildMergedSummaries()
             return@withContext Result.success(summaries)
@@ -366,11 +362,8 @@ class FirestoreCashClosingRepository(private val context: Context) {
         val now = System.currentTimeMillis()
         val expenseId = "EXP-${dateStr.replace("-", "")}-${UUID.randomUUID().toString().take(6).uppercase(Locale.US)}"
         val path = "expenses/$expenseId"
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
+        val firebaseReady = isFirebaseInitialized()
+        val uid = optionalUid()
 
         val record = DailyExpenseRecord(
             id = expenseId,
@@ -383,7 +376,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
             paymentMode = cleanMode,
             notes = notes.trim(),
             createdAtMillis = now,
-            syncedToFirestore = uid != null
+            syncedToFirestore = firebaseReady
         )
 
         // Store locally immediately so UI reflects the expense even offline
@@ -391,7 +384,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
         localCachedExpenses.add(record)
         recomputeSummaryState()
 
-        if (uid == null) {
+        if (!firebaseReady) {
             return@withContext Result.success(record)
         }
 
@@ -435,11 +428,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
         closing: DailyClosingEntity,
         route: String = activeScopedRoute
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        } ?: return@withContext Result.success(Unit)
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.success(Unit)
+        }
+        val uid = optionalUid()
 
         val cleanRoute = route.trim()
         val path = "daily_closings/${closing.id}"
@@ -519,7 +511,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
         Log.w(tag, "Firestore listener error on '$collection': ${error.message}")
         lastFirestoreError = when (error.code) {
             FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                "Sign in with Google to sync live Firestore sales & expenses."
+                "Firestore cloud access restricted; using local Room & webhook sync."
             else -> error.localizedMessage ?: "Firestore sync error on $collection"
         }
         recomputeSummaryState()
@@ -562,11 +554,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
     }
 
     private fun recomputeSummaryState() {
-        val isSignedIn = try {
-            Firebase.auth.currentUser != null
-        } catch (_: Exception) {
-            false
-        }
+        val firebaseReady = isFirebaseInitialized()
         val summaries = buildMergedSummaries()
         val totalSales = summaries.sumOf { it.totalSales }
         val totalExpenses = summaries.sumOf { it.totalExpenses }
@@ -577,7 +565,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
             CashClosingSummaryUiState.Error(
                 message = err,
                 fallbackSummaries = summaries,
-                isGoogleSignedIn = isSignedIn
+                isGoogleSignedIn = firebaseReady
             )
         } else {
             CashClosingSummaryUiState.Success(
@@ -585,8 +573,8 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 totalAggregateSales = totalSales,
                 totalAggregateExpenses = totalExpenses,
                 totalNetCash = totalNetCash,
-                isFirestoreLive = isSignedIn && hasReceivedAnySnapshot,
-                isGoogleSignedIn = isSignedIn,
+                isFirestoreLive = firebaseReady && hasReceivedAnySnapshot,
+                isGoogleSignedIn = firebaseReady,
                 lastSyncedAt = System.currentTimeMillis()
             )
         }

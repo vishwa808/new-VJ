@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.ShoppingBasket
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -125,9 +126,11 @@ import com.example.ui.components.CompactTopBarSyncDot
 import com.example.ui.components.DailyCashClosingSummaryView
 import com.example.ui.components.LiveInboundEmployeeOrderBanner
 import com.example.ui.components.LiveStockAlertBanner
+import com.example.ui.components.OtaUpdateDialog
 import com.example.ui.components.StockAlertDialog
 import com.example.ui.components.SyncStatusModalSheet
 import com.example.ui.components.resolveHeaderRedundancyStatuses
+import com.example.data.update.OtaUpdateUiState
 import com.example.ui.auth.FirebaseAuthRoleResolver
 import com.example.util.AdaptiveLayoutSpec
 import com.example.util.GoogleSignInHelper
@@ -218,106 +221,35 @@ fun AgencyApp(
     val adminLiveOrderAlertState by viewModel.adminLiveOrderAlertState.collectAsStateWithLifecycle()
     val heartbeatSnapshot by CloudHeartbeatRegistry.snapshot.collectAsStateWithLifecycle()
     val liveSyncTelemetry by LiveSyncStatusRegistry.SyncStatusStateFlow.collectAsStateWithLifecycle()
+    val otaUpdateUiState by viewModel.otaUpdateUiState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     fun launchGoogleCloudSignIn() {
-        viewModel.setCloudSignInInProgress(true)
-        GoogleSignInHelper.onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                viewModel.onFirebaseCloudAuthenticated(showFeedback = true)
-            },
-            onAuthError = { err ->
-                viewModel.setCloudSignInInProgress(false)
-                viewModel.showSecurityAlert(err)
-            },
-            onAuthCancelled = {
-                viewModel.setCloudSignInInProgress(false)
-            },
-            scope = coroutineScope
-        )
+        viewModel.setCloudSignInInProgress(false)
+        viewModel.ensureAllCloudServersOnline(reason = "MANUAL", forcePing = true, showFeedback = true)
     }
 
     fun switchGoogleCloudAccount() {
-        viewModel.setCloudSignInInProgress(true)
-        GoogleSignInHelper.signOut(
-            credentialManager = credentialManager,
-            scope = coroutineScope,
-            onSignOutComplete = {
-                viewModel.refreshFirebaseCloudAuthState()
-                launchGoogleCloudSignIn()
-            }
-        )
+        viewModel.setCloudSignInInProgress(false)
+        viewModel.ensureAllCloudServersOnline(reason = "MANUAL", forcePing = true, showFeedback = true)
     }
 
-    val sheetsConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            when (val extracted = GoogleSheetsOAuthHelper.extractTokenFromActivityResult(context, result.data)) {
-                is SheetsAuthResult.Authorized -> {
-                    val email = try {
-                        if (FirebaseApp.getApps(context).isNotEmpty()) {
-                            Firebase.auth.currentUser?.email.orEmpty()
-                        } else ""
-                    } catch (_: Exception) { "" }
-                    viewModel.connectGoogleSheetsWithToken(extracted.accessToken, email)
-                }
-                is SheetsAuthResult.Error -> {
-                    viewModel.showSecurityAlert(extracted.message)
-                }
-                is SheetsAuthResult.NeedsConsent -> Unit
-            }
-        } else {
-            viewModel.showSecurityAlert("Google Drive & Sheets authorization was cancelled.")
-        }
-    }
+    var navigateToSyncHealthCallback: (() -> Unit)? = null
 
     fun launchGoogleSheetsConnect() {
-        coroutineScope.launch {
-            when (val res = GoogleSheetsOAuthHelper.requestWorkspaceAccessToken(context)) {
-                is SheetsAuthResult.Authorized -> {
-                    val email = try {
-                        if (FirebaseApp.getApps(context).isNotEmpty()) {
-                            Firebase.auth.currentUser?.email.orEmpty()
-                        } else ""
-                    } catch (_: Exception) { "" }
-                    viewModel.connectGoogleSheetsWithToken(res.accessToken, email)
-                }
-                is SheetsAuthResult.NeedsConsent -> {
-                    runCatching {
-                        sheetsConsentLauncher.launch(
-                            IntentSenderRequest.Builder(res.pendingIntent).build()
-                        )
-                    }.onFailure { err ->
-                        viewModel.showSecurityAlert("Unable to open Google Drive & Sheets consent: ${err.localizedMessage}")
-                    }
-                }
-                is SheetsAuthResult.Error -> {
-                    viewModel.showSecurityAlert(res.message)
-                }
-            }
-        }
+        navigateToSyncHealthCallback?.invoke()
     }
 
     LaunchedEffect(Unit) {
         databaseStatusViewModel.refreshConnections()
         CloudHeartbeatPeriodicWorker.schedule(context)
-        GoogleSignInHelper.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
-                viewModel.ensureAllCloudServersOnline(reason = "AUTO_SIGN_IN", forcePing = true)
-                CloudHeartbeatService.triggerImmediateBeat(context, reason = "AUTO_SIGN_IN")
-            },
-            onUnauthenticated = { viewModel.refreshFirebaseCloudAuthState() },
-            scope = coroutineScope
-        )
+        viewModel.refreshFirebaseCloudAuthState()
+        viewModel.ensureAllCloudServersOnline(reason = "STARTUP", forcePing = true)
+        CloudHeartbeatService.triggerImmediateBeat(context, reason = "STARTUP")
+        viewModel.checkForAppUpdate()
     }
 
     // Lifecycle-managed CloudHeartbeatService + Always-Online Foreground Resume Hook:
@@ -335,27 +267,9 @@ fun AgencyApp(
                     databaseStatusViewModel.refreshConnections()
                     LiveSyncForegroundService.start(context, reason = "RESUME")
                     CloudHeartbeatService.triggerImmediateBeat(context, reason = "RESUME")
-                    val alreadySignedIn = try {
-                        FirebaseApp.getApps(context).isNotEmpty() && Firebase.auth.currentUser != null
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (alreadySignedIn) {
-                        viewModel.ensureAllCloudServersOnline(reason = "RESUME", forcePing = true)
-                    } else {
-                        GoogleSignInHelper.attemptAutoSignIn(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
-                                viewModel.ensureAllCloudServersOnline(reason = "RESUME_SIGN_IN", forcePing = true)
-                                LiveSyncForegroundService.triggerForceReconnectAndFlush(context, reason = "RESUME_SIGN_IN")
-                                CloudHeartbeatService.triggerImmediateBeat(context, reason = "RESUME_SIGN_IN")
-                            },
-                            onUnauthenticated = { viewModel.refreshFirebaseCloudAuthState() },
-                            scope = coroutineScope
-                        )
-                    }
+                    viewModel.ensureAllCloudServersOnline(reason = "RESUME", forcePing = true)
+                    LiveSyncForegroundService.triggerForceReconnectAndFlush(context, reason = "RESUME")
+                    viewModel.onOtaHostResume()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     // Only stop legacy 45s service; LiveSyncForegroundService stays running 24/7 in background
@@ -473,6 +387,7 @@ fun AgencyApp(
             }
         }
     }
+    navigateToSyncHealthCallback = { navigateTo(AppRoute.SyncHealth) }
 
     // Firebase Authentication Role Observer: conditionally navigates Admin users to
     // AdminDashboard and Delivery Employees to StaffOrders when role resolution completes.
@@ -774,6 +689,17 @@ fun AgencyApp(
             }
         }
     }
+
+    if (otaUpdateUiState !is OtaUpdateUiState.Hidden) {
+        OtaUpdateDialog(
+            uiState = otaUpdateUiState,
+            onUpdateNow = { info -> viewModel.startOtaUpdate(info) },
+            onCancelDownload = { viewModel.cancelOtaDownload() },
+            onInstallDownloadedApk = { info, file -> viewModel.installDownloadedOtaApk(info, file) },
+            onOpenInstallSettings = { viewModel.openOtaInstallSettings() },
+            onDismiss = { viewModel.dismissOtaUpdateDialog() }
+        )
+    }
 }
 
 /**
@@ -806,6 +732,10 @@ private fun EmployeeMainScaffold(
 ) {
     val context = LocalContext.current
     var showProfileMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdate()
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
@@ -942,6 +872,17 @@ private fun EmployeeMainScaffold(
                                         },
                                         modifier = Modifier.testTag("topbar_daily_sales_btn")
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.checkForAppUpdate(force = true)
+                                        },
+                                        modifier = Modifier.testTag("topbar_check_updates_btn")
+                                    )
                                     HorizontalDivider(color = HairlineBorder)
                                     DropdownMenuItem(
                                         text = {
@@ -1020,13 +961,6 @@ private fun EmployeeMainScaffold(
                                     }
                                 )
                         ) {
-                            CloudLiveSyncPromptBanner(
-                                isCloudSignedIn = isFirebaseCloudSignedIn,
-                                isSigningIn = isCloudSignInInProgress,
-                                isAdminSession = false,
-                                onActivateGoogleSignIn = onLaunchGoogleCloudSignIn
-                            )
-
                             OfflineQueueStrip(
                                 pendingSyncCount = pendingSyncCount,
                                 isOutboxSyncingNow = isOutboxSyncingNow,
@@ -1168,6 +1102,10 @@ private fun AdminMainScaffold(
 ) {
     val context = LocalContext.current
     var showProfileMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdate()
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
@@ -1326,6 +1264,17 @@ private fun AdminMainScaffold(
                                         },
                                         modifier = Modifier.testTag("topbar_daily_sales_btn")
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.checkForAppUpdate(force = true)
+                                        },
+                                        modifier = Modifier.testTag("topbar_admin_check_updates_btn")
+                                    )
                                     HorizontalDivider(color = HairlineBorder)
                                     DropdownMenuItem(
                                         text = {
@@ -1405,13 +1354,6 @@ private fun AdminMainScaffold(
                                     }
                                 )
                         ) {
-                            CloudLiveSyncPromptBanner(
-                                isCloudSignedIn = isFirebaseCloudSignedIn,
-                                isSigningIn = isCloudSignInInProgress,
-                                isAdminSession = true,
-                                onActivateGoogleSignIn = onLaunchGoogleCloudSignIn
-                            )
-
                             OfflineQueueStrip(
                                 pendingSyncCount = pendingSyncCount,
                                 isOutboxSyncingNow = isOutboxSyncingNow,

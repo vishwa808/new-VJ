@@ -341,23 +341,23 @@ fun DailyClosingScreen(
                                     )
                                 }
                                 AppleStatusPill(
-                                    text = if (isSheetsConnected) "Sheets: Cash_Closing" else "Sheets Not Linked",
-                                    containerColor = if (isSheetsConnected) SoftSage else AlertAmberBg,
-                                    contentColor = if (isSheetsConnected) ForestGreen else AlertAmber,
+                                    text = if (isSheetsConnected) "Sheet Webhook Live" else "Webhook Optional",
+                                    containerColor = if (isSheetsConnected) SoftSage else WarmOffWhite,
+                                    contentColor = if (isSheetsConnected) ForestGreen else SecondaryMuted,
                                     icon = if (isSheetsConnected) Icons.Outlined.TableChart else Icons.Outlined.CloudOff
                                 )
                             }
 
                             val statusSubtitle = when (val st = closingSheetsSyncState) {
-                                is DailyClosingSheetsSyncState.Syncing -> "Syncing daily cash closing reports to Google Sheets (Cash_Closing tab)..."
-                                is DailyClosingSheetsSyncState.Synced -> "Synced ${st.syncedCount} report(s) to ${st.spreadsheetTitle} at ${syncTimeFmt.format(Date(st.syncedAt))}"
-                                is DailyClosingSheetsSyncState.Error -> "Last Google Sheets sync error: ${st.message}"
-                                is DailyClosingSheetsSyncState.NeedsSetup -> "Connect Google Sheets once to auto-sync every daily cash closing report."
+                                is DailyClosingSheetsSyncState.Syncing -> "Posting daily cash closing reports to Apps Script Webhook..."
+                                is DailyClosingSheetsSyncState.Synced -> "Posted ${st.syncedCount} report(s) to ${st.spreadsheetTitle} at ${syncTimeFmt.format(Date(st.syncedAt))}"
+                                is DailyClosingSheetsSyncState.Error -> "Last Sheet webhook error: ${st.message}"
+                                is DailyClosingSheetsSyncState.NeedsSetup -> "Optional: Configure your Apps Script Webhook URL in Sync Settings to auto-log daily closings."
                                 DailyClosingSheetsSyncState.Idle -> {
                                     if (connectedSheetTitle.isNotBlank()) {
-                                        "Ready to sync with $connectedSheetTitle (Cash_Closing tab)."
+                                        "Ready to sync with $connectedSheetTitle."
                                     } else {
-                                        "Local Room reports ready. Connect Google Sheets to sync Cash_Closing tab."
+                                        "Local Room & Firestore reports ready. Add a Webhook URL in Sync Settings to mirror to Sheets."
                                     }
                                 }
                             }
@@ -392,7 +392,7 @@ fun DailyClosingScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Syncing to Google Sheets...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                                    Text("Syncing to Sheet Webhook...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
                                 } else {
                                     Icon(
                                         imageVector = if (isSheetsConnected) Icons.Outlined.CloudSync else Icons.Outlined.CloudDone,
@@ -402,7 +402,7 @@ fun DailyClosingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (isSheetsConnected) "Sync Closing Reports to Sheets" else "Connect & Sync to Google Sheets",
+                                        text = if (isSheetsConnected) "Sync Closing Reports to Sheet" else "Configure Sheet Webhook",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = PureWhite

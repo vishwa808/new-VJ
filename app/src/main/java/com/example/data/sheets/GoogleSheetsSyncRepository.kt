@@ -1,17 +1,44 @@
 package com.example.data.sheets
 
 import android.content.Context
+import com.example.data.model.CashCollectionEntity
 import com.example.data.model.DailyClosingEntity
 import com.example.data.model.OrderEntity
 import com.example.data.model.OrderItemEntity
+import com.example.data.model.SyncOutboxEntity
+import com.example.data.repository.AgencyRepository
 import com.example.data.stock.ProductStockFlowItem
+import org.json.JSONArray
+import org.json.JSONObject
 
 class GoogleSheetsSyncRepository(
     context: Context,
     private val apiClient: GoogleSheetsApiClient = GoogleSheetsApiClient(),
-    private val preferences: GoogleSheetsPreferences = GoogleSheetsPreferences(context)
+    private val preferences: GoogleSheetsPreferences = GoogleSheetsPreferences(context),
+    private val webhookClient: AppsScriptWebhookClient = AppsScriptWebhookClient()
 ) {
     fun getSavedWorkbook(): GoogleSheetsWorkbookConfig? = preferences.getWorkbookConfig()
+
+    fun getSheetWebhookUrl(): String = preferences.getSheetWebhookUrl()
+
+    fun saveSheetWebhookUrl(url: String): GoogleSheetsWorkbookConfig? {
+        val clean = url.trim()
+        preferences.saveSheetWebhookUrl(clean)
+        if (clean.isBlank()) {
+            return preferences.getWorkbookConfig()
+        }
+        val existing = preferences.getWorkbookConfig()
+        val updated = (existing ?: GoogleSheetsWorkbookConfig(
+            spreadsheetId = GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID,
+            spreadsheetTitle = "Apps Script Webhook Sheet",
+            spreadsheetUrl = clean
+        )).copy(
+            sheetWebhookUrl = clean,
+            updatedAt = System.currentTimeMillis()
+        )
+        preferences.saveWorkbookConfig(updated)
+        return updated
+    }
 
     fun saveSharedWorkbook(config: GoogleSheetsWorkbookConfig) {
         preferences.saveWorkbookConfig(config)
@@ -19,12 +46,285 @@ class GoogleSheetsSyncRepository(
 
     fun getSyncedOrderIds(): Set<String> = preferences.getSyncedOrderIds()
 
+    suspend fun postOutboxEventToWebhook(
+        event: SyncOutboxEntity,
+        repository: AgencyRepository,
+        overrideUrl: String? = null
+    ): Result<WebhookPostResult> {
+        val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
+        if (webhookUrl.isBlank()) {
+            return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
+        }
+        val json = runCatching { JSONObject(event.payloadJson) }.getOrNull() ?: JSONObject()
+        val payload = when (event.eventType) {
+            "ORDER_CONFIRMED", "ORDER_CREATED" -> {
+                val orderId = json.optString("orderId").ifBlank { event.entityId }
+                val order = repository.getOrderById(orderId)
+                val orderItems = if (order != null) repository.getOrderItems(orderId) else emptyList()
+                val route = json.optString("route")
+                    .ifBlank { order?.let { repository.getShopById(it.shopId)?.route }.orEmpty() }
+                    .ifBlank { json.optString("branchId") }
+                    .ifBlank { "VJ-HQ" }
+                val itemsJson = if (orderItems.isNotEmpty()) {
+                    JSONArray().apply {
+                        orderItems.forEach { itm ->
+                            put(
+                                JSONObject().apply {
+                                    put("productId", itm.productId)
+                                    put("productName", itm.productName)
+                                    put("sku", itm.sku)
+                                    put("unit", itm.unit)
+                                    put("quantity", itm.quantity)
+                                    put("sellingPrice", itm.sellingPrice)
+                                    put("lineTotal", itm.lineTotal)
+                                    if (!itm.variantName.isNullOrBlank()) put("variantName", itm.variantName)
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    json.optJSONArray("items") ?: JSONArray()
+                }
+                AppsScriptWebhookPayload(
+                    action = "ORDER_CONFIRMED",
+                    branchId = route,
+                    timestamp = order?.createdAt ?: json.optLong("timestamp", System.currentTimeMillis()),
+                    items = itemsJson,
+                    totalAmount = order?.totalAmount ?: json.optDouble("totalAmount", 0.0),
+                    staffName = order?.staffName ?: json.optString("staffName", "Staff"),
+                    extras = mapOf(
+                        "orderId" to orderId,
+                        "shopId" to (order?.shopId ?: json.optString("shopId")),
+                        "shopName" to (order?.shopName ?: json.optString("shopName")),
+                        "staffId" to (order?.staffId ?: json.optString("staffId")),
+                        "paymentMode" to (order?.paymentMode ?: json.optString("paymentMode", "CASH")),
+                        "cashReceived" to (order?.cashReceived ?: json.optDouble("cashReceived", 0.0)),
+                        "status" to (order?.status ?: "CONFIRMED")
+                    )
+                )
+            }
+
+            "CASH_COLLECTION", "CASH_COLLECTION_CREATED" -> {
+                val collectionId = event.entityId.ifBlank { json.optString("collectionId") }
+                val collection = repository.getCashCollectionById(collectionId)
+                val itemsJson = JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("collectionId", collectionId)
+                            put("receiptNumber", collection?.receiptNumber ?: json.optString("receiptNumber"))
+                            put("shopId", collection?.shopId ?: json.optString("shopId"))
+                            put("shopName", collection?.shopName ?: json.optString("shopName"))
+                            put("paymentMode", collection?.paymentMode ?: "CASH")
+                            put("amount", collection?.amountCollected ?: json.optDouble("amount", 0.0))
+                        }
+                    )
+                }
+                AppsScriptWebhookPayload(
+                    action = "CASH_COLLECTION",
+                    branchId = collection?.route?.ifBlank { "VJ-HQ" }
+                        ?: json.optString("branchId").ifBlank { "VJ-HQ" },
+                    timestamp = collection?.timestamp ?: json.optLong("timestamp", System.currentTimeMillis()),
+                    items = itemsJson,
+                    totalAmount = collection?.amountCollected ?: json.optDouble("totalAmount", json.optDouble("amount", 0.0)),
+                    staffName = collection?.staffName ?: json.optString("staffName", "Staff"),
+                    extras = mapOf(
+                        "collectionId" to collectionId,
+                        "receiptNumber" to (collection?.receiptNumber ?: json.optString("receiptNumber")),
+                        "shopId" to (collection?.shopId ?: json.optString("shopId")),
+                        "shopName" to (collection?.shopName ?: json.optString("shopName")),
+                        "staffId" to (collection?.staffId ?: json.optString("staffId"))
+                    )
+                )
+            }
+
+            "RESTOCK_INVENTORY",
+            "STOCK_OVERWRITE",
+            "PRODUCT_CREATED",
+            "PRODUCT_UPDATED",
+            "PRICE_UPDATED",
+            "STOCK_CONVERSION",
+            "VARIANT_SAVED",
+            "VARIANT_STOCK_ADJUSTED",
+            "VARIANT_DELETED" -> {
+                val prodId = json.optString("productId").ifBlank { event.entityId }
+                val prod = repository.getProductById(prodId)
+                val itemsJson = json.optJSONArray("items")?.takeIf { it.length() > 0 } ?: JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("productId", prodId)
+                            put("productName", prod?.name ?: json.optString("name", prodId))
+                            put("sku", prod?.sku ?: json.optString("sku"))
+                            put("stockQty", prod?.stockQty ?: json.optInt("stockQty", json.optInt("newStock", 0)))
+                            put("deltaQty", json.optInt("deltaQty", 0))
+                            put("sellingPrice", prod?.sellingPrice ?: json.optDouble("sellingPrice", json.optDouble("newPrice", 0.0)))
+                            put("mrp", prod?.mrp ?: json.optDouble("mrp", 0.0))
+                        }
+                    )
+                }
+                val totalVal = json.optDouble("totalAmount", Double.NaN).takeIf { !it.isNaN() }
+                    ?: ((prod?.stockQty ?: 0) * (prod?.sellingPrice ?: 0.0))
+                AppsScriptWebhookPayload(
+                    action = event.eventType,
+                    branchId = json.optString("branchId").ifBlank { "VJ-HQ" },
+                    timestamp = json.optLong("timestamp", json.optLong("updatedAt", System.currentTimeMillis())),
+                    items = itemsJson,
+                    totalAmount = totalVal,
+                    staffName = json.optString("staffName").ifBlank { "Admin" },
+                    extras = mapOf(
+                        "productId" to prodId,
+                        "productName" to (prod?.name ?: json.optString("name")),
+                        "stockQty" to (prod?.stockQty ?: json.optInt("stockQty", 0))
+                    )
+                )
+            }
+
+            "AROKYA_PURCHASE_RECEIVED" -> {
+                val purchaseId = json.optString("purchaseId").ifBlank { event.entityId }
+                val invoice = repository.getPurchaseById(purchaseId)
+                val rawItems = repository.getPurchaseItems(purchaseId)
+                val itemsJson = if (rawItems.isNotEmpty()) {
+                    JSONArray().apply {
+                        rawItems.forEach { itm ->
+                            put(
+                                JSONObject().apply {
+                                    put("productId", itm.productId)
+                                    put("productName", itm.productName)
+                                    put("quantityReceived", itm.quantityReceived)
+                                    put("unitPurchaseCost", itm.unitPurchaseCost)
+                                    put("lineTotalCost", itm.lineTotalCost)
+                                    put("batchNumber", itm.batchNumber)
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    json.optJSONArray("items") ?: JSONArray()
+                }
+                AppsScriptWebhookPayload(
+                    action = "AROKYA_PURCHASE_RECEIVED",
+                    branchId = json.optString("branchId").ifBlank { "VJ-HQ" },
+                    timestamp = invoice?.createdAt ?: json.optLong("timestamp", System.currentTimeMillis()),
+                    items = itemsJson,
+                    totalAmount = invoice?.totalPurchaseCost ?: json.optDouble("totalAmount", 0.0),
+                    staffName = invoice?.receivedByAdminName ?: json.optString("staffName", "Admin"),
+                    extras = mapOf(
+                        "purchaseId" to purchaseId,
+                        "invoiceNumber" to (invoice?.invoiceNumber ?: "")
+                    )
+                )
+            }
+
+            "DAILY_CLOSING_LOCKED", "DAILY_CLOSING_VERIFIED" -> {
+                val closing = repository.getClosingById(event.entityId)
+                val itemsJson = JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("closingId", event.entityId)
+                            put("dateStr", closing?.dateStr ?: "")
+                            put("totalOrders", closing?.totalOrders ?: 0)
+                            put("expectedCash", closing?.totalExpectedCash ?: 0.0)
+                            put("countedCash", closing?.actualCountedCash ?: 0.0)
+                            put("variance", closing?.variance ?: 0.0)
+                        }
+                    )
+                }
+                AppsScriptWebhookPayload(
+                    action = event.eventType,
+                    branchId = json.optString("branchId").ifBlank { "VJ-HQ" },
+                    timestamp = closing?.closedAt ?: json.optLong("timestamp", System.currentTimeMillis()),
+                    items = itemsJson,
+                    totalAmount = closing?.actualCountedCash ?: json.optDouble("totalAmount", 0.0),
+                    staffName = closing?.staffName ?: json.optString("staffName", "Staff"),
+                    extras = mapOf("closingId" to event.entityId, "dateStr" to (closing?.dateStr ?: ""))
+                )
+            }
+
+            else -> return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
+        }
+
+        val res = webhookClient.postPayload(webhookUrl, payload)
+        if (res.isSuccess && (event.eventType == "ORDER_CONFIRMED" || event.eventType == "ORDER_CREATED")) {
+            val orderId = json.optString("orderId").ifBlank { event.entityId }
+            if (orderId.isNotBlank()) {
+                preferences.markOrderSynced(orderId)
+            }
+        }
+        return res
+    }
+
+    suspend fun postOrderToWebhook(
+        order: OrderEntity,
+        items: List<OrderItemEntity>,
+        route: String,
+        overrideUrl: String? = null
+    ): Result<WebhookPostResult> {
+        val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
+        if (webhookUrl.isBlank()) {
+            return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
+        }
+        val itemsJson = JSONArray().apply {
+            items.forEach { itm ->
+                put(
+                    JSONObject().apply {
+                        put("productId", itm.productId)
+                        put("productName", itm.productName)
+                        put("sku", itm.sku)
+                        put("unit", itm.unit)
+                        put("quantity", itm.quantity)
+                        put("sellingPrice", itm.sellingPrice)
+                        put("lineTotal", itm.lineTotal)
+                    }
+                )
+            }
+        }
+        val payload = AppsScriptWebhookPayload(
+            action = "ORDER_CONFIRMED",
+            branchId = route.ifBlank { "VJ-HQ" },
+            timestamp = order.createdAt,
+            items = itemsJson,
+            totalAmount = order.totalAmount,
+            staffName = order.staffName,
+            extras = mapOf(
+                "orderId" to order.id,
+                "shopId" to order.shopId,
+                "shopName" to order.shopName,
+                "staffId" to order.staffId,
+                "paymentMode" to order.paymentMode,
+                "cashReceived" to order.cashReceived,
+                "status" to order.status
+            )
+        )
+        return webhookClient.postPayload(webhookUrl, payload).onSuccess {
+            preferences.markOrderSynced(order.id)
+        }
+    }
+
+    suspend fun testWebhookConnection(overrideUrl: String? = null): Result<WebhookPostResult> {
+        val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
+        if (webhookUrl.isBlank()) {
+            return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
+        }
+        val pingPayload = AppsScriptWebhookPayload(
+            action = "PING_TEST",
+            branchId = "VJ-HQ",
+            timestamp = System.currentTimeMillis(),
+            items = JSONArray(),
+            totalAmount = 0.0,
+            staffName = "Admin",
+            extras = mapOf("source" to "VJ_AGENCY_APP")
+        )
+        return webhookClient.postPayload(webhookUrl, pingPayload)
+    }
+
     suspend fun ensureWorkbookConfigured(
         accessToken: String,
         connectedEmail: String = "",
         existingConfig: GoogleSheetsWorkbookConfig? = preferences.getWorkbookConfig()
     ): Result<GoogleSheetsWorkbookConfig> {
-        if (existingConfig != null && existingConfig.spreadsheetId.isNotBlank()) {
+        if (existingConfig != null &&
+            existingConfig.spreadsheetId.isNotBlank() &&
+            existingConfig.spreadsheetId != GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID
+        ) {
             val updated = existingConfig.copy(
                 connectedEmail = existingConfig.connectedEmail.ifBlank { connectedEmail }
             )

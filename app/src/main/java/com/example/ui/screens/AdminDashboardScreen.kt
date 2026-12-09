@@ -842,7 +842,7 @@ fun AdminDashboardScreen(
                         Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            if (driveLinked) "Backup to Drive" else "Connect Drive & Sheets",
+                            if (driveLinked) "Backup to Drive" else "Sheet Webhook Setup",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1492,7 +1492,7 @@ fun AdminDashboardScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             if (driveState is com.example.data.drive.GoogleDriveBackupState.NeedsSetup) {
-                                "Connect Google Drive & Sheets"
+                                "Open Sheet Webhook Settings"
                             } else {
                                 "Upload Full JSON + CSV Backup Now"
                             },

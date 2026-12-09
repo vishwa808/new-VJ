@@ -250,19 +250,20 @@ class LiveSyncForegroundService : Service() {
 
     private fun getSignedInUid(): String? {
         if (!isFirebaseConfigured()) return null
-        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
     }
+
+    private fun isWebhookConfigured(): Boolean = runCatching {
+        com.example.data.sheets.GoogleSheetsSyncRepository(applicationContext).getSheetWebhookUrl().isNotBlank()
+    }.getOrDefault(false)
 
     private fun attachFirebaseAuthObserver() {
         if (!isFirebaseConfigured()) return
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val signedIn = runCatching { auth.currentUser?.uid }.getOrNull()?.isNotBlank() == true
-            serviceScope.launch {
-                if (signedIn) {
+            if (signedIn) {
+                serviceScope.launch {
                     reinitializeCloudSync(reason = "AUTH_SIGNED_IN", forceReconnectNetwork = false)
-                } else {
-                    stopAllListeners()
-                    updateSyncState(reason = "AUTH_SIGNED_OUT", pingHealthy = false, reconnecting = false)
                 }
             }
         }
@@ -331,7 +332,7 @@ class LiveSyncForegroundService : Service() {
         networkMonitor.refreshSnapshot()
         val isOnline = networkMonitor.isOnline.value
         val firebaseConfigured = isFirebaseConfigured()
-        val signedIn = !getSignedInUid().isNullOrBlank()
+        val webhookConfigured = isWebhookConfigured()
 
         if (!isOnline) {
             isPingHealthy = false
@@ -340,12 +341,15 @@ class LiveSyncForegroundService : Service() {
             return
         }
 
-        if (!firebaseConfigured || !signedIn) {
-            isPingHealthy = false
+        if (!firebaseConfigured) {
+            if (webhookConfigured && pendingOutboxCount > 0) {
+                flushOutboxNow(reason = "HEARTBEAT_WEBHOOK_FLUSH")
+            }
+            isPingHealthy = webhookConfigured
             isReconnectingNow = false
             updateSyncState(
-                reason = if (!firebaseConfigured) "LOCAL_ONLY_NO_FIREBASE" else "AWAITING_SIGN_IN",
-                pingHealthy = false,
+                reason = if (webhookConfigured) "WEBHOOK_SYNC_ACTIVE" else "LOCAL_ONLY_NO_FIREBASE",
+                pingHealthy = webhookConfigured,
                 reconnecting = false
             )
             return
@@ -437,10 +441,18 @@ class LiveSyncForegroundService : Service() {
 
     private suspend fun reinitializeCloudSync(reason: String, forceReconnectNetwork: Boolean) {
         val db = getSafeFirestore()
-        val uid = getSignedInUid()
-        if (db == null || uid == null || !networkMonitor.isOnline.value) {
+        val webhookConfigured = isWebhookConfigured()
+        if (!networkMonitor.isOnline.value) {
             isReconnectingNow = false
             updateSyncState(reason = reason, pingHealthy = false, reconnecting = false)
+            return
+        }
+        if (db == null) {
+            if (webhookConfigured && pendingOutboxCount > 0) {
+                flushOutboxNow(reason = reason)
+            }
+            isReconnectingNow = false
+            updateSyncState(reason = reason, pingHealthy = webhookConfigured, reconnecting = false)
             return
         }
 
@@ -477,7 +489,7 @@ class LiveSyncForegroundService : Service() {
 
     private suspend fun flushOutboxNow(reason: String) {
         if (!networkMonitor.isOnline.value) return
-        if (getSignedInUid().isNullOrBlank()) return
+        if (!isFirebaseConfigured() && !isWebhookConfigured()) return
         try {
             val result = OutboxReplayProcessor.flushPendingOutbox(applicationContext)
             pendingOutboxCount = runCatching {
@@ -495,7 +507,7 @@ class LiveSyncForegroundService : Service() {
     }
 
     private fun ensureListenersBound(reason: String) {
-        if (!areAllCoreListenersBound() && getSignedInUid() != null) {
+        if (!areAllCoreListenersBound() && isFirebaseConfigured()) {
             rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
         }
     }
@@ -508,7 +520,7 @@ class LiveSyncForegroundService : Service() {
         stopAllListeners()
 
         val db = getSafeFirestore() ?: return
-        val uid = getSignedInUid() ?: return
+        val uid = getSignedInUid() ?: "device-local"
         val isAdminScope = scope.isAdminScope
         val cleanStaffId = scope.scopedStaffId.trim()
         val cleanRoute = scope.scopedRoute.trim()
@@ -797,14 +809,13 @@ class LiveSyncForegroundService : Service() {
         val online = if (::networkMonitor.isInitialized) networkMonitor.isOnline.value else true
         val transport = if (::networkMonitor.isInitialized) networkMonitor.transportLabel.value else "Online"
         val firebaseReady = isFirebaseConfigured()
-        val signedIn = !getSignedInUid().isNullOrBlank()
         val hasCore = areAllCoreListenersBound()
         val resolvedStatus = LiveSyncStatusRegistry.resolveStatus(
             isNetworkOnline = online,
             pendingOutboxCount = pendingOutboxCount,
-            isPingHealthy = if (firebaseReady && signedIn) pingHealthy else true,
+            isPingHealthy = if (firebaseReady) pingHealthy else true,
             isReconnecting = reconnecting,
-            hasActiveListeners = if (firebaseReady && signedIn) hasCore else true
+            hasActiveListeners = if (firebaseReady) hasCore else true
         )
 
         LiveSyncStatusRegistry.updateState { current ->
@@ -815,7 +826,7 @@ class LiveSyncForegroundService : Service() {
                 isNetworkOnline = online,
                 networkTransport = transport,
                 isFirebaseConfigured = firebaseReady,
-                isFirebaseAuthenticated = signedIn,
+                isFirebaseAuthenticated = firebaseReady,
                 productsListenerActive = productsListenerReg != null,
                 ordersListenerActive = ordersListenerReg != null,
                 retailersListenerActive = retailersListenerReg != null,

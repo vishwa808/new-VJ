@@ -367,8 +367,12 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
                     roleLabel = "Live Orders Sheet",
                     status = ConnectionHealthStatus.CONNECTED,
                     latencyMs = state.latencyMs.takeIf { it > 0L },
-                    endpoint = "docs.google.com/spreadsheets",
-                    detailMessage = "${state.workbook.syncedOrderCount} orders • ${state.workbook.spreadsheetTitle}",
+                    endpoint = if (state.workbook.sheetWebhookUrl.isNotBlank()) "script.google.com/macros" else "docs.google.com/spreadsheets",
+                    detailMessage = if (state.workbook.sheetWebhookUrl.isNotBlank()) {
+                        "Apps Script Webhook Active • ${state.workbook.syncedOrderCount} mirrored"
+                    } else {
+                        "${state.workbook.syncedOrderCount} orders • ${state.workbook.spreadsheetTitle}"
+                    },
                     lastCheckedAt = state.lastSyncAt
                 )
                 is GoogleSheetsConnectionState.Syncing -> DatabaseConnectionHealth(
@@ -376,23 +380,23 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
                     displayName = "Google Sheets",
                     roleLabel = "Live Orders Sheet",
                     status = ConnectionHealthStatus.CONNECTING,
-                    endpoint = "docs.google.com/spreadsheets",
-                    detailMessage = "Syncing orders with '${state.workbook.spreadsheetTitle}'..."
+                    endpoint = "script.google.com/macros",
+                    detailMessage = "Sending data to '${state.workbook.spreadsheetTitle}'..."
                 )
                 is GoogleSheetsConnectionState.Connecting -> DatabaseConnectionHealth(
                     id = "google_sheets",
                     displayName = "Google Sheets",
                     roleLabel = "Live Orders Sheet",
                     status = ConnectionHealthStatus.CONNECTING,
-                    endpoint = "sheets.googleapis.com",
-                    detailMessage = "Connecting Google Sheets OAuth..."
+                    endpoint = "script.google.com/macros",
+                    detailMessage = "Connecting Apps Script Webhook..."
                 )
                 is GoogleSheetsConnectionState.Error -> DatabaseConnectionHealth(
                     id = "google_sheets",
                     displayName = "Google Sheets",
                     roleLabel = "Live Orders Sheet",
                     status = ConnectionHealthStatus.OFFLINE,
-                    endpoint = "sheets.googleapis.com",
+                    endpoint = "script.google.com/macros",
                     detailMessage = state.message,
                     lastCheckedAt = state.timestamp
                 )
@@ -401,8 +405,8 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
                     displayName = "Google Sheets",
                     roleLabel = "Live Orders Sheet",
                     status = ConnectionHealthStatus.UNCONFIGURED,
-                    endpoint = "sheets.googleapis.com",
-                    detailMessage = "Connect Google Sheet for Live Orders"
+                    endpoint = "script.google.com/macros",
+                    detailMessage = "Optional: Add Apps Script Webhook URL"
                 )
             }
         }

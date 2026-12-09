@@ -143,65 +143,10 @@ fun SupplierInwardFirestoreStatusBanner(
                         color = PrimaryInk
                     )
                     Text(
-                        text = if (isGoogleSignedIn) {
-                            "Inward batch receipts atomically update Firestore product stock across all devices."
-                        } else {
-                            "Purchases save locally offline. Sign in with Google to update inventory live in Firestore."
-                        },
+                        text = "Inward batch receipts save locally and sync live to Firestore & Apps Script Webhook across all devices.",
                         fontSize = 11.5.sp,
                         color = SecondaryMuted
                     )
-                }
-            }
-
-            if (!isGoogleSignedIn) {
-                authErr?.let { err ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(text = err, fontSize = 11.5.sp, color = CrimsonError)
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = {
-                        isSignInBusy = true
-                        authErr = null
-                        GoogleSignInHelper.onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                isSignInBusy = false
-                                onGoogleSignedIn()
-                            },
-                            onAuthError = { msg ->
-                                isSignInBusy = false
-                                authErr = msg
-                            },
-                            scope = scope,
-                            onAuthCancelled = { isSignInBusy = false }
-                        )
-                    },
-                    enabled = !isSignInBusy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ForestGreen,
-                        contentColor = PureWhite
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("inward_google_signin_btn")
-                ) {
-                    if (isSignInBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = PureWhite,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Connecting...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        Text("Sign in with Google", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
                 }
             }
 

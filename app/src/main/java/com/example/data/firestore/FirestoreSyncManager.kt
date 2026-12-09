@@ -123,6 +123,12 @@ class FirestoreSyncManager(private val context: Context) {
     private fun isLegacyProductId(productId: String): Boolean =
         productId.startsWith("PROD-ARO-") || productId.startsWith("PROD-HAT-")
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+
+    private fun optionalOwnerUid(): String =
+        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
+
     val databaseId: String get() = context.getString(R.string.firestore_database_id)
 
     val db: FirebaseFirestore by lazy {
@@ -242,14 +248,13 @@ class FirestoreSyncManager(private val context: Context) {
 
     suspend fun measureFirestorePingLatency(): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
+        if (!isFirebaseInitialized()) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             _lastPingLatencyMs.value = elapsed
             logSyncEvent(
                 "PING_TEST",
                 "FIRESTORE_LIVE",
-                "Cloud standby: Google Sign-In required for live ping",
+                "Cloud standby: Firebase not initialized",
                 elapsed,
                 false
             )
@@ -310,9 +315,8 @@ class FirestoreSyncManager(private val context: Context) {
         skipManagedSnapshotChannels: Boolean = false,
         skipShopsChannel: Boolean = false
     ) {
-        val currentUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (currentUid.isNullOrBlank()) {
-            Log.w(tag, "Skipping Firestore realtime listeners: Firebase user not signed in")
+        if (!isFirebaseInitialized()) {
+            Log.w(tag, "Skipping Firestore realtime listeners: Firebase not initialized")
             stopOperationalListeners()
             return
         }
@@ -971,8 +975,7 @@ class FirestoreSyncManager(private val context: Context) {
     ) {
         agencyConfigListenerReg?.remove()
         agencyConfigListenerReg = null
-        val currentUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (currentUid.isNullOrBlank()) {
+        if (!isFirebaseInitialized()) {
             return
         }
         try {
@@ -980,10 +983,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-                        if (!activeUid.isNullOrBlank()) {
-                            handleFirestoreError(error, OperationType.GET, "agency_config/${GoogleSheetsConfig.CONFIG_DOC_ID}")
-                        }
+                        handleFirestoreError(error, OperationType.GET, "agency_config/${GoogleSheetsConfig.CONFIG_DOC_ID}")
                         Log.w(tag, "Agency Google Sheets config snapshot error: ${error.message}")
                         return@addSnapshotListener
                     }
@@ -993,22 +993,25 @@ class FirestoreSyncManager(private val context: Context) {
                             ?: System.currentTimeMillis()
                         val email = snapshot.getString("connectedEmail").orEmpty()
                         val spreadsheetId = snapshot.getString("spreadsheetId").orEmpty().trim()
-                        if (spreadsheetId.isNotEmpty()) {
+                        val webhookUrl = snapshot.getString("sheetWebhookUrl").orEmpty().trim()
+                        if (spreadsheetId.isNotEmpty() || webhookUrl.isNotEmpty()) {
+                            val effectiveId = spreadsheetId.ifBlank { com.example.data.sheets.GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID }
                             val title = snapshot.getString("spreadsheetTitle")
                                 ?.takeIf { it.isNotBlank() }
                                 ?: GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE
                             val url = snapshot.getString("spreadsheetUrl")
                                 ?.takeIf { it.isNotBlank() }
-                                ?: "https://docs.google.com/spreadsheets/d/$spreadsheetId"
+                                ?: webhookUrl.ifBlank { "https://docs.google.com/spreadsheets/d/$effectiveId" }
                             val syncedCount = (snapshot.get("syncedOrderCount") as? Number)?.toInt() ?: 0
                             onConfigUpdated(
                                 GoogleSheetsWorkbookConfig(
-                                    spreadsheetId = spreadsheetId,
+                                    spreadsheetId = effectiveId,
                                     spreadsheetTitle = title,
                                     spreadsheetUrl = url,
                                     connectedEmail = email,
                                     syncedOrderCount = syncedCount,
-                                    updatedAt = updatedAt
+                                    updatedAt = updatedAt,
+                                    sheetWebhookUrl = webhookUrl
                                 )
                             )
                         }
@@ -1038,6 +1041,7 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun fetchGoogleSheetsConfigOnce(): GoogleSheetsWorkbookConfig? = withContext(Dispatchers.IO) {
+        if (!isFirebaseInitialized()) return@withContext null
         try {
             val snapshot = db.collection("agency_config")
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
@@ -1045,25 +1049,28 @@ class FirestoreSyncManager(private val context: Context) {
                 .await()
             if (!snapshot.exists()) return@withContext null
             val spreadsheetId = snapshot.getString("spreadsheetId").orEmpty().trim()
-            if (spreadsheetId.isEmpty()) return@withContext null
+            val webhookUrl = snapshot.getString("sheetWebhookUrl").orEmpty().trim()
+            if (spreadsheetId.isEmpty() && webhookUrl.isEmpty()) return@withContext null
+            val effectiveId = spreadsheetId.ifBlank { com.example.data.sheets.GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID }
             val title = snapshot.getString("spreadsheetTitle")
                 ?.takeIf { it.isNotBlank() }
                 ?: GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE
             val url = snapshot.getString("spreadsheetUrl")
                 ?.takeIf { it.isNotBlank() }
-                ?: "https://docs.google.com/spreadsheets/d/$spreadsheetId"
+                ?: webhookUrl.ifBlank { "https://docs.google.com/spreadsheets/d/$effectiveId" }
             val email = snapshot.getString("connectedEmail").orEmpty()
             val syncedCount = (snapshot.get("syncedOrderCount") as? Number)?.toInt() ?: 0
             val updatedAt = snapshot.getTimestamp("updatedAt")?.toDate()?.time
                 ?: snapshot.getLong("updatedAtLong")
                 ?: System.currentTimeMillis()
             GoogleSheetsWorkbookConfig(
-                spreadsheetId = spreadsheetId,
+                spreadsheetId = effectiveId,
                 spreadsheetTitle = title,
                 spreadsheetUrl = url,
                 connectedEmail = email,
                 syncedOrderCount = syncedCount,
-                updatedAt = updatedAt
+                updatedAt = updatedAt,
+                sheetWebhookUrl = webhookUrl
             )
         } catch (e: CancellationException) {
             throw e
@@ -1167,8 +1174,7 @@ class FirestoreSyncManager(private val context: Context) {
     ) {
         stopSelfAuthorizedEmailListener()
         val emailKey = email.trim().lowercase()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank() || emailKey.isBlank()) {
+        if (!isFirebaseInitialized() || emailKey.isBlank()) {
             onResult(null)
             return
         }
@@ -1218,8 +1224,7 @@ class FirestoreSyncManager(private val context: Context) {
         selfUserProfileListenerReg?.remove()
         selfUserProfileListenerReg = null
         val emailKey = email.trim().lowercase()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank() || emailKey.isBlank()) {
+        if (!isFirebaseInitialized() || emailKey.isBlank()) {
             return
         }
         try {
@@ -1264,8 +1269,7 @@ class FirestoreSyncManager(private val context: Context) {
     ) {
         adminUsersListenerReg?.remove()
         adminUsersListenerReg = null
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) return
+        if (!isFirebaseInitialized()) return
         try {
             adminUsersListenerReg = db.collection("users")
                 .addSnapshotListener { snapshots, error ->
@@ -1308,8 +1312,7 @@ class FirestoreSyncManager(private val context: Context) {
         onStaffList: (List<StaffDirectoryRecord>) -> Unit
     ) {
         stopAdminStaffDirectoryListener()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) return
+        if (!isFirebaseInitialized()) return
         try {
             staffDirectoryListenerReg = db.collection("staff_directory")
                 .addSnapshotListener { snapshots, error ->
@@ -1352,10 +1355,10 @@ class FirestoreSyncManager(private val context: Context) {
         user: UserEntity,
         previousEmail: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to sync worker Gmail directory."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val cleanNewEmail = user.email.trim().lowercase()
         val cleanOldEmail = previousEmail.orEmpty().trim().lowercase()
         val now = System.currentTimeMillis()
@@ -1452,9 +1455,8 @@ class FirestoreSyncManager(private val context: Context) {
         userId: String,
         email: String?
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
         val cleanEmail = email.orEmpty().trim().lowercase()
         try {
@@ -1484,11 +1486,11 @@ class FirestoreSyncManager(private val context: Context) {
         adminEmail: String,
         admin: UserEntity
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
         val emailKey = adminEmail.trim().lowercase()
-        if (uid.isNullOrBlank() || emailKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Verified Admin Gmail required"))
+        if (!isFirebaseInitialized() || emailKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Admin email or Firebase not available"))
         }
+        val uid = optionalOwnerUid()
         val now = System.currentTimeMillis()
         try {
             val registryRef = db.collection("agency_config").document("admin_registry")
@@ -1553,21 +1555,10 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank()) {
-            logSyncEvent(
-                "OUTBOUND_ORDER",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to push Order #${order.id.takeLast(6)} live",
-                14L,
-                false
-            )
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         try {
             val itemsData = items.map { itm ->
                 mapOf(
@@ -1652,21 +1643,10 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Result<Map<String, Int>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
-        if (uid.isNullOrBlank()) {
-            logSyncEvent(
-                "OUTBOUND_ORDER_STOCK_TX",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to broadcast live stock deduction for #${order.id.takeLast(6)}",
-                14L,
-                false
-            )
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for live stock sync"))
-        }
+        val uid = optionalOwnerUid()
 
         val orderRef = db.collection("orders").document(order.id)
         val traysByProductId = mutableMapOf<String, Int>()
@@ -1879,12 +1859,7 @@ class FirestoreSyncManager(private val context: Context) {
         shopRoutes: Map<String, String> = emptyMap(),
         staffRoutes: Map<String, String> = emptyMap()
     ): Int = withContext(Dispatchers.IO) {
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank() || ordersWithItems.isEmpty()) return@withContext 0
+        if (!isFirebaseInitialized() || ordersWithItems.isEmpty()) return@withContext 0
 
         var pushed = 0
         for ((order, items) in ordersWithItems) {
@@ -1925,17 +1900,10 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            logSyncEvent(
-                "OUTBOUND_ORDER_STATUS",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to push status update for #${orderId.takeLast(6)}",
-                14L,
-                false
-            )
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         val path = "orders/$orderId"
         try {
             val now = System.currentTimeMillis()
@@ -2013,15 +1981,10 @@ class FirestoreSyncManager(private val context: Context) {
         appVersion: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank()) {
-            Log.w(tag, "Skipping Firestore agency_config save: Firebase user not signed in yet")
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         try {
             val payload = mutableMapOf<String, Any>(
                 "configId" to GoogleSheetsConfig.CONFIG_DOC_ID,
@@ -2030,6 +1993,7 @@ class FirestoreSyncManager(private val context: Context) {
                 "spreadsheetUrl" to config.spreadsheetUrl.ifBlank { "https://docs.google.com/spreadsheets/d/${config.spreadsheetId}" }.take(512),
                 "connectedEmail" to config.connectedEmail.take(200),
                 "syncedOrderCount" to config.syncedOrderCount.coerceAtLeast(0),
+                "sheetWebhookUrl" to config.sheetWebhookUrl.trim().take(512),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedAtLong" to System.currentTimeMillis(),
                 "ownerUid" to uid
@@ -2086,14 +2050,10 @@ class FirestoreSyncManager(private val context: Context) {
         fallbackWorkbook: GoogleSheetsWorkbookConfig? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank()) {
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         try {
             val existingWorkbook = fallbackWorkbook ?: fetchGoogleSheetsConfigOnce()
             if (existingWorkbook == null || existingWorkbook.spreadsheetId.isBlank()) {
@@ -2150,15 +2110,10 @@ class FirestoreSyncManager(private val context: Context) {
         newStockQty: Int? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank()) {
-            Log.w(tag, "Skipping pushProductPricingAndStock: Firebase user not signed in")
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         try {
             val updates = mutableMapOf<String, Any>(
                 "productId" to product.id,
@@ -2203,15 +2158,10 @@ class FirestoreSyncManager(private val context: Context) {
         variants: List<ProductVariantEntity>
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
-        }
-        if (uid.isNullOrBlank()) {
-            Log.w(tag, "Skipping pushProductVariants: Firebase user not signed in")
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         try {
             val variantMaps = variants.map { v ->
                 mapOf(
@@ -2275,9 +2225,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for live price sync"))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2348,9 +2297,8 @@ class FirestoreSyncManager(private val context: Context) {
         preDeltaStockFallback: Int = product.stockQty
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for live stock sync"))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2423,9 +2371,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for live stock sync"))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2499,9 +2446,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Pair<Int, List<ProductVariantEntity>>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for live variant sync"))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2644,17 +2590,10 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun pushShop(shop: ShopEntity): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            logSyncEvent(
-                "OUTBOUND_RETAILER",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to publish retailer ${shop.name}",
-                14L,
-                false
-            )
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         val path = "shops/${shop.id}"
         try {
             val docRef = db.collection("shops").document(shop.id)
@@ -2710,17 +2649,10 @@ class FirestoreSyncManager(private val context: Context) {
         paymentMode: String = "CASH"
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            logSyncEvent(
-                "OUTBOUND_PAYMENT",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to publish cash settlement for $shopName",
-                14L,
-                false
-            )
+        if (!isFirebaseInitialized()) {
             return@withContext false
         }
+        val uid = optionalOwnerUid()
         val paymentId = "PAY-$orderId"
         val path = "payments/$paymentId"
         try {
@@ -2777,22 +2709,10 @@ class FirestoreSyncManager(private val context: Context) {
         prePurchaseStocks: Map<String, Int> = emptyMap()
     ): Result<Map<String, Int>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = try {
-            Firebase.auth.currentUser?.uid
-        } catch (_: Exception) {
-            null
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
-        if (uid.isNullOrBlank()) {
-            val err = IllegalStateException("Google Sign-In required for live Firestore inventory sync.")
-            logSyncEvent(
-                "OUTBOUND_SUPPLIER_INWARD",
-                "FIRESTORE_LIVE",
-                "Saved locally; Sign in with Google to push inward stock to Firestore.",
-                15L,
-                false
-            )
-            return@withContext Result.failure(err)
-        }
+        val uid = optionalOwnerUid()
 
         if (items.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("No inward items to sync to Firestore"))
@@ -2955,9 +2875,8 @@ class FirestoreSyncManager(private val context: Context) {
         scopedStaffId: String?
     ): Result<List<OrderEntity>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to fetch completed orders from Firestore."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
         val cleanStaffId = scopedStaffId.orEmpty().trim()
         if (!isAdminScope && cleanStaffId.isBlank()) {
@@ -3053,10 +2972,10 @@ class FirestoreSyncManager(private val context: Context) {
         newCategory: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to sync category change."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val cleanCategory = newCategory.trim().take(80)
         if (cleanCategory.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Product category cannot be empty"))
@@ -3115,10 +3034,10 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun pushFullProduct(product: ProductEntity): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to publish product."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val path = "products/${product.id}"
         try {
             val now = System.currentTimeMillis()
@@ -3172,9 +3091,8 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun deleteProductInFirestore(productId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to delete product."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
         val path = "products/$productId"
         try {
@@ -3213,10 +3131,10 @@ class FirestoreSyncManager(private val context: Context) {
      * immediately receive the updated catalog with per-product tray counts.
      */
     suspend fun syncCatalogReplacementToFirestore(newProducts: List<ProductEntity>): Result<Int> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for catalog sync."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         try {
             val existingDocs = db.collection("products").get().await()
             val docsById = mutableMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
@@ -3293,9 +3211,7 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun deleteShopInFirestore(shopId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
-        if (uid.isBlank()) return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
+        if (!isFirebaseInitialized()) return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
         try {
             db.collection("shops").document(shopId).delete().await()
             logSyncEvent("OUTBOUND_RETAILER_DELETE", "FIRESTORE_LIVE", "Removed shop $shopId from cloud directory", 14L, true)
@@ -3310,10 +3226,10 @@ class FirestoreSyncManager(private val context: Context) {
 
     suspend fun pushCashCollection(collection: CashCollectionEntity): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to publish cash collection."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val path = "cash_collections/${collection.id}"
         try {
             val docRef = db.collection("cash_collections").document(collection.id)
@@ -3368,10 +3284,10 @@ class FirestoreSyncManager(private val context: Context) {
         vanInventory: List<VanInventoryEntity>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to sync van dispatch."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         try {
             val safeDate = dispatch.dispatchDate.takeIf { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
                 ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
@@ -3436,10 +3352,10 @@ class FirestoreSyncManager(private val context: Context) {
         entries: List<VanInventoryEntity>,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to sync van inventory."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         if (entries.isEmpty()) return@withContext Result.success(Unit)
         try {
             val batch = db.batch()
@@ -3476,10 +3392,10 @@ class FirestoreSyncManager(private val context: Context) {
         replacement: ReturnReplacementEntity,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to submit replacement."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val path = "return_replacements/${replacement.id}"
         try {
             val docRef = db.collection("return_replacements").document(replacement.id)
@@ -3532,10 +3448,10 @@ class FirestoreSyncManager(private val context: Context) {
         replacementFallback: ReturnReplacementEntity? = null,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to update replacement."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val path = "return_replacements/$replacementId"
         try {
             val docRef = db.collection("return_replacements").document(replacementId)
@@ -3572,10 +3488,10 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun pushCategory(category: ArokyaCategoryEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to publish category."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
+        val uid = optionalOwnerUid()
         val path = "arokya_categories/${category.id}"
         try {
             val payload = mapOf(
@@ -3603,9 +3519,8 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun deleteCategoryInFirestore(categoryId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required to delete category."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
         try {
             db.collection("arokya_categories").document(categoryId).delete().await()
@@ -3619,9 +3534,8 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun syncAllCategoriesToFirestore(categories: List<ArokyaCategoryEntity>): Result<Int> = withContext(Dispatchers.IO) {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        if (uid.isNullOrBlank()) {
-            return@withContext Result.failure(IllegalStateException("Google Sign-In required for category sync."))
+        if (!isFirebaseInitialized()) {
+            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
         }
         try {
             val existingIds = db.collection("arokya_categories").get().await().documents.map { it.id }.toSet()

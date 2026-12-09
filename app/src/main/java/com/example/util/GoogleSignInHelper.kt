@@ -56,45 +56,9 @@ object GoogleSignInHelper {
         }
         if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
             onAuthSuccess()
-            return
-        }
-        val (gmsHealth, _) = DeviceCompatibilityChecker.checkPlayServices(context)
-        if (gmsHealth == PlayServicesHealth.UPDATE_REQUIRED || gmsHealth == PlayServicesHealth.UNAVAILABLE) {
+        } else {
+            // Zero-OAuth mode: skip interactive CredentialManager sign-in prompts.
             onUnauthenticated()
-            return
-        }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onUnauthenticated()
-            return
-        }
-        if (clientId.isBlank() || clientId.startsWith("dummy-client-id")) {
-            onUnauthenticated()
-            return
-        }
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(true)
-            .setServerClientId(clientId)
-            .setAutoSelectEnabled(true)
-            .build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
-
-        scope.launch {
-            try {
-                val cred = credentialManager.getCredential(context, request).credential
-                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                    onAuthSuccess()
-                } else {
-                    onUnauthenticated()
-                }
-            } catch (_: Exception) {
-                onUnauthenticated()
-            }
         }
     }
 
@@ -106,63 +70,12 @@ object GoogleSignInHelper {
         scope: CoroutineScope,
         onAuthCancelled: () -> Unit = {}
     ) {
-        if (!isFirebaseAvailable(context)) {
-            onAuthError("Firebase is not configured yet. Please add google-services.json or complete Firebase setup.")
+        if (isFirebaseAvailable(context) && runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
+            onAuthSuccess()
             return
         }
-        val (gmsHealth, gmsMessage) = DeviceCompatibilityChecker.checkPlayServices(context)
-        if (gmsHealth == PlayServicesHealth.UPDATE_REQUIRED || gmsHealth == PlayServicesHealth.UNAVAILABLE) {
-            Log.w(TAG, "Google Play Services unavailable for sign-in: $gmsMessage")
-            onAuthError("Google Sign-In needs updated Google Play Services. $gmsMessage")
-            return
-        }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
-            return
-        }
-        if (clientId.isBlank() || clientId.startsWith("dummy-client-id")) {
-            onAuthError("Google Sign-In client ID is not configured. Complete Firebase setup to enable Google Sign-In.")
-            return
-        }
-        val activity = context.findActivity()
-        if (activity == null) {
-            onAuthError("Sign-in requires an active screen context.")
-            return
-        }
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
-            .build()
-
-        scope.launch {
-            try {
-                val cred = credentialManager.getCredential(activity, request).credential
-                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                    onAuthSuccess()
-                } else {
-                    onAuthError("Unexpected credential type received from Google Sign-In.")
-                }
-            } catch (e: GetCredentialCancellationException) {
-                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                onAuthCancelled()
-            } catch (e: NoCredentialException) {
-                Log.w(TAG, "No Google account found on device: ${e.message}", e)
-                onAuthError("No Google account found on this device. Add a Google account in Android Settings and tap Sign in with Google again.")
-            } catch (e: GetCredentialUnsupportedException) {
-                Log.w(TAG, "Credential Manager unsupported on this tablet: ${e.message}", e)
-                onAuthError("Please update Google Play Services from the Play Store on this tablet to sign in with Google.")
-            } catch (e: GetCredentialProviderConfigurationException) {
-                Log.w(TAG, "Credential provider configuration missing: ${e.message}", e)
-                onAuthError("Google Sign-In service is not ready on this device. Open Play Store to update Google Play Services, then retry.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Google Sign-In failed")
-            }
-        }
+        Log.i(TAG, "Interactive Google OAuth Sign-In bypassed in zero-restriction mode.")
+        onAuthError("Google OAuth sign-in is bypassed. Use instant Staff/Admin PIN login and configure the Apps Script Webhook URL in Sync Settings.")
     }
 
     fun signOut(

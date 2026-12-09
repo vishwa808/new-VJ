@@ -215,7 +215,7 @@ fun SecureRoleLoginScreen(
             }
 
             Surface(
-                color = if (isFirebaseCloudSignedIn) SoftSage else AlertAmberBg,
+                color = SoftSage,
                 border = BorderStroke(1.dp, HairlineBorder),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.testTag("login_cloud_status_badge")
@@ -225,17 +225,17 @@ fun SecureRoleLoginScreen(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(
-                        imageVector = if (isFirebaseCloudSignedIn) Icons.Outlined.CloudDone else Icons.Outlined.CloudSync,
+                        imageVector = Icons.Outlined.CloudDone,
                         contentDescription = null,
-                        tint = if (isFirebaseCloudSignedIn) ForestGreen else AlertAmber,
+                        tint = ForestGreen,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isFirebaseCloudSignedIn) "Cloud Live" else "Cloud Standby",
+                        text = if (isFirebaseCloudSignedIn) "Cloud Live" else "Instant PIN + Live Sync",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isFirebaseCloudSignedIn) ForestGreen else AlertAmber,
+                        color = ForestGreen,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -577,8 +577,8 @@ fun SecureRoleLoginScreen(
         }
 
         AppleCard(
-            containerColor = syncCardBg,
-            borderColor = syncCardBorder,
+            containerColor = SoftSage,
+            borderColor = ForestGreen.copy(alpha = 0.25f),
             contentPadding = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -587,157 +587,34 @@ fun SecureRoleLoginScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = when {
-                        isAccountDeactivated || isUnregisteredStaffEmail -> Icons.Outlined.WarningAmber
-                        isFirebaseCloudSignedIn -> Icons.Outlined.CloudDone
-                        else -> Icons.Outlined.CloudSync
-                    },
+                    imageVector = if (isAccountDeactivated) Icons.Outlined.WarningAmber else Icons.Outlined.CloudDone,
                     contentDescription = null,
-                    tint = when {
-                        isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonError
-                        isFirebaseCloudSignedIn -> ForestGreen
-                        else -> AlertAmber
-                    },
+                    tint = if (isAccountDeactivated) CrimsonError else ForestGreen,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    val roleSuffix = when {
-                        isAccountDeactivated -> " • Account Blocked"
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.ADMIN -> " • Admin Gmail Verified"
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE -> " • Staff Route Verified"
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN -> " • Matched Route"
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.UNREGISTERED_EMAIL -> " • Awaiting Approval"
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.RESOLVING -> " • Checking Directory..."
-                        firebaseAuthRoleState.role == FirebaseAuthenticatedRole.ROLE_UNASSIGNED -> " • Verify PIN Above"
-                        else -> ""
-                    }
                     Text(
-                        text = when {
-                            isAccountDeactivated -> "Account Deactivated by Admin"
-                            isUnregisteredStaffEmail -> "Gmail Not Authorized Yet"
-                            isFirebaseCloudSignedIn -> "Live Sync Connected$roleSuffix"
-                            selectedRoleIndex == 0 -> "Sign in with Personal Gmail"
-                            else -> "Admin Google Sign-In"
+                        text = if (isAccountDeactivated) {
+                            "Account Deactivated by Admin"
+                        } else {
+                            "Instant PIN Login · Live Cloud & Webhook Ready"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonError
-                            isFirebaseCloudSignedIn -> ForestGreen
-                            else -> PrimaryInk
-                        }
+                        color = if (isAccountDeactivated) CrimsonError else ForestGreen
                     )
                     Text(
-                        text = when {
-                            isAccountDeactivated ->
-                                "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
-                            isUnregisteredStaffEmail ->
-                                "Signed in as ${firebaseUserEmail.ifBlank { "this Gmail" }}. Ask Admin to link your Gmail in Staff Management."
-                            isFirebaseCloudSignedIn ->
-                                firebaseUserEmail.ifBlank { "Firestore live channel active across devices" }
-                            selectedRoleIndex == 0 ->
-                                "Link your personal Gmail for automatic route matching and real-time sync."
-                            else ->
-                                "Connect your Agency Admin Google account for multi-device sync and Drive backups."
+                        text = if (isAccountDeactivated) {
+                            "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
+                        } else if (selectedRoleIndex == 0) {
+                            "No Google account required. Enter your 4-digit Staff PIN to unlock your delivery beat & live Firestore sync."
+                        } else {
+                            "No Google OAuth required. Sign in with Admin ID & PIN for live dashboard, Firestore, and Apps Script Sheet webhook sync."
                         },
                         fontSize = 11.5.sp,
                         color = SecondaryMuted
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (!isFirebaseCloudSignedIn) {
-                OutlinedButton(
-                    onClick = {
-                        AppSoundEffectManager.playClick()
-                        onActivateCloudSignIn()
-                    },
-                    enabled = !isCloudSignInInProgress,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_login_google_cloud_sync")
-                ) {
-                    if (isCloudSignInInProgress) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ForestGreen)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Connecting Google Account...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                    } else {
-                        Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp), tint = ForestGreen)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (selectedRoleIndex == 0) "Sign in with Your Gmail for Live Sync" else "Sign in with Admin Google Account",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ForestGreen
-                        )
-                    }
-                }
-            } else if (isUnregisteredStaffEmail) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            AppSoundEffectManager.playClick()
-                            viewModel.retryCloudEmailVerification()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_retry_gmail_verification")
-                    ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Retry Check", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            AppSoundEffectManager.playClick()
-                            onSwitchGoogleAccount()
-                        },
-                        enabled = !isCloudSignInInProgress,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_switch_google_account")
-                    ) {
-                        Icon(Icons.Outlined.SwitchAccount, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Switch Gmail", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        AppSoundEffectManager.playClick()
-                        onSwitchGoogleAccount()
-                    },
-                    enabled = !isCloudSignInInProgress,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_switch_google_account")
-                ) {
-                    Icon(Icons.Outlined.SwitchAccount, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Switch Google Account", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
                 }
             }
         }
@@ -925,22 +802,22 @@ fun SecureRoleLoginScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "1. Sign in with your Admin-registered personal Gmail using the Cloud Sign-In button.",
+                        text = "1. Select your Staff or Admin workspace and enter your 4-digit Staff/Admin PIN — no Google account login is needed.",
                         fontSize = 12.5.sp,
                         color = PrimaryInk
                     )
                     Text(
-                        text = "2. Your delivery route and Employee ID auto-match automatically. Enter your 4-digit Staff PIN to unlock.",
+                        text = "2. Your assigned delivery route, product prices, and retailer list sync automatically via Firestore.",
                         fontSize = 12.5.sp,
                         color = PrimaryInk
                     )
                     Text(
-                        text = "3. Using a different Gmail on a backup phone? Ask Admin to update your Gmail in Staff Management, then tap 'Retry Check'.",
+                        text = "3. Forgot your Staff ID or PIN? Tap a Quick Fleet Profile below or confirm your credentials with Admin.",
                         fontSize = 12.5.sp,
                         color = PrimaryInk
                     )
                     Text(
-                        text = "4. All previously synced orders, shops, and cash records restore automatically from the cloud.",
+                        text = "4. All orders, stock counts, and cash collections sync live across Admin and Employee devices.",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = ForestGreen

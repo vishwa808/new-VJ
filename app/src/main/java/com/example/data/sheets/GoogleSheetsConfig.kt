@@ -10,6 +10,8 @@ object GoogleSheetsConfig {
     val ALL_WORKSPACE_SCOPES = listOf(SHEETS_SCOPE, DRIVE_FULL_SCOPE, DRIVE_FILE_SCOPE)
 
     const val DEFAULT_WORKBOOK_TITLE = "VJ Agency Live Orders"
+    const val DEFAULT_SHEET_WEBHOOK_URL =
+        "https://script.google.com/macros/s/AKfycbxUFCGLWdbf2V5pS9GWE67oWaQHOFZP0AXzVC1E9RGyStTq9t036kItj6RL-JR2rqVv-w/exec"
     const val CONFIG_DOC_ID = "google_sheets"
     const val ORDERS_TAB = "Orders"
     const val ORDER_ITEMS_TAB = "Order_Items"
@@ -75,7 +77,8 @@ data class GoogleSheetsWorkbookConfig(
     val spreadsheetUrl: String = "https://docs.google.com/spreadsheets/d/$spreadsheetId",
     val connectedEmail: String = "",
     val syncedOrderCount: Int = 0,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val sheetWebhookUrl: String = ""
 )
 
 sealed class GoogleSheetsConnectionState {
@@ -123,35 +126,60 @@ data class GoogleSheetsSyncSummary(
 class GoogleSheetsPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun getSheetWebhookUrl(): String {
+        if (prefs.contains(KEY_SHEET_WEBHOOK_URL)) {
+            return prefs.getString(KEY_SHEET_WEBHOOK_URL, "")?.trim().orEmpty()
+        }
+        val buildConfigUrl = com.example.BuildConfig.SHEET_WEBHOOK_URL.trim()
+        if (buildConfigUrl.startsWith("http://", ignoreCase = true) ||
+            buildConfigUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return buildConfigUrl
+        }
+        return GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL
+    }
+
+    fun saveSheetWebhookUrl(url: String) {
+        val clean = url.trim()
+        prefs.edit().putString(KEY_SHEET_WEBHOOK_URL, clean).apply()
+    }
+
     fun getWorkbookConfig(): GoogleSheetsWorkbookConfig? {
         val id = prefs.getString(KEY_SPREADSHEET_ID, null)?.trim().orEmpty()
-        if (id.isEmpty()) return null
-        val title = prefs.getString(KEY_SPREADSHEET_TITLE, GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE)
-            ?: GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE
-        val url = prefs.getString(KEY_SPREADSHEET_URL, "https://docs.google.com/spreadsheets/d/$id")
-            ?: "https://docs.google.com/spreadsheets/d/$id"
+        val webhookUrl = getSheetWebhookUrl()
+        if (id.isEmpty() && webhookUrl.isEmpty()) return null
+        val effectiveId = id.ifEmpty { WEBHOOK_VIRTUAL_SPREADSHEET_ID }
+        val title = prefs.getString(KEY_SPREADSHEET_TITLE, null)?.takeIf { it.isNotBlank() }
+            ?: if (id.isEmpty()) "Apps Script Webhook Sheet" else GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE
+        val url = prefs.getString(KEY_SPREADSHEET_URL, null)?.takeIf { it.isNotBlank() }
+            ?: if (id.isEmpty()) webhookUrl else "https://docs.google.com/spreadsheets/d/$id"
         val email = prefs.getString(KEY_CONNECTED_EMAIL, "") ?: ""
         val syncedCount = prefs.getInt(KEY_SYNCED_COUNT, 0)
         val updatedAt = prefs.getLong(KEY_UPDATED_AT, 0L)
         return GoogleSheetsWorkbookConfig(
-            spreadsheetId = id,
+            spreadsheetId = effectiveId,
             spreadsheetTitle = title,
             spreadsheetUrl = url,
             connectedEmail = email,
             syncedOrderCount = syncedCount,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            sheetWebhookUrl = webhookUrl
         )
     }
 
     fun saveWorkbookConfig(config: GoogleSheetsWorkbookConfig) {
-        prefs.edit()
-            .putString(KEY_SPREADSHEET_ID, config.spreadsheetId)
-            .putString(KEY_SPREADSHEET_TITLE, config.spreadsheetTitle)
-            .putString(KEY_SPREADSHEET_URL, config.spreadsheetUrl)
-            .putString(KEY_CONNECTED_EMAIL, config.connectedEmail)
-            .putInt(KEY_SYNCED_COUNT, config.syncedOrderCount)
-            .putLong(KEY_UPDATED_AT, config.updatedAt)
-            .apply()
+        val cleanWebhook = config.sheetWebhookUrl.trim()
+        prefs.edit().apply {
+            putString(KEY_SPREADSHEET_ID, config.spreadsheetId)
+            putString(KEY_SPREADSHEET_TITLE, config.spreadsheetTitle)
+            putString(KEY_SPREADSHEET_URL, config.spreadsheetUrl)
+            putString(KEY_CONNECTED_EMAIL, config.connectedEmail)
+            putInt(KEY_SYNCED_COUNT, config.syncedOrderCount)
+            putLong(KEY_UPDATED_AT, config.updatedAt)
+            if (cleanWebhook.isNotBlank()) {
+                putString(KEY_SHEET_WEBHOOK_URL, cleanWebhook)
+            }
+        }.apply()
     }
 
     fun getSyncedOrderIds(): Set<String> {
@@ -198,6 +226,7 @@ class GoogleSheetsPreferences(context: Context) {
     }
 
     companion object {
+        const val WEBHOOK_VIRTUAL_SPREADSHEET_ID = "apps-script-webhook"
         private const val PREFS_NAME = "vj_google_sheets_prefs"
         private const val KEY_SPREADSHEET_ID = "spreadsheet_id"
         private const val KEY_SPREADSHEET_TITLE = "spreadsheet_title"
@@ -206,5 +235,6 @@ class GoogleSheetsPreferences(context: Context) {
         private const val KEY_SYNCED_COUNT = "synced_count"
         private const val KEY_UPDATED_AT = "updated_at"
         private const val KEY_SYNCED_ORDER_IDS = "synced_order_ids"
+        private const val KEY_SHEET_WEBHOOK_URL = "sheet_webhook_url"
     }
 }

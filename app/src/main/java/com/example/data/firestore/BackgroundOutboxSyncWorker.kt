@@ -32,9 +32,11 @@ class BackgroundOutboxSyncWorker(
         val firebaseReady = runCatching {
             com.google.firebase.FirebaseApp.getApps(applicationContext).isNotEmpty()
         }.getOrDefault(false)
-        val signedIn = firebaseReady && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
-        if (!signedIn) {
-            Log.i(TAG, "Background outbox sync deferred: Google Sign-In not active yet")
+        val webhookConfigured = runCatching {
+            com.example.data.sheets.GoogleSheetsSyncRepository(applicationContext).getSheetWebhookUrl().isNotBlank()
+        }.getOrDefault(false)
+        if (!firebaseReady && !webhookConfigured) {
+            Log.i(TAG, "Background outbox sync deferred: neither Firebase nor Sheet webhook configured")
             return Result.success()
         }
 

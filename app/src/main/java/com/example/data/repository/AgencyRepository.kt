@@ -383,7 +383,24 @@ class AgencyRepository(private val database: AppDatabase) {
 
         database.withTransaction {
             productDao.upsertProduct(normalized)
+            val itemJson = JSONObject().apply {
+                put("productId", normalized.id)
+                put("productName", normalized.name)
+                put("sku", normalized.sku)
+                put("category", normalized.category)
+                put("unit", normalized.unit)
+                put("stockQty", normalized.stockQty)
+                put("mrp", normalized.mrp)
+                put("sellingPrice", normalized.sellingPrice)
+                put("purchaseCost", normalized.purchaseCost)
+            }
             val payload = JSONObject().apply {
+                put("action", "PRODUCT_CREATED")
+                put("branchId", admin.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", normalized.sellingPrice * normalized.stockQty)
+                put("staffName", admin.name)
                 put("productId", normalized.id)
                 put("name", normalized.name)
                 put("sku", normalized.sku)
@@ -479,7 +496,24 @@ class AgencyRepository(private val database: AppDatabase) {
                 stockQty = updated.stockQty,
                 updatedAt = now
             )
+            val itemJson = JSONObject().apply {
+                put("productId", updated.id)
+                put("productName", updated.name)
+                put("sku", updated.sku)
+                put("category", updated.category)
+                put("unit", updated.unit)
+                put("stockQty", updated.stockQty)
+                put("mrp", updated.mrp)
+                put("sellingPrice", updated.sellingPrice)
+                put("purchaseCost", updated.purchaseCost)
+            }
             val payload = JSONObject().apply {
+                put("action", "PRODUCT_UPDATED")
+                put("branchId", admin.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", updated.sellingPrice * updated.stockQty)
+                put("staffName", admin.name)
                 put("productId", updated.id)
                 put("name", updated.name)
                 put("sku", updated.sku)
@@ -1214,7 +1248,21 @@ class AgencyRepository(private val database: AppDatabase) {
         database.withTransaction {
             productDao.updateSellingPrice(productId, newPrice, now)
 
+            val itemJson = JSONObject().apply {
+                put("productId", productId)
+                put("productName", product.name)
+                put("oldPrice", product.sellingPrice)
+                put("newPrice", newPrice)
+                put("mrp", product.mrp)
+                put("stockQty", product.stockQty)
+            }
             val payload = JSONObject().apply {
+                put("action", "PRICE_UPDATED")
+                put("branchId", user.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", newPrice)
+                put("staffName", user.name)
                 put("productId", productId)
                 put("productName", product.name)
                 put("oldPrice", product.sellingPrice)
@@ -1272,7 +1320,20 @@ class AgencyRepository(private val database: AppDatabase) {
         database.withTransaction {
             productDao.restockProduct(productId, quantity, updatedAt = now)
 
+            val itemJson = JSONObject().apply {
+                put("productId", productId)
+                put("productName", product.name)
+                put("deltaQty", quantity)
+                put("newStock", product.stockQty + quantity)
+                put("sellingPrice", product.sellingPrice)
+            }
             val payload = JSONObject().apply {
+                put("action", "RESTOCK_INVENTORY")
+                put("branchId", user.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", quantity * product.sellingPrice)
+                put("staffName", user.name)
                 put("productId", productId)
                 put("productName", product.name)
                 put("deltaQty", quantity)
@@ -1338,7 +1399,23 @@ class AgencyRepository(private val database: AppDatabase) {
                 productDao.updateProductPricingAndAddStock(productId, mrp, sellingPrice, purchaseCost, addStockQuantity, now)
             }
 
+            val effectiveStock = overwriteStockQuantity ?: (product.stockQty + addStockQuantity)
+            val itemJson = JSONObject().apply {
+                put("productId", productId)
+                put("productName", product.name)
+                put("newPrice", sellingPrice)
+                put("mrp", mrp)
+                put("purchaseCost", purchaseCost)
+                put("stockQty", effectiveStock)
+                put("deltaQty", addStockQuantity)
+            }
             val payload = JSONObject().apply {
+                put("action", eventType)
+                put("branchId", admin.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", sellingPrice * effectiveStock)
+                put("staffName", admin.name)
                 put("productId", productId)
                 put("productName", product.name)
                 put("newPrice", sellingPrice)
@@ -1410,14 +1487,27 @@ class AgencyRepository(private val database: AppDatabase) {
                 )
             )
 
+            val convTimestamp = System.currentTimeMillis()
+            val itemJson = JSONObject().apply {
+                put("productId", productId)
+                put("productName", product.name)
+                put("traysConverted", traysToConvert)
+                put("piecesAdded", piecesToAdd)
+            }
             val payload = JSONObject().apply {
+                put("action", "STOCK_CONVERSION")
+                put("branchId", admin.route.ifBlank { "VJ-HQ" })
+                put("timestamp", convTimestamp)
+                put("items", JSONArray().put(itemJson))
+                put("totalAmount", 0.0)
+                put("staffName", admin.name)
                 put("productId", productId)
                 put("productName", product.name)
                 put("traysConverted", traysToConvert)
                 put("piecesAdded", piecesToAdd)
                 put("convertedBy", admin.name)
                 put("reason", reason)
-                put("timestamp", System.currentTimeMillis())
+                put("timestamp", convTimestamp)
             }.toString()
 
             syncOutboxDao.insertEvent(
@@ -1507,7 +1597,27 @@ class AgencyRepository(private val database: AppDatabase) {
             arokyaSupplierDao.adjustCreditBalance(supplier.id, totalCost)
 
             // 4. Queue Outbox Event for Cloud Sync
+            val purchaseItemsJson = JSONArray().apply {
+                purchaseItems.forEach { itm ->
+                    put(
+                        JSONObject().apply {
+                            put("productId", itm.productId)
+                            put("productName", itm.productName)
+                            put("quantityReceived", itm.quantityReceived)
+                            put("unitPurchaseCost", itm.unitPurchaseCost)
+                            put("lineTotalCost", itm.lineTotalCost)
+                            put("batchNumber", itm.batchNumber)
+                        }
+                    )
+                }
+            }
             val payload = JSONObject().apply {
+                put("action", "AROKYA_PURCHASE_RECEIVED")
+                put("branchId", admin.route.ifBlank { "VJ-HQ" })
+                put("timestamp", now)
+                put("items", purchaseItemsJson)
+                put("totalAmount", totalCost)
+                put("staffName", admin.name)
                 put("purchaseId", purchaseInvoice.id)
                 put("invoiceNumber", purchaseInvoice.invoiceNumber)
                 put("supplierName", purchaseInvoice.supplierName)
@@ -1760,13 +1870,33 @@ class AgencyRepository(private val database: AppDatabase) {
 
             // 3. Queue Outbox Event for Cloud Sync
             val effectiveRoute = shop.route.ifBlank { staff.route }
+            val orderItemsJson = JSONArray().apply {
+                orderItems.forEach { itm ->
+                    put(
+                        JSONObject().apply {
+                            put("productId", itm.productId)
+                            put("productName", itm.productName)
+                            put("sku", itm.sku)
+                            put("unit", itm.unit)
+                            put("quantity", itm.quantity)
+                            put("sellingPrice", itm.sellingPrice)
+                            put("lineTotal", itm.lineTotal)
+                        }
+                    )
+                }
+            }
             val payload = JSONObject().apply {
+                put("action", "ORDER_CONFIRMED")
+                put("branchId", effectiveRoute.ifBlank { "VJ-HQ" })
+                put("timestamp", order.createdAt)
+                put("items", orderItemsJson)
+                put("totalAmount", order.totalAmount)
+                put("staffName", staff.name)
                 put("orderId", order.id)
                 put("shopId", order.shopId)
                 put("shopName", order.shopName)
                 put("staffId", order.staffId)
                 put("route", effectiveRoute)
-                put("totalAmount", order.totalAmount)
                 put("totalRetailerMargin", order.totalRetailerMargin)
                 put("paymentMode", "CASH")
                 put("cashReceived", order.cashReceived)

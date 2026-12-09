@@ -117,31 +117,10 @@ object GoogleSheetsOAuthHelper {
         request: AuthorizationRequest
     ): SheetsAuthResult {
         getCachedTokenOrNull()?.let { return SheetsAuthResult.Authorized(it) }
-        return try {
-            val result: AuthorizationResult = Identity.getAuthorizationClient(context)
-                .authorize(request)
-                .await()
-            if (result.hasResolution()) {
-                val pendingIntent = result.pendingIntent
-                if (pendingIntent != null) {
-                    SheetsAuthResult.NeedsConsent(pendingIntent)
-                } else {
-                    SheetsAuthResult.Error("Google Workspace permission dialog unavailable.")
-                }
-            } else {
-                val token = result.accessToken
-                if (!token.isNullOrBlank()) {
-                    val granted = result.grantedScopes.orEmpty()
-                    cacheToken(token, granted)
-                    SheetsAuthResult.Authorized(token)
-                } else {
-                    SheetsAuthResult.Error("Google authorization did not return a Workspace access token.")
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "requestAuthorizationForRequest failed: ${e.message}")
-            SheetsAuthResult.Error(e.localizedMessage ?: "Google Workspace authorization failed")
-        }
+        Log.i(TAG, "Google Workspace OAuth bypassed in zero-restriction mode; use Apps Script Webhook URL.")
+        return SheetsAuthResult.Error(
+            "Google OAuth bypassed to avoid 'This app is blocked'. Configure Apps Script Webhook URL in Sync Settings."
+        )
     }
 
     /**

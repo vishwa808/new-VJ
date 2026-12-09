@@ -14,11 +14,17 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val ciVersionCode = (project.findProperty("versionCode") as? String)?.trim()?.toIntOrNull()?.coerceAtLeast(1)
+      ?: (project.findProperty("VERSION_CODE") as? String)?.trim()?.toIntOrNull()?.coerceAtLeast(1)
+      ?: 1
+    val ciVersionName = (project.findProperty("versionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+      ?: if (ciVersionCode == 1) "2.1.0" else "2.1.$ciVersionCode"
+
     applicationId = "com.aistudio.ganonoraagency.gvordx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "2.1.0"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

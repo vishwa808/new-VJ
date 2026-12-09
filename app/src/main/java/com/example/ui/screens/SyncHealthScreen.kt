@@ -44,11 +44,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +88,7 @@ import com.example.ui.components.AppleStatusPill
 import com.example.ui.components.GoogleDriveBackupCard
 import com.example.ui.components.KeepLiveSyncAlwaysActiveCard
 import com.example.ui.components.LiveSyncHeartbeatStatusCard
+import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
 import com.example.ui.theme.CrimsonError
@@ -116,6 +121,7 @@ fun SyncHealthScreen(
     val networkTransport by viewModel.networkTransportLabel.collectAsStateWithLifecycle()
     val googleSheetsState by viewModel.googleSheetsState.collectAsStateWithLifecycle()
     val googleSheetsWorkbook by viewModel.googleSheetsWorkbook.collectAsStateWithLifecycle()
+    val sheetWebhookUrl by viewModel.sheetWebhookUrl.collectAsStateWithLifecycle()
     val isSheetSyncing by viewModel.isSheetSyncing.collectAsStateWithLifecycle()
     val syncedSheetOrderIds by viewModel.syncedSheetOrderIds.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
@@ -554,30 +560,38 @@ fun SyncHealthScreen(
             }
         }
 
-        // 1B. Card: Google Sheets Live Orders Ledger
+        // 1B. Card: Google Sheets Apps Script Webhook (Zero OAuth)
         item {
-            val isSheetsConnected = googleSheetsState is GoogleSheetsConnectionState.Connected
+            val hasWebhook = sheetWebhookUrl.isNotBlank()
+            val wb = googleSheetsWorkbook
+            val isSheetsConnected = hasWebhook || googleSheetsState is GoogleSheetsConnectionState.Connected
             val isSheetsWorking = isSheetSyncing ||
                 googleSheetsState is GoogleSheetsConnectionState.Connecting ||
                 googleSheetsState is GoogleSheetsConnectionState.Syncing
-            val isSheetsError = googleSheetsState is GoogleSheetsConnectionState.Error
-            val wb = googleSheetsWorkbook
+            val isSheetsError = googleSheetsState is GoogleSheetsConnectionState.Error && hasWebhook
+
+            var webhookDraft by remember(sheetWebhookUrl) { mutableStateOf(sheetWebhookUrl) }
+            LaunchedEffect(sheetWebhookUrl) {
+                if (sheetWebhookUrl.isNotBlank() && webhookDraft.isBlank()) {
+                    webhookDraft = sheetWebhookUrl
+                }
+            }
 
             val sheetPillBg = when {
                 isSheetsConnected || isSheetsWorking -> SoftSage
                 isSheetsError -> CrimsonErrorBg
-                else -> AlertAmberBg
+                else -> WarmOffWhite
             }
             val sheetPillText = when {
                 isSheetsConnected || isSheetsWorking -> ForestGreen
                 isSheetsError -> CrimsonError
-                else -> AlertAmber
+                else -> SecondaryMuted
             }
             val sheetPillLabel = when {
                 isSheetsWorking -> "SYNCING"
-                isSheetsConnected -> "CONNECTED"
+                isSheetsConnected -> "WEBHOOK LIVE"
                 isSheetsError -> "RETRY NEEDED"
-                else -> "SETUP REQUIRED"
+                else -> "OPTIONAL"
             }
 
             AppleCard(
@@ -598,14 +612,14 @@ fun SyncHealthScreen(
                     ) {
                         AppleIconBadge(
                             icon = Icons.Outlined.TableChart,
-                            containerColor = if (isSheetsConnected) SoftSage else AlertAmberBg,
-                            iconTint = if (isSheetsConnected) ForestGreen else AlertAmber,
+                            containerColor = if (isSheetsConnected) SoftSage else WarmOffWhite,
+                            iconTint = if (isSheetsConnected) ForestGreen else SecondaryMuted,
                             badgeSize = 36.dp,
                             iconSize = 19.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Google Sheets Live Orders Ledger",
+                            text = "Google Sheets Webhook (Zero OAuth)",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.5.sp,
                             color = PrimaryInk,
@@ -627,29 +641,22 @@ fun SyncHealthScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 DiagnosticInfoRow(
-                    label = "Workbook",
-                    value = wb?.spreadsheetTitle ?: "VJ Agency Live Orders (Auto-created)"
+                    label = "Mode",
+                    value = "Direct Apps Script JSON POST (No OAuth / No Blocked Error)"
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 DiagnosticInfoRow(
                     label = "Sync Pipeline",
-                    value = "Staff Order -> Google Sheet -> Firestore -> Admin"
+                    value = "Orders, Cash & Stock Outbox -> Webhook -> Sheet"
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 DiagnosticInfoRow(
                     label = "Synced Orders",
-                    value = "${syncedSheetOrderIds.size} of ${orders.size} mirrored (${wb?.syncedOrderCount ?: 0} Sheet rows)",
+                    value = "${syncedSheetOrderIds.size} of ${orders.size} mirrored",
                     valueColor = if (isSheetsConnected) ForestGreen else PrimaryInk
                 )
-                if (wb != null && wb.spreadsheetId.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    DiagnosticInfoRow(
-                        label = "Spreadsheet ID",
-                        value = wb.spreadsheetId,
-                        isMono = true
-                    )
-                }
-                if (googleSheetsState is GoogleSheetsConnectionState.Error) {
+
+                if (googleSheetsState is GoogleSheetsConnectionState.Error && hasWebhook) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = (googleSheetsState as GoogleSheetsConnectionState.Error).message,
@@ -668,27 +675,69 @@ fun SyncHealthScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Managed by Admin Console • This employee device syncs orders live to Admin via Firebase Firestore without requiring Workspace OAuth.",
+                            text = if (hasWebhook) {
+                                "Apps Script Webhook configured • Orders and cash collections mirror automatically without Google OAuth."
+                            } else {
+                                "Optional Webhook not set • Live Firestore sync stays active across all devices with zero login barriers."
+                            },
                             fontSize = 11.5.sp,
                             color = SecondaryMuted,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
                 } else {
+                    OutlinedTextField(
+                        value = webhookDraft,
+                        onValueChange = { webhookDraft = it },
+                        label = { Text("Google Apps Script Web App URL (sheetWebhookUrl)") },
+                        placeholder = { Text("https://script.google.com/macros/s/.../exec", color = SecondaryMuted) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = AgencyInputDefaults.inputColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_sheet_webhook_url")
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Leave blank to skip Google Sheets sync silently without any popup or error.",
+                        fontSize = 11.sp,
+                        color = SecondaryMuted
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        OutlinedButton(
+                            onClick = {
+                                AppSoundEffectManager.playClick()
+                                viewModel.saveSheetWebhookUrl(webhookDraft)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PureWhite,
+                                contentColor = ForestGreen
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_save_sheet_webhook")
+                        ) {
+                            Text("Save URL", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
                         Button(
                             onClick = {
                                 AppSoundEffectManager.playClick()
-                                if (wb == null) {
-                                    onConnectGoogleSheets()
-                                } else {
+                                viewModel.saveSheetWebhookUrl(webhookDraft)
+                                if (webhookDraft.isNotBlank()) {
+                                    viewModel.testSheetWebhookUrl(webhookDraft)
                                     viewModel.syncOrdersWithGoogleSheetNow()
                                 }
                             },
-                            enabled = !isSheetsWorking,
+                            enabled = !isSheetsWorking && webhookDraft.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ForestGreen,
                                 contentColor = PureWhite
@@ -696,8 +745,8 @@ fun SyncHealthScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 52.dp)
-                                .testTag(if (wb == null) "btn_connect_google_sheets" else "btn_sync_google_sheets")
+                                .heightIn(min = 48.dp)
+                                .testTag(if (hasWebhook) "btn_sync_google_sheets" else "btn_connect_google_sheets")
                         ) {
                             if (isSheetsWorking) {
                                 CircularProgressIndicator(
@@ -706,47 +755,49 @@ fun SyncHealthScreen(
                                     strokeWidth = 2.dp
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Syncing Sheet...", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Syncing...", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             } else {
                                 Icon(
-                                    imageVector = if (wb == null) Icons.Outlined.Key else Icons.Outlined.CloudSync,
+                                    imageVector = Icons.Outlined.CloudSync,
                                     contentDescription = null,
                                     tint = PureWhite,
                                     modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (wb == null) "Connect Google Sheet" else "Sync Orders to Sheet",
+                                    text = "Test & Sync",
                                     color = PureWhite,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
+                    }
 
-                        if (wb != null && wb.spreadsheetUrl.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    AppSoundEffectManager.playClick()
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(wb.spreadsheetUrl))
-                                        context.startActivity(intent)
-                                    }
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
-                                    contentColor = ForestGreen
-                                ),
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 52.dp)
-                                    .testTag("btn_open_google_sheet_url")
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Google Sheet", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Open Sheet", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                    if (wb != null && wb.spreadsheetUrl.isNotBlank() && wb.spreadsheetUrl.contains("docs.google.com")) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                AppSoundEffectManager.playClick()
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(wb.spreadsheetUrl))
+                                    context.startActivity(intent)
+                                }
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PureWhite,
+                                contentColor = ForestGreen
+                            ),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_open_google_sheet_url")
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Google Sheet", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Open Sheet", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
