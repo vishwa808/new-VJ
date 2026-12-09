@@ -1,0 +1,69 @@
+name: Build VJ Agency Signed APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate or Restore Release Keystore
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/vj_agency_release.jks
+          else
+            keytool -genkeypair -v \
+              -keystore app/vj_agency_release.jks \
+              -alias vj_agency_key \
+              -keyalg RSA -keysize 2048 -validity 9125 \
+              -storepass "VJAgency@2026" \
+              -keypass "VJAgency@2026" \
+              -dname "CN=VJ Agency, OU=Dairy Distribution, O=A Square Innovations, L=Oddanchatram, ST=Tamil Nadu, C=IN"
+          fi
+
+      - name: Build Signed Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file=$(pwd)/app/vj_agency_release.jks \
+            -Pandroid.injected.signing.store.password="VJAgency@2026" \
+            -Pandroid.injected.signing.key.alias="vj_agency_key" \
+            -Pandroid.injected.signing.key.password="VJAgency@2026"
+
+      - name: Upload Keystore Backup Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VJ-Agency-Keystore-BACKUP
+          path: app/vj_agency_release.jks
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VJ-Agency-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: VJ Agency v1.0.${{ github.run_number }}
+          body: "VJ Agency Private Release Build #${{ github.run_number }} (Admin & Employee Live Sync)"
+          files: app/build/outputs/apk/release/*.apk
