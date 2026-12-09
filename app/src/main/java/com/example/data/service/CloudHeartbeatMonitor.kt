@@ -1,0 +1,431 @@
+package com.example.data.service
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import com.example.data.drive.GoogleDriveApiClient
+import com.example.data.drive.GoogleDriveBackupRepository
+import com.example.data.firestore.FirestoreSyncManager
+import com.example.data.sheets.GoogleSheetsApiClient
+import com.example.data.sheets.GoogleSheetsOAuthHelper
+import com.example.data.sheets.GoogleSheetsSyncRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+
+/**
+ * Granular verification outcome reported by the background heartbeat for each cloud service.
+ */
+enum class CloudServiceProbeStatus(val label: String) {
+    ONLINE("Online"),
+    DEGRADED("Degraded"),
+    OFFLINE("Offline"),
+    STANDBY("Standby"),
+    UNCONFIGURED("Setup")
+}
+
+/**
+ * Result of verifying a single cloud backend during a heartbeat cycle.
+ */
+data class CloudServiceProbeResult(
+    val serviceName: String,
+    val status: CloudServiceProbeStatus,
+    val latencyMs: Long? = null,
+    val detail: String = "",
+    val checkedAtMs: Long = 0L
+) {
+    val isHealthy: Boolean get() = status == CloudServiceProbeStatus.ONLINE
+}
+
+/**
+ * Live observable telemetry snapshot emitted by [CloudHeartbeatService] and [CloudHeartbeatPeriodicWorker].
+ */
+data class CloudHeartbeatSnapshot(
+    val isServiceRunning: Boolean = false,
+    val isProbingNow: Boolean = false,
+    val beatCount: Long = 0L,
+    val intervalSeconds: Int = 45,
+    val lastBeatAtMs: Long = 0L,
+    val lastTriggerReason: String = "STANDBY",
+    val networkOnline: Boolean = true,
+    val firebase: CloudServiceProbeResult = CloudServiceProbeResult(
+        serviceName = "Firebase",
+        status = CloudServiceProbeStatus.STANDBY,
+        detail = "Awaiting first heartbeat"
+    ),
+    val googleSheets: CloudServiceProbeResult = CloudServiceProbeResult(
+        serviceName = "Google Sheets",
+        status = CloudServiceProbeStatus.UNCONFIGURED,
+        detail = "Awaiting first heartbeat"
+    ),
+    val googleDrive: CloudServiceProbeResult = CloudServiceProbeResult(
+        serviceName = "Google Drive",
+        status = CloudServiceProbeStatus.UNCONFIGURED,
+        detail = "Awaiting first heartbeat"
+    )
+) {
+    val healthyServiceCount: Int
+        get() = listOf(firebase, googleSheets, googleDrive).count { it.isHealthy }
+
+    val configuredServiceCount: Int
+        get() = listOf(firebase, googleSheets, googleDrive).count {
+            it.status != CloudServiceProbeStatus.UNCONFIGURED
+        }
+}
+
+/**
+ * Process-wide reactive registry updated by [CloudHeartbeatService] and [CloudHeartbeatPeriodicWorker]
+ * and observed by ViewModels and Compose UI status indicators.
+ */
+object CloudHeartbeatRegistry {
+    private val _snapshot = MutableStateFlow(CloudHeartbeatSnapshot())
+    val snapshot: StateFlow<CloudHeartbeatSnapshot> = _snapshot.asStateFlow()
+
+    fun setServiceRunning(running: Boolean, intervalSeconds: Int = 45) {
+        _snapshot.update { current ->
+            current.copy(
+                isServiceRunning = running,
+                intervalSeconds = intervalSeconds
+            )
+        }
+    }
+
+    fun setProbingNow(probing: Boolean, reason: String? = null) {
+        _snapshot.update { current ->
+            current.copy(
+                isProbingNow = probing,
+                lastTriggerReason = reason ?: current.lastTriggerReason
+            )
+        }
+    }
+
+    fun publishBeatResult(
+        networkOnline: Boolean,
+        triggerReason: String,
+        firebase: CloudServiceProbeResult,
+        googleSheets: CloudServiceProbeResult,
+        googleDrive: CloudServiceProbeResult,
+        completedAtMs: Long = System.currentTimeMillis()
+    ): CloudHeartbeatSnapshot {
+        var updatedSnapshot = _snapshot.value
+        _snapshot.update { current ->
+            val next = current.copy(
+                isProbingNow = false,
+                beatCount = current.beatCount + 1L,
+                lastBeatAtMs = completedAtMs,
+                lastTriggerReason = triggerReason,
+                networkOnline = networkOnline,
+                firebase = firebase,
+                googleSheets = googleSheets,
+                googleDrive = googleDrive
+            )
+            updatedSnapshot = next
+            next
+        }
+        return updatedSnapshot
+    }
+
+    internal fun resetForTest() {
+        _snapshot.value = CloudHeartbeatSnapshot()
+    }
+}
+
+/**
+ * Concurrent health-check prober for Firebase Firestore, Google Sheets, and Google Drive.
+ * Injectable lambdas allow deterministic JVM/Robolectric unit testing while defaulting
+ * to live authenticated network probes on real devices.
+ */
+class CloudHeartbeatProber(
+    private val context: Context,
+    private val isNetworkAvailableProvider: () -> Boolean = { checkNetworkOnline(context) },
+    private val firebaseProbe: suspend () -> CloudServiceProbeResult = { defaultFirebaseProbe(context) },
+    private val workspaceTokenProvider: suspend (Boolean) -> String? = { forceRefresh ->
+        GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(
+            context = context,
+            forceRefresh = forceRefresh || GoogleSheetsOAuthHelper.isTokenExpiringSoon()
+        )
+    },
+    private val sheetsProbe: suspend (String?) -> CloudServiceProbeResult = { token ->
+        defaultGoogleSheetsProbe(context, token)
+    },
+    private val driveProbe: suspend (String?) -> CloudServiceProbeResult = { token ->
+        defaultGoogleDriveProbe(context, token)
+    }
+) {
+
+    suspend fun runHeartbeat(
+        triggerReason: String = "PERIODIC_HEARTBEAT",
+        forceTokenRefresh: Boolean = false
+    ): CloudHeartbeatSnapshot = withContext(Dispatchers.IO) {
+        CloudHeartbeatRegistry.setProbingNow(probing = true, reason = triggerReason)
+        val now = System.currentTimeMillis()
+        try {
+            val networkOnline = runCatching { isNetworkAvailableProvider() }.getOrDefault(false)
+            if (!networkOnline) {
+                return@withContext CloudHeartbeatRegistry.publishBeatResult(
+                    networkOnline = false,
+                    triggerReason = triggerReason,
+                    firebase = CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.OFFLINE,
+                        detail = "Device offline • Local cache active",
+                        checkedAtMs = now
+                    ),
+                    googleSheets = CloudServiceProbeResult(
+                        serviceName = "Google Sheets",
+                        status = CloudServiceProbeStatus.OFFLINE,
+                        detail = "Waiting for internet connection",
+                        checkedAtMs = now
+                    ),
+                    googleDrive = CloudServiceProbeResult(
+                        serviceName = "Google Drive",
+                        status = CloudServiceProbeStatus.OFFLINE,
+                        detail = "Waiting for internet connection",
+                        checkedAtMs = now
+                    ),
+                    completedAtMs = now
+                )
+            }
+
+            // Probe Firebase and refresh silent Workspace token concurrently, then verify Sheets + Drive concurrently
+            val (firebaseResult, sheetsResult, driveResult) = coroutineScope {
+                val firebaseDeferred = async {
+                    try {
+                        firebaseProbe()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        CloudServiceProbeResult(
+                            serviceName = "Firebase",
+                            status = CloudServiceProbeStatus.OFFLINE,
+                            detail = e.localizedMessage?.take(70) ?: "Firebase probe failed",
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                }
+
+                val tokenDeferred = async {
+                    runCatching { workspaceTokenProvider(forceTokenRefresh) }.getOrNull()
+                }
+
+                val token = tokenDeferred.await()
+
+                val sheetsDeferred = async {
+                    try {
+                        sheetsProbe(token)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        CloudServiceProbeResult(
+                            serviceName = "Google Sheets",
+                            status = CloudServiceProbeStatus.OFFLINE,
+                            detail = e.localizedMessage?.take(70) ?: "Sheets probe failed",
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                }
+
+                val driveDeferred = async {
+                    try {
+                        driveProbe(token)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        CloudServiceProbeResult(
+                            serviceName = "Google Drive",
+                            status = CloudServiceProbeStatus.OFFLINE,
+                            detail = e.localizedMessage?.take(70) ?: "Drive probe failed",
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                }
+
+                Triple(
+                    firebaseDeferred.await(),
+                    sheetsDeferred.await(),
+                    driveDeferred.await()
+                )
+            }
+
+            CloudHeartbeatRegistry.publishBeatResult(
+                networkOnline = true,
+                triggerReason = triggerReason,
+                firebase = firebaseResult,
+                googleSheets = sheetsResult,
+                googleDrive = driveResult,
+                completedAtMs = System.currentTimeMillis()
+            )
+        } catch (ce: CancellationException) {
+            CloudHeartbeatRegistry.setProbingNow(probing = false)
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Heartbeat execution failed: ${e.message}")
+            CloudHeartbeatRegistry.setProbingNow(probing = false)
+            CloudHeartbeatRegistry.snapshot.value
+        }
+    }
+
+    companion object {
+        private const val TAG = "CloudHeartbeatProber"
+
+        internal fun checkNetworkOnline(context: Context): Boolean {
+            return runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return false
+                val active = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(active) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.getOrDefault(false)
+        }
+
+        private suspend fun defaultFirebaseProbe(context: Context): CloudServiceProbeResult {
+            val now = System.currentTimeMillis()
+            val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (user == null) {
+                return CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    detail = "Sign in with Google to activate live sync",
+                    checkedAtMs = now
+                )
+            }
+
+            val syncManager = FirestoreSyncManager(context.applicationContext)
+            val networkReady = syncManager.ensureNetworkEnabled()
+            val start = System.currentTimeMillis()
+            val latencyMs = syncManager.measureFirestorePingLatency()
+            val lastPingSuccess = syncManager.syncLogs.value.firstOrNull { it.eventType == "PING_TEST" }?.isSuccess
+                ?: networkReady
+
+            return if (lastPingSuccess) {
+                CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.ONLINE,
+                    latencyMs = latencyMs,
+                    detail = "Firestore DB verified (${latencyMs}ms)",
+                    checkedAtMs = System.currentTimeMillis()
+                )
+            } else {
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.DEGRADED,
+                    latencyMs = elapsed,
+                    detail = "Firestore server ping retrying",
+                    checkedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+
+        private suspend fun defaultGoogleSheetsProbe(
+            context: Context,
+            accessToken: String?
+        ): CloudServiceProbeResult {
+            val now = System.currentTimeMillis()
+            val sheetsRepo = GoogleSheetsSyncRepository(context.applicationContext)
+            val workbook = sheetsRepo.getSavedWorkbook()
+                ?: return CloudServiceProbeResult(
+                    serviceName = "Google Sheets",
+                    status = CloudServiceProbeStatus.UNCONFIGURED,
+                    detail = "Connect Google Sheet on Admin console",
+                    checkedAtMs = now
+                )
+
+            if (accessToken.isNullOrBlank()) {
+                return CloudServiceProbeResult(
+                    serviceName = "Google Sheets",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    detail = "Workspace OAuth refresh needed for '${workbook.spreadsheetTitle}'",
+                    checkedAtMs = now
+                )
+            }
+
+            val start = System.currentTimeMillis()
+            val apiClient = GoogleSheetsApiClient()
+            val pingResult = apiClient.verifySpreadsheetReachable(accessToken, workbook.spreadsheetId)
+            val latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+
+            return pingResult.fold(
+                onSuccess = { title ->
+                    CloudServiceProbeResult(
+                        serviceName = "Google Sheets",
+                        status = CloudServiceProbeStatus.ONLINE,
+                        latencyMs = latencyMs,
+                        detail = "'$title' reachable (${latencyMs}ms)",
+                        checkedAtMs = System.currentTimeMillis()
+                    )
+                },
+                onFailure = { err ->
+                    CloudServiceProbeResult(
+                        serviceName = "Google Sheets",
+                        status = CloudServiceProbeStatus.DEGRADED,
+                        latencyMs = latencyMs,
+                        detail = err.localizedMessage?.take(70) ?: "Sheets verification failed",
+                        checkedAtMs = System.currentTimeMillis()
+                    )
+                }
+            )
+        }
+
+        private suspend fun defaultGoogleDriveProbe(
+            context: Context,
+            accessToken: String?
+        ): CloudServiceProbeResult {
+            val now = System.currentTimeMillis()
+            val driveRepo = GoogleDriveBackupRepository(context.applicationContext)
+            val folder = driveRepo.getSavedFolder()
+                ?: return CloudServiceProbeResult(
+                    serviceName = "Google Drive",
+                    status = CloudServiceProbeStatus.UNCONFIGURED,
+                    detail = "Link Drive folder for cloud auto-backups",
+                    checkedAtMs = now
+                )
+
+            if (accessToken.isNullOrBlank()) {
+                return CloudServiceProbeResult(
+                    serviceName = "Google Drive",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    detail = "Workspace OAuth refresh needed for '${folder.folderName}'",
+                    checkedAtMs = now
+                )
+            }
+
+            val start = System.currentTimeMillis()
+            val apiClient = GoogleDriveApiClient()
+            val accountRes = apiClient.getDriveAccountInfo(accessToken)
+            val latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+
+            return accountRes.fold(
+                onSuccess = { info ->
+                    val label = info.emailAddress.ifBlank { folder.folderName }
+                    CloudServiceProbeResult(
+                        serviceName = "Google Drive",
+                        status = CloudServiceProbeStatus.ONLINE,
+                        latencyMs = latencyMs,
+                        detail = "Drive active ($label • ${latencyMs}ms)",
+                        checkedAtMs = System.currentTimeMillis()
+                    )
+                },
+                onFailure = { err ->
+                    CloudServiceProbeResult(
+                        serviceName = "Google Drive",
+                        status = CloudServiceProbeStatus.DEGRADED,
+                        latencyMs = latencyMs,
+                        detail = err.localizedMessage?.take(70) ?: "Drive verification failed",
+                        checkedAtMs = System.currentTimeMillis()
+                    )
+                }
+            )
+        }
+    }
+}

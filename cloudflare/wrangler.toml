@@ -1,0 +1,13 @@
+name = "vj-agency-d1-gateway"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Bind your Cloudflare D1 database below after running:
+#   npx wrangler d1 create vj-agency-db
+#   npx wrangler d1 execute vj-agency-db --remote --file=./cloudflare/schema.sql
+#   npx wrangler secret put VJ_API_KEY
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "vj-agency-db"
+# database_id = "YOUR_CLOUDFLARE_D1_DATABASE_ID"

@@ -1,0 +1,6 @@
+{
+  "name": "VJ Agency",
+  "description": "VJ Agency - Exclusive Arokya Dairy Products Distribution Management System featuring route-scoped Firebase Firestore live sync, Google Sheets Live Orders integration, OpenStreetMap shop location finder, order management, real-time stock tracking, and cash closing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,5640 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.model.ArokyaCategoryEntity
+import com.example.data.model.ArokyaPurchaseInvoiceEntity
+import com.example.data.model.ArokyaPurchaseItemEntity
+import com.example.data.model.ArokyaSupplierEntity
+import com.example.data.model.AuditLogEntity
+import com.example.data.model.DailyClosingEntity
+import com.example.data.model.OrderEntity
+import com.example.data.model.OrderItemEntity
+import com.example.data.model.ProductEntity
+import com.example.data.model.ProductVariantEntity
+import com.example.data.model.ReturnReplacementEntity
+import com.example.data.model.ShopEntity
+import com.example.data.model.SyncOutboxEntity
+import com.example.data.model.UserEntity
+import com.example.data.model.UserRole
+import com.example.data.firestore.OutboxReplayProcessor
+import com.example.data.firestore.VariantMutationType
+import com.example.data.repository.AgencyRepository
+import com.example.data.repository.CartItem
+import com.example.data.repository.FirestoreLiveSnapshotRepository
+import com.example.data.repository.PurchaseCartItem
+import com.example.data.repository.SyncResult
+import com.example.data.service.LiveSyncForegroundService
+import com.example.data.service.LiveSyncHealthStatus
+import com.example.data.service.LiveSyncStatusRegistry
+import org.json.JSONObject
+import com.example.util.WhatsAppHelper
+import com.example.util.WhatsAppLaunchResult
+import com.example.util.AppSoundEffectManager
+import com.example.util.DeviceSecurityManager
+import com.example.util.DailyBackupManager
+import com.example.util.ThermalReceiptPrinter
+import com.example.ui.auth.AdminLiveOrderAlertState
+import com.example.ui.auth.AuthorizedEmailRecord
+import com.example.ui.auth.FirebaseAuthRoleResolver
+import com.example.ui.auth.FirebaseAuthRoleState
+import com.example.ui.auth.FirebaseAuthRoleStore
+import com.example.ui.auth.FirebaseAuthenticatedRole
+import com.example.ui.navigation.AuthenticationManager
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+sealed class UiMessage {
+    data class Success(val message: String) : UiMessage()
+    data class Error(val message: String) : UiMessage()
+    data class Info(val message: String) : UiMessage()
+}
+
+data class ProductBatchPriceUpdate(
+    val productId: String,
+    val mrp: Double,
+    val sellingPrice: Double,
+    val purchaseCost: Double,
+    val addStockQuantity: Int = 0,
+    val overwriteStockQuantity: Int? = null
+)
+
+private data class StockFlowAuxInputs(
+    val orders: List<OrderEntity>,
+    val purchases: List<ArokyaPurchaseInvoiceEntity>,
+    val vans: List<com.example.data.model.VanInventoryEntity>,
+    val alertState: com.example.data.stock.StockMonitoringState
+)
+
+sealed class SupplierInwardSyncState {
+    data object Idle : SupplierInwardSyncState()
+    data object Syncing : SupplierInwardSyncState()
+    data class SyncedToFirestore(
+        val invoiceNumber: String,
+        val totalCrates: Int,
+        val batchSummary: String,
+        val timestamp: Long
+    ) : SupplierInwardSyncState()
+    data class SavedLocallyPendingAuth(
+        val invoiceNumber: String,
+        val totalCrates: Int,
+        val batchSummary: String
+    ) : SupplierInwardSyncState()
+    data class Error(val message: String) : SupplierInwardSyncState()
+}
+
+sealed class DailyClosingSheetsSyncState {
+    data object Idle : DailyClosingSheetsSyncState()
+    data object Syncing : DailyClosingSheetsSyncState()
+    data class Synced(
+        val spreadsheetTitle: String,
+        val spreadsheetUrl: String,
+        val syncedCount: Int,
+        val syncedAt: Long
+    ) : DailyClosingSheetsSyncState()
+    data object NeedsSetup : DailyClosingSheetsSyncState()
+    data class Error(val message: String) : DailyClosingSheetsSyncState()
+}
+
+data class CloudAlwaysOnlineWatchdogState(
+    val isHeartbeatActive: Boolean = false,
+    val lastHeartbeatAtMs: Long = 0L,
+    val consecutiveReconnectCount: Int = 0,
+    val activeListenerCount: Int = 0,
+    val totalListenerCount: Int = 10,
+    val lastTokenRefreshAtMs: Long = 0L,
+    val lastRecoveryReason: String = "STANDBY",
+    val heartbeatIntervalSeconds: Int = 45,
+    val isRecovering: Boolean = false
+)
+
+data class LiveSnapshotSyncStatus(
+    val ordersLive: Boolean = false,
+    val productsLive: Boolean = false,
+    val vanStockLive: Boolean = false,
+    val isOrdersFromCache: Boolean = true,
+    val isProductsFromCache: Boolean = true,
+    val lastOrdersSnapshotAtMs: Long = 0L,
+    val lastProductsSnapshotAtMs: Long = 0L,
+    val lastVanSnapshotAtMs: Long = 0L,
+    val lastSnapshotError: String? = null
+) {
+    val isAnyLive: Boolean get() = ordersLive || productsLive || vanStockLive
+    val activeRepoChannelsCount: Int get() = listOf(ordersLive, productsLive, vanStockLive).count { it }
+}
+
+class AgencyViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = AppDatabase.getDatabase(application)
+    private val repository = AgencyRepository(database)
+
+    // Unified Secure API Gateway Layer
+    val secureApiGateway: com.example.data.service.SecureApiGateway =
+        com.example.data.service.SecureApiGateway(database, repository)
+
+    // High Security Hardware Keystore & Device Binding (populated asynchronously on Dispatchers.IO in init)
+    private val _deviceSecurityStatus = MutableStateFlow(
+        DeviceSecurityManager.SecurityStatus(
+            boundDeviceId = "VJ-ADMIN-01",
+            terminalName = "Initializing...",
+            isHardwareBound = false,
+            isKeystoreActive = false,
+            isLocked = false,
+            failedAttempts = 0,
+            tamperDetected = false
+        )
+    )
+    val deviceSecurityStatus: StateFlow<DeviceSecurityManager.SecurityStatus> = _deviceSecurityStatus.asStateFlow()
+
+    // Daylight High-Contrast Mode for dawn street deliveries
+    private val _isSunlightModeEnabled = MutableStateFlow(false)
+    val isSunlightModeEnabled: StateFlow<Boolean> = _isSunlightModeEnabled.asStateFlow()
+
+    // Mobile ESC/POS Thermal Receipt Print Preview & State
+    private val _activePrintedReceipt = MutableStateFlow<ThermalReceiptPrinter.FormattedReceipt?>(null)
+    val activePrintedReceipt: StateFlow<ThermalReceiptPrinter.FormattedReceipt?> = _activePrintedReceipt.asStateFlow()
+
+    // Authentication State: Strict Admin vs Staff separate sessions
+    private val _isLoggedIn = MutableStateFlow(true)
+    val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
+
+    // Dedicated Admin Session: strictly null until authenticated via Admin Login
+    private val _activeAdminSession = MutableStateFlow<UserEntity?>(null)
+    val activeAdminSession: StateFlow<UserEntity?> = _activeAdminSession.asStateFlow()
+
+    // Dedicated Staff Session: initial test staff user
+    private val _activeStaffSession = MutableStateFlow<UserEntity?>(
+        UserEntity(
+            id = "USR-STAFF-01",
+            name = "Rajesh Kumar",
+            phone = "9826022222",
+            pin = "1111",
+            role = UserRole.STAFF,
+            route = "Route 1: Central Bazaar & Station Beat",
+            deviceId = "VJ-STAFF-TAB-01"
+        )
+    )
+    val activeStaffSession: StateFlow<UserEntity?> = _activeStaffSession.asStateFlow()
+
+    // Central AuthenticationManager for route authorization and interception
+    val authenticationManager: AuthenticationManager = AuthenticationManager(
+        adminSessionFlow = _activeAdminSession,
+        staffSessionFlow = _activeStaffSession
+    )
+
+    // Current active user for operational flow (defaults to active staff session)
+    private val _currentUser = MutableStateFlow<UserEntity>(
+        _activeStaffSession.value ?: UserEntity(
+            id = "USR-STAFF-01",
+            name = "Rajesh Kumar",
+            phone = "9826022222",
+            pin = "1111",
+            role = UserRole.STAFF,
+            route = "Route 1: Central Bazaar & Station Beat",
+            deviceId = "VJ-STAFF-TAB-01"
+        )
+    )
+    val currentUser: StateFlow<UserEntity> = _currentUser.asStateFlow()
+
+    // Loading indicator state during authentication
+    private val _authLoading = MutableStateFlow(false)
+    val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
+
+    // Transaction safety flag: Prevents duplicate submissions from repeated button clicks
+    private val _isSubmitting = MutableStateFlow(false)
+    val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
+
+    // Remembered last verified Staff Employee ID for fast morning PIN-only re-entry
+    private val staffQuickLoginPrefs = application.getSharedPreferences("vj_staff_quick_login", android.content.Context.MODE_PRIVATE)
+    private val _lastRememberedStaffId = MutableStateFlow(
+        staffQuickLoginPrefs.getString("last_staff_id", "") ?: ""
+    )
+    val lastRememberedStaffId: StateFlow<String> = _lastRememberedStaffId.asStateFlow()
+
+    // Feedback messages
+    private val _uiMessage = MutableStateFlow<UiMessage?>(null)
+    val uiMessage: StateFlow<UiMessage?> = _uiMessage.asStateFlow()
+
+    // Database flows
+    val shops: StateFlow<List<ShopEntity>> = repository.allShopsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductEntity>> = repository.allProductsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val variants: StateFlow<List<ProductVariantEntity>> = repository.allVariantsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val orders: StateFlow<List<OrderEntity>> = repository.allOrdersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val orderItems: StateFlow<List<OrderItemEntity>> = repository.allOrderItemsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val closings: StateFlow<List<DailyClosingEntity>> = repository.allClosingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val replacements: StateFlow<List<ReturnReplacementEntity>> = repository.allReplacementsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val outboxEvents: StateFlow<List<SyncOutboxEntity>> = repository.allOutboxEventsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val auditLogs: StateFlow<List<AuditLogEntity>> = repository.allAuditLogsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allUsers: StateFlow<List<UserEntity>> = repository.allUsersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suppliers: StateFlow<List<ArokyaSupplierEntity>> = repository.allSuppliersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchases: StateFlow<List<ArokyaPurchaseInvoiceEntity>> = repository.allPurchasesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseItems: StateFlow<List<ArokyaPurchaseItemEntity>> = repository.allPurchaseItemsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val categories: StateFlow<List<ArokyaCategoryEntity>> = repository.allCategoriesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vanInventories: StateFlow<List<com.example.data.model.VanInventoryEntity>> = repository.allVanInventoryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dispatches: StateFlow<List<com.example.data.model.VanDispatchEntity>> = repository.allDispatchesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cashCollections: StateFlow<List<com.example.data.model.CashCollectionEntity>> = repository.allCashCollectionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Active Cart / Draft Order for Arokya Distribution
+    private val _selectedShopForOrder = MutableStateFlow<ShopEntity?>(null)
+    val selectedShopForOrder: StateFlow<ShopEntity?> = _selectedShopForOrder.asStateFlow()
+
+    private val _cartItems = MutableStateFlow<List<CartItem>>(emptyList())
+    val cartItems: StateFlow<List<CartItem>> = _cartItems.asStateFlow()
+
+    // Sync State
+    private val _syncInProgress = MutableStateFlow(false)
+    val syncInProgress: StateFlow<Boolean> = _syncInProgress.asStateFlow()
+
+    private val _isDashboardRefreshing = MutableStateFlow(false)
+    val isDashboardRefreshing: StateFlow<Boolean> = _isDashboardRefreshing.asStateFlow()
+
+    private val _lastSyncResult = MutableStateFlow<SyncResult?>(null)
+    val lastSyncResult: StateFlow<SyncResult?> = _lastSyncResult.asStateFlow()
+
+    // Realtime Live Streaming for Inbound Invoices and Deliveries
+    private val _isRealtimeStreamingActive = MutableStateFlow(true)
+    val isRealtimeStreamingActive: StateFlow<Boolean> = _isRealtimeStreamingActive.asStateFlow()
+
+    private val _lastRealtimePing = MutableStateFlow(System.currentTimeMillis())
+    val lastRealtimePing: StateFlow<Long> = _lastRealtimePing.asStateFlow()
+
+    private val _newInboundOrderAlert = MutableStateFlow<OrderEntity?>(null)
+    val newInboundOrderAlert: StateFlow<OrderEntity?> = _newInboundOrderAlert.asStateFlow()
+
+    // Post-Submission Settlement Screen State
+    private val _activeSettlementOrder = MutableStateFlow<OrderEntity?>(null)
+    val activeSettlementOrder: StateFlow<OrderEntity?> = _activeSettlementOrder.asStateFlow()
+
+    // Real-Time Multi-Device Cloud Synchronization Engine (Firebase Firestore)
+    val firestoreSyncManager = com.example.data.firestore.FirestoreSyncManager(application)
+    val syncHealthLogs = firestoreSyncManager.syncLogs
+    val firestorePingLatency = firestoreSyncManager.lastPingLatencyMs
+
+    private val _isFirestoreConnected = MutableStateFlow(false)
+    val isFirestoreConnected: StateFlow<Boolean> = _isFirestoreConnected.asStateFlow()
+
+    private val _isFirebaseCloudSignedIn = MutableStateFlow(false)
+    val isFirebaseCloudSignedIn: StateFlow<Boolean> = _isFirebaseCloudSignedIn.asStateFlow()
+
+    private val _firebaseUserEmail = MutableStateFlow("")
+    val firebaseUserEmail: StateFlow<String> = _firebaseUserEmail.asStateFlow()
+
+    private val _isCloudSignInInProgress = MutableStateFlow(false)
+    val isCloudSignInInProgress: StateFlow<Boolean> = _isCloudSignInInProgress.asStateFlow()
+
+    private val firebaseRoleStore = FirebaseAuthRoleStore(application)
+
+    private val _firebaseAuthRoleState = MutableStateFlow(FirebaseAuthRoleState())
+    val firebaseAuthRoleState: StateFlow<FirebaseAuthRoleState> = _firebaseAuthRoleState.asStateFlow()
+
+    private val _selfAuthorizedEmailRecord = MutableStateFlow<AuthorizedEmailRecord?>(null)
+    private val _cloudDirectoryChecked = MutableStateFlow(false)
+
+    private val _matchedEmployeeForCloudEmail = MutableStateFlow<UserEntity?>(null)
+    val matchedEmployeeForCloudEmail: StateFlow<UserEntity?> = _matchedEmployeeForCloudEmail.asStateFlow()
+
+    private val _isCloudEmailVerifiedForSync = MutableStateFlow(false)
+    val isCloudEmailVerifiedForSync: StateFlow<Boolean> = _isCloudEmailVerifiedForSync.asStateFlow()
+
+    private val _adminLiveOrderAlertState = MutableStateFlow(AdminLiveOrderAlertState())
+    val adminLiveOrderAlertState: StateFlow<AdminLiveOrderAlertState> = _adminLiveOrderAlertState.asStateFlow()
+
+    private val locallySubmittedOrderIds: MutableSet<String> = LiveSyncStatusRegistry.locallySubmittedOrderIds
+    private val alertedOrderIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightStockTxProductIds: MutableSet<String> = LiveSyncStatusRegistry.inFlightProductIds
+    private var firebaseAuthListener: FirebaseAuth.AuthStateListener? = null
+
+    // Real-Time Arokya Stock Monitoring Service (navigation badges + threshold alerts)
+    val stockMonitoringService = com.example.data.stock.StockMonitoringService()
+    val stockAlertState: StateFlow<com.example.data.stock.StockMonitoringState> = stockMonitoringService.state
+
+    // Real-Time Crate & Unit Stock Flow Visualizer (order deductions + supplier inward additions)
+    val stockFlowSnapshot: StateFlow<com.example.data.stock.StockFlowSnapshot> = combine(
+        combine(products, orderItems, purchaseItems) { prodList, oItems, pItems ->
+            Triple(prodList, oItems, pItems)
+        },
+        combine(orders, purchases, vanInventories, stockAlertState) { orderList, purchaseList, vanList, alertState ->
+            StockFlowAuxInputs(orderList, purchaseList, vanList, alertState)
+        }
+    ) { (prodList, oItems, pItems), aux ->
+        com.example.data.stock.StockFlowVisualizerEngine.computeSnapshot(
+            products = prodList,
+            orderItems = oItems,
+            purchaseItems = pItems,
+            orders = aux.orders,
+            purchases = aux.purchases,
+            vanInventories = aux.vans,
+            thresholdCrates = aux.alertState.thresholdCrates,
+            isRealtimeActive = aux.alertState.isRealtimeActive
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.example.data.stock.StockFlowSnapshot()
+    )
+
+    // Daily Cash Closing Summary Repository (Firestore-aggregated sales & expenses)
+    val firestoreCashClosingRepository = com.example.data.firestore.FirestoreCashClosingRepository(application)
+    val cashClosingSummaryState: StateFlow<com.example.data.firestore.CashClosingSummaryUiState> =
+        firestoreCashClosingRepository.uiState
+
+    private val _inwardSyncState = MutableStateFlow<SupplierInwardSyncState>(SupplierInwardSyncState.Idle)
+    val inwardSyncState: StateFlow<SupplierInwardSyncState> = _inwardSyncState.asStateFlow()
+
+    // Google Sheets Live Orders Mirror & Bidirectional Admin Sync
+    val googleSheetsSyncRepository = com.example.data.sheets.GoogleSheetsSyncRepository(application)
+
+    private val _googleSheetsWorkbook = MutableStateFlow(googleSheetsSyncRepository.getSavedWorkbook())
+    val googleSheetsWorkbook: StateFlow<com.example.data.sheets.GoogleSheetsWorkbookConfig?> = _googleSheetsWorkbook.asStateFlow()
+
+    private val _googleSheetsState = MutableStateFlow<com.example.data.sheets.GoogleSheetsConnectionState>(
+        googleSheetsSyncRepository.getSavedWorkbook()?.let {
+            com.example.data.sheets.GoogleSheetsConnectionState.Connected(it)
+        } ?: com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
+    )
+    val googleSheetsState: StateFlow<com.example.data.sheets.GoogleSheetsConnectionState> = _googleSheetsState.asStateFlow()
+
+    private val _syncedSheetOrderIds = MutableStateFlow(googleSheetsSyncRepository.getSyncedOrderIds())
+    val syncedSheetOrderIds: StateFlow<Set<String>> = _syncedSheetOrderIds.asStateFlow()
+
+    private val _isSheetSyncing = MutableStateFlow(false)
+    val isSheetSyncing: StateFlow<Boolean> = _isSheetSyncing.asStateFlow()
+
+    private val _dailyClosingSheetsSyncState = MutableStateFlow<DailyClosingSheetsSyncState>(
+        if (googleSheetsSyncRepository.getSavedWorkbook() != null) {
+            DailyClosingSheetsSyncState.Idle
+        } else {
+            DailyClosingSheetsSyncState.NeedsSetup
+        }
+    )
+    val dailyClosingSheetsSyncState: StateFlow<DailyClosingSheetsSyncState> = _dailyClosingSheetsSyncState.asStateFlow()
+
+    private val _completedOrderHistoryState = MutableStateFlow(CompletedOrderHistoryUiState())
+    val completedOrderHistoryState: StateFlow<CompletedOrderHistoryUiState> = _completedOrderHistoryState.asStateFlow()
+
+    // Google Drive Cloud Auto-Backup & In-App Snapshot Restore
+    val googleDriveBackupRepository = com.example.data.drive.GoogleDriveBackupRepository(application)
+
+    private val _googleDriveState = MutableStateFlow(googleDriveBackupRepository.buildRestoredInitialState())
+    val googleDriveState: StateFlow<com.example.data.drive.GoogleDriveBackupState> = _googleDriveState.asStateFlow()
+
+    private val _driveBackupRevisions = MutableStateFlow<List<com.example.data.drive.DriveBackupRevision>>(emptyList())
+    val driveBackupRevisions: StateFlow<List<com.example.data.drive.DriveBackupRevision>> = _driveBackupRevisions.asStateFlow()
+
+    private val _isDriveWorking = MutableStateFlow(false)
+    val isDriveWorking: StateFlow<Boolean> = _isDriveWorking.asStateFlow()
+
+    private val _autoBackupEnabled = MutableStateFlow(googleDriveBackupRepository.isAutoBackupEnabled())
+    val autoBackupEnabled: StateFlow<Boolean> = _autoBackupEnabled.asStateFlow()
+
+    private val _lastRestoreReport = MutableStateFlow<com.example.data.drive.BackupRestoreReport?>(null)
+    val lastRestoreReport: StateFlow<com.example.data.drive.BackupRestoreReport?> = _lastRestoreReport.asStateFlow()
+
+    private var sheetsPollingJob: Job? = null
+    private var cloudHeartbeatJob: Job? = null
+    private var cloudRecoveryJob: Job? = null
+    private var repoOrdersSnapshotJob: Job? = null
+    private var repoProductsSnapshotJob: Job? = null
+    private var repoVanInventorySnapshotJob: Job? = null
+    @Volatile
+    private var lastCloudRecoveryAtMs: Long = 0L
+
+    private val _liveSnapshotStatus = MutableStateFlow(LiveSnapshotSyncStatus())
+    val liveSnapshotStatus: StateFlow<LiveSnapshotSyncStatus> = _liveSnapshotStatus.asStateFlow()
+
+    private val _cloudWatchdogState = MutableStateFlow(CloudAlwaysOnlineWatchdogState())
+    val cloudWatchdogState: StateFlow<CloudAlwaysOnlineWatchdogState> = _cloudWatchdogState.asStateFlow()
+
+    private val networkMonitor = com.example.util.NetworkConnectivityMonitor(
+        context = application,
+        onNetworkReconnectOrSwitch = { transport ->
+            Log.i("AgencyViewModel", "Network transition ($transport): triggering Always-Online cloud self-healing")
+            ensureAllCloudServersOnline(reason = "NETWORK_SWITCH", forcePing = true)
+        }
+    )
+    val networkTransportLabel: StateFlow<String> = networkMonitor.transportLabel
+
+    private val _isTestingPing = MutableStateFlow(false)
+    val isTestingPing: StateFlow<Boolean> = _isTestingPing.asStateFlow()
+
+    fun testCloudPing() {
+        viewModelScope.launch {
+            _isTestingPing.value = true
+            firestoreSyncManager.ensureNetworkEnabled()
+            val latency = firestoreSyncManager.measureFirestorePingLatency()
+            _isFirestoreConnected.value = firestoreSyncManager.isConnected
+            _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                lastHeartbeatAtMs = System.currentTimeMillis(),
+                activeListenerCount = firestoreSyncManager.activeListenerCount
+            )
+            _isTestingPing.value = false
+            _uiMessage.value = UiMessage.Success(
+                "Ping: Firestore ${latency}ms • ${if (firestoreSyncManager.isConnected) "Connected (${firestoreSyncManager.activeListenerCount}/10 streams)" else "Standby"}"
+            )
+        }
+    }
+
+    /**
+     * Unified Always-Online cloud watchdog across Firebase Firestore, Google Sheets, and Google Drive.
+     * Debounced to avoid storms on rapid network transitions while guaranteeing immediate recovery on
+     * foreground resume, Wi-Fi/5G switches, 45-second heartbeats, and manual diagnostics.
+     */
+    fun ensureAllCloudServersOnline(
+        reason: String,
+        forcePing: Boolean = false,
+        forceTokenRefresh: Boolean = false,
+        showFeedback: Boolean = false
+    ) {
+        val now = System.currentTimeMillis()
+        val isManual = reason == "MANUAL"
+        if (!isManual && !forceTokenRefresh && (now - lastCloudRecoveryAtMs) < 3_000L) {
+            return
+        }
+        if (!isManual && cloudRecoveryJob?.isActive == true) {
+            return
+        }
+        lastCloudRecoveryAtMs = now
+        cloudRecoveryJob = viewModelScope.launch {
+            _cloudWatchdogState.value = _cloudWatchdogState.value.copy(isRecovering = true)
+            try {
+                networkMonitor.refreshSnapshot()
+                val signedIn = isFirebaseConfigured() &&
+                    runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+                val deviceOnline = networkMonitor.isNetworkOnline.value
+
+                if (!signedIn) {
+                    _isFirestoreConnected.value = false
+                    _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                        isHeartbeatActive = false,
+                        activeListenerCount = firestoreSyncManager.activeListenerCount,
+                        lastRecoveryReason = "AWAITING_GOOGLE_SIGN_IN",
+                        isRecovering = false
+                    )
+                    if (showFeedback) {
+                        _uiMessage.value = UiMessage.Info(
+                            "Sign in with Google once to keep Firestore, Sheets & Drive always online."
+                        )
+                    }
+                    return@launch
+                }
+
+                if (!deviceOnline) {
+                    com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
+                    _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                        isHeartbeatActive = true,
+                        activeListenerCount = firestoreSyncManager.activeListenerCount,
+                        lastRecoveryReason = "OFFLINE_STANDBY",
+                        isRecovering = false
+                    )
+                    if (showFeedback) {
+                        _uiMessage.value = UiMessage.Info(
+                            "Device offline • Local Room queue armed for instant cloud reconnect."
+                        )
+                    }
+                    return@launch
+                }
+
+                // 1. Firebase Firestore self-healing: wake network, restore any dropped core listeners, drain outbox
+                firestoreSyncManager.ensureNetworkEnabled()
+                val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+                LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+                if (!LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning) {
+                    LiveSyncForegroundService.start(getApplication(), reason = reason)
+                } else if (reason == "NETWORK_SWITCH" || isManual) {
+                    LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), reason = reason)
+                }
+                val expectedScopeKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
+                val listenersWereIncomplete = !firestoreSyncManager.areAllCoreListenersActive ||
+                    firestoreSyncManager.activeSyncScopeKey != expectedScopeKey
+                if (listenersWereIncomplete) {
+                    startCloudRealtimeSyncChannels()
+                }
+                syncPendingOutboxWithFirestoreInternal()
+                flushLocalOrdersToFirestoreInternal()
+
+                val completedAt = System.currentTimeMillis()
+                val pingIsStale = (completedAt - _cloudWatchdogState.value.lastHeartbeatAtMs) >= 40_000L
+                if (forcePing || pingIsStale || listenersWereIncomplete) {
+                    runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                }
+                _isFirestoreConnected.value = firestoreSyncManager.isConnected
+
+                if (reason == "NETWORK_SWITCH" || isManual) {
+                    refetchProductCacheAuthoritative()
+                }
+
+                // 2. Google Sheets & Google Drive proactive silent OAuth token renewal & error recovery
+                var refreshedTokenTs = _cloudWatchdogState.value.lastTokenRefreshAtMs
+                val savedWorkbook = _googleSheetsWorkbook.value
+                val savedDriveFolder = googleDriveBackupRepository.getSavedFolder()
+                val sheetsErrored = _googleSheetsState.value is com.example.data.sheets.GoogleSheetsConnectionState.Error
+                val driveErrored = _googleDriveState.value is com.example.data.drive.GoogleDriveBackupState.Error
+                val tokenExpiring = com.example.data.sheets.GoogleSheetsOAuthHelper.isTokenExpiringSoon()
+
+                val shouldCheckWorkspace = (savedWorkbook != null || savedDriveFolder != null) &&
+                    (forceTokenRefresh || tokenExpiring || sheetsErrored || driveErrored || _activeAdminSession.value != null)
+
+                if (shouldCheckWorkspace) {
+                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                        .tryGetCachedOrSilentWorkspaceToken(
+                            context = getApplication(),
+                            forceRefresh = forceTokenRefresh || tokenExpiring
+                        )
+                    if (!silentToken.isNullOrBlank()) {
+                        if (forceTokenRefresh || tokenExpiring) {
+                            refreshedTokenTs = System.currentTimeMillis()
+                        }
+                        if (sheetsErrored && savedWorkbook != null) {
+                            _googleSheetsState.value =
+                                com.example.data.sheets.GoogleSheetsConnectionState.Connected(savedWorkbook)
+                        }
+                        if (driveErrored && savedDriveFolder != null) {
+                            _googleDriveState.value = googleDriveBackupRepository.buildRestoredInitialState()
+                        }
+                        if (_activeAdminSession.value != null &&
+                            savedWorkbook != null &&
+                            !_isSheetSyncing.value &&
+                            (reason == "NETWORK_SWITCH" || reason == "RESUME" || isManual || sheetsErrored)
+                        ) {
+                            syncOrdersWithGoogleSheetNowInternal(
+                                explicitAccessToken = silentToken,
+                                silent = true
+                            )
+                        }
+                    }
+                }
+
+                val prev = _cloudWatchdogState.value
+                val didReconnect = listenersWereIncomplete || reason != "HEARTBEAT"
+                _cloudWatchdogState.value = prev.copy(
+                    isHeartbeatActive = true,
+                    lastHeartbeatAtMs = System.currentTimeMillis(),
+                    consecutiveReconnectCount = if (didReconnect) prev.consecutiveReconnectCount + 1 else prev.consecutiveReconnectCount,
+                    activeListenerCount = firestoreSyncManager.activeListenerCount,
+                    lastTokenRefreshAtMs = refreshedTokenTs,
+                    lastRecoveryReason = reason,
+                    isRecovering = false
+                )
+
+                if (showFeedback) {
+                    _uiMessage.value = UiMessage.Success(
+                        "All cloud servers verified • Firestore ${firestoreSyncManager.activeListenerCount}/10 streams live"
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("AgencyViewModel", "ensureAllCloudServersOnline($reason) error: ${e.message}")
+                _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                    activeListenerCount = firestoreSyncManager.activeListenerCount,
+                    isRecovering = false
+                )
+            }
+        }
+    }
+
+    init {
+        runCatching { repository.attachFirestore(application) }
+        viewModelScope.launch(Dispatchers.IO) {
+            _deviceSecurityStatus.value = DeviceSecurityManager.initializeHardwareSecurity(application)
+            repository.ensureCsvCatalogComplete()
+            com.example.data.firestore.BackgroundOutboxSyncWorker.schedulePeriodicConnectedSync(application)
+        }
+        networkMonitor.start()
+
+        val firebaseReady = isFirebaseConfigured()
+        val initialCloudUser = if (firebaseReady) {
+            runCatching { Firebase.auth.currentUser }.getOrNull()
+        } else {
+            null
+        }
+        _isFirebaseCloudSignedIn.value = initialCloudUser != null
+        _firebaseUserEmail.value = initialCloudUser?.email.orEmpty()
+
+        val authListener = FirebaseAuth.AuthStateListener { auth ->
+            val user = runCatching { auth.currentUser }.getOrNull()
+            val signedIn = user != null
+            val wasSignedIn = _isFirebaseCloudSignedIn.value
+            val previousEmail = _firebaseUserEmail.value
+            val newEmail = user?.email.orEmpty()
+            _isFirebaseCloudSignedIn.value = signedIn
+            _firebaseUserEmail.value = newEmail
+            if (user != null) {
+                if (!wasSignedIn || !previousEmail.equals(newEmail, ignoreCase = true)) {
+                    _selfAuthorizedEmailRecord.value = null
+                    _cloudDirectoryChecked.value = false
+                    startSelfAuthorizedEmailObserver(user)
+                }
+                resolveAndApplyFirebaseUserRole(user)
+                if (!wasSignedIn) {
+                    onFirebaseCloudAuthenticated(showFeedback = false)
+                }
+            } else {
+                _selfAuthorizedEmailRecord.value = null
+                _cloudDirectoryChecked.value = false
+                _matchedEmployeeForCloudEmail.value = null
+                _isCloudEmailVerifiedForSync.value = false
+                _firebaseAuthRoleState.value = FirebaseAuthRoleResolver.resolveRole(
+                    uid = null,
+                    email = null,
+                    displayName = null
+                )
+                stopRepositorySnapshotCollectors()
+                firestoreSyncManager.stopListeners()
+                firestoreCashClosingRepository.stopObserving()
+                _isFirestoreConnected.value = false
+                _adminLiveOrderAlertState.value = AdminLiveOrderAlertState()
+                _newInboundOrderAlert.value = null
+                stockMonitoringService.setRealtimeActive(false)
+            }
+        }
+        firebaseAuthListener = authListener
+        if (firebaseReady) {
+            runCatching { Firebase.auth.addAuthStateListener(authListener) }
+        }
+
+        if (initialCloudUser != null) {
+            startSelfAuthorizedEmailObserver(initialCloudUser)
+            resolveAndApplyFirebaseUserRole(initialCloudUser)
+        }
+
+        // Bridge 24/7 LiveSyncForegroundService telemetry & snapshot deltas cleanly into ViewModel UI state
+        viewModelScope.launch {
+            LiveSyncStatusRegistry.inboundRemoteOrders.collect { remoteOrder ->
+                handleIncomingRemoteOrderAlert(remoteOrder)
+            }
+        }
+        viewModelScope.launch {
+            LiveSyncStatusRegistry.productSyncSignals.collect { signal ->
+                if (signal.deleted) {
+                    val curCart = _cartItems.value
+                    if (curCart.any { it.product.id == signal.productId }) {
+                        _cartItems.value = curCart.filterNot { it.product.id == signal.productId }
+                    }
+                } else {
+                    signal.stockQty?.let { qty ->
+                        stockMonitoringService.onRemoteProductStockChanged(
+                            signal.productId,
+                            qty,
+                            isRealtimeActive = true
+                        )
+                    }
+                    recalculateCartForRemoteProductUpdate(
+                        productId = signal.productId,
+                        productName = signal.productName,
+                        sellingPrice = signal.sellingPrice,
+                        mrp = signal.mrp,
+                        purchaseCost = signal.purchaseCost,
+                        stockQty = signal.stockQty,
+                        updatedAt = signal.updatedAt
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            LiveSyncStatusRegistry.variantSyncSignals.collect { sig ->
+                recalculateCartForRemoteVariantsUpdate(sig.productId, sig.variants)
+            }
+        }
+        viewModelScope.launch {
+            LiveSyncStatusRegistry.SyncStatusStateFlow.collect { fgsState ->
+                if (fgsState.isForegroundServiceRunning) {
+                    firestoreSyncManager.repoProductsSnapshotActive = fgsState.productsListenerActive
+                    firestoreSyncManager.repoOrdersSnapshotActive = fgsState.ordersListenerActive
+                    firestoreSyncManager.serviceShopsSnapshotActive = fgsState.retailersListenerActive
+                    if (fgsState.lastHeartbeatAtMs > 0L) {
+                        _lastRealtimePing.value = fgsState.lastHeartbeatAtMs
+                    }
+                    val fgsOnline = fgsState.isFirebaseAuthenticated &&
+                        (fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED || fgsState.activeCoreListenerCount > 0)
+                    _isFirestoreConnected.value = fgsOnline || firestoreSyncManager.isConnected
+                    _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                        ordersLive = fgsState.ordersListenerActive || repoOrdersSnapshotJob?.isActive == true,
+                        productsLive = fgsState.productsListenerActive || repoProductsSnapshotJob?.isActive == true,
+                        lastOrdersSnapshotAtMs = maxOf(_liveSnapshotStatus.value.lastOrdersSnapshotAtMs, fgsState.lastHeartbeatAtMs),
+                        lastProductsSnapshotAtMs = maxOf(_liveSnapshotStatus.value.lastProductsSnapshotAtMs, fgsState.lastHeartbeatAtMs)
+                    )
+                    _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                        isOrdersListenerActive = firestoreSyncManager.isOrdersListening
+                    )
+                    _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                        isHeartbeatActive = true,
+                        activeListenerCount = firestoreSyncManager.activeListenerCount,
+                        lastHeartbeatAtMs = maxOf(_cloudWatchdogState.value.lastHeartbeatAtMs, fgsState.lastHeartbeatAtMs)
+                    )
+                }
+            }
+        }
+
+        // Continuously monitor Arokya stock levels against threshold
+        viewModelScope.launch {
+            products.collect { list ->
+                stockMonitoringService.onProductsSnapshot(list, _isFirestoreConnected.value)
+            }
+        }
+
+        // Continuously keep local fallback orders & closings merged with Firestore cash closing summary
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(orders, closings) { localOrders, localClosings ->
+                localOrders to localClosings
+            }.collect { (localOrders, localClosings) ->
+                firestoreCashClosingRepository.updateLocalFallback(localOrders, localClosings)
+            }
+        }
+
+        viewModelScope.launch {
+            shops.collect { list ->
+                if (_selectedShopForOrder.value == null && list.isNotEmpty()) {
+                    _selectedShopForOrder.value = list.first()
+                }
+            }
+        }
+
+        // Foreground active Google Sheets polling (every 45 seconds) strictly on Admin consoles
+        sheetsPollingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(45_000L)
+                if (_activeAdminSession.value != null && _googleSheetsWorkbook.value != null && !_isSheetSyncing.value) {
+                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                        .tryGetCachedOrSilentWorkspaceToken(getApplication())
+                    if (!silentToken.isNullOrBlank()) {
+                        syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
+                    }
+                }
+            }
+        }
+
+        // Foreground Always-Online Cloud Heartbeat Watchdog (every 45s) across Firestore, Sheets & Drive
+        cloudHeartbeatJob = viewModelScope.launch {
+            if (initialCloudUser != null) {
+                ensureAllCloudServersOnline(reason = "COLD_START", forcePing = true)
+            }
+            while (isActive) {
+                delay(45_000L)
+                if (_isFirebaseCloudSignedIn.value) {
+                    ensureAllCloudServersOnline(reason = "HEARTBEAT", forcePing = false)
+                }
+            }
+        }
+
+        if (_autoBackupEnabled.value && googleDriveBackupRepository.getSavedFolder() != null) {
+            com.example.data.drive.GoogleDriveAutoBackupWorker.schedulePeriodicBackup(getApplication())
+        }
+    }
+
+    private fun activeSyncScope(): Triple<Boolean, String, String> {
+        val isAdmin = isAdminRoleActive()
+        val authRole = _firebaseAuthRoleState.value
+        val activeUser = _activeAdminSession.value ?: _currentUser.value
+        val staffId = authRole.matchedUserId?.takeIf { it.isNotBlank() } ?: activeUser.id.trim()
+        val route = authRole.matchedRoute?.takeIf { it.isNotBlank() } ?: activeUser.route.trim()
+        return Triple(isAdmin, staffId, route)
+    }
+
+    private fun stopRepositorySnapshotCollectors() {
+        repoOrdersSnapshotJob?.cancel()
+        repoOrdersSnapshotJob = null
+        repoProductsSnapshotJob?.cancel()
+        repoProductsSnapshotJob = null
+        repoVanInventorySnapshotJob?.cancel()
+        repoVanInventorySnapshotJob = null
+        firestoreSyncManager.repoOrdersSnapshotActive = false
+        firestoreSyncManager.repoProductsSnapshotActive = false
+        firestoreSyncManager.repoVanInventorySnapshotActive = false
+        _liveSnapshotStatus.value = LiveSnapshotSyncStatus()
+    }
+
+    private fun startRepositoryLiveSnapshotCollectors(
+        isAdminScope: Boolean,
+        scopedStaffId: String
+    ) {
+        if (FirestoreLiveSnapshotRepository.isConfigured(getApplication())) {
+            runCatching { repository.attachFirestore(getApplication()) }
+        }
+        repoOrdersSnapshotJob?.cancel()
+        repoProductsSnapshotJob?.cancel()
+        repoVanInventorySnapshotJob?.cancel()
+
+        val fgsOwnsCoreListeners = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning
+        if (!fgsOwnsCoreListeners) {
+        repoOrdersSnapshotJob = viewModelScope.launch {
+            repository.observeLiveOrdersSnapshot(
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId
+            ).collect { state ->
+                when (state) {
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Standby -> {
+                        firestoreSyncManager.repoOrdersSnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(ordersLive = false)
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Error -> {
+                        firestoreSyncManager.repoOrdersSnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            ordersLive = false,
+                            lastSnapshotError = state.message
+                        )
+                        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                            isOrdersListenerActive = firestoreSyncManager.isOrdersListening,
+                            lastSnapshotError = state.message
+                        )
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Live -> {
+                        firestoreSyncManager.repoOrdersSnapshotActive = true
+                        _lastRealtimePing.value = state.lastSnapshotAtMs
+                        _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            ordersLive = true,
+                            isOrdersFromCache = state.isFromCache,
+                            lastOrdersSnapshotAtMs = state.lastSnapshotAtMs,
+                            lastSnapshotError = null
+                        )
+                        _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                            activeListenerCount = firestoreSyncManager.activeListenerCount
+                        )
+                        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                            isOrdersListenerActive = true,
+                            lastSnapshotError = null
+                        )
+                        val delta = state.data
+                        if (delta.syncedOrders.isNotEmpty()) {
+                            firestoreSyncManager.logSyncEvent(
+                                eventType = "SNAPSHOT_ORDERS",
+                                source = "FIRESTORE_LIVE",
+                                details = "SnapshotListener delivered ${delta.syncedOrders.size} order delta(s)",
+                                latencyMs = 14L,
+                                isSuccess = true
+                            )
+                        }
+                        repository.syncOrdersDeltaToLocal(
+                            delta = delta,
+                            onNewOrderIngested = { remoteOrder, remoteItems ->
+                                Log.i("AgencyViewModel", "SnapshotListener ingested order ${remoteOrder.id}")
+                                if (_activeAdminSession.value != null) {
+                                    mirrorRemoteOrderToSheetIfReady(remoteOrder, remoteItems, isStatusUpdate = false)
+                                }
+                            },
+                            onOrderUpdatedIngested = { remoteOrder, remoteItems ->
+                                Log.i("AgencyViewModel", "SnapshotListener updated order ${remoteOrder.id}")
+                                if (_activeAdminSession.value != null) {
+                                    mirrorRemoteOrderToSheetIfReady(remoteOrder, remoteItems, isStatusUpdate = true)
+                                }
+                            }
+                        )
+                        delta.remoteInboundOrders.forEach { inboundOrder ->
+                            handleIncomingRemoteOrderAlert(inboundOrder)
+                        }
+                    }
+                }
+            }
+        }
+
+        repoProductsSnapshotJob = viewModelScope.launch {
+            repository.observeLiveProductsSnapshot().collect { state ->
+                when (state) {
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Standby -> {
+                        firestoreSyncManager.repoProductsSnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(productsLive = false)
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Error -> {
+                        firestoreSyncManager.repoProductsSnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            productsLive = false,
+                            lastSnapshotError = state.message
+                        )
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Live -> {
+                        firestoreSyncManager.repoProductsSnapshotActive = true
+                        _lastRealtimePing.value = state.lastSnapshotAtMs
+                        _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            productsLive = true,
+                            isProductsFromCache = state.isFromCache,
+                            lastProductsSnapshotAtMs = state.lastSnapshotAtMs,
+                            lastSnapshotError = null
+                        )
+                        _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                            activeListenerCount = firestoreSyncManager.activeListenerCount
+                        )
+                        val delta = state.data
+                        if (delta.fullProducts.isNotEmpty() || delta.partialUpdates.isNotEmpty()) {
+                            firestoreSyncManager.logSyncEvent(
+                                eventType = "SNAPSHOT_PRODUCTS",
+                                source = "FIRESTORE_LIVE",
+                                details = "SnapshotListener synced ${delta.fullProducts.size + delta.partialUpdates.size} SKU update(s)",
+                                latencyMs = 12L,
+                                isSuccess = true
+                            )
+                        }
+                        repository.syncProductsDeltaToLocal(
+                            delta = delta,
+                            inFlightProductIds = inFlightStockTxProductIds.toSet(),
+                            onProductApplied = { updatedProd ->
+                                stockMonitoringService.onRemoteProductStockChanged(
+                                    updatedProd.id,
+                                    updatedProd.stockQty,
+                                    isRealtimeActive = true
+                                )
+                                recalculateCartForRemoteProductUpdate(
+                                    productId = updatedProd.id,
+                                    productName = updatedProd.name,
+                                    sellingPrice = updatedProd.sellingPrice,
+                                    mrp = updatedProd.mrp,
+                                    purchaseCost = updatedProd.purchaseCost,
+                                    stockQty = updatedProd.stockQty,
+                                    updatedAt = updatedProd.updatedAt
+                                )
+                            },
+                            onVariantsApplied = { pId, parsedVariants ->
+                                recalculateCartForRemoteVariantsUpdate(pId, parsedVariants)
+                            },
+                            onProductDeleted = { removedId ->
+                                val curCart = _cartItems.value
+                                if (curCart.any { it.product.id == removedId }) {
+                                    _cartItems.value = curCart.filterNot { it.product.id == removedId }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        }
+
+        repoVanInventorySnapshotJob = viewModelScope.launch {
+            repository.observeLiveVanInventorySnapshot(
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId
+            ).collect { state ->
+                when (state) {
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Standby -> {
+                        firestoreSyncManager.repoVanInventorySnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(vanStockLive = false)
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Error -> {
+                        firestoreSyncManager.repoVanInventorySnapshotActive = false
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            vanStockLive = false,
+                            lastSnapshotError = state.message
+                        )
+                    }
+                    is FirestoreLiveSnapshotRepository.LiveSnapshotState.Live -> {
+                        firestoreSyncManager.repoVanInventorySnapshotActive = true
+                        _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                        _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                            vanStockLive = true,
+                            lastVanSnapshotAtMs = state.lastSnapshotAtMs,
+                            lastSnapshotError = null
+                        )
+                        _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                            activeListenerCount = firestoreSyncManager.activeListenerCount
+                        )
+                        if (state.data.entries.isNotEmpty()) {
+                            repository.syncVanInventoryDeltaToLocal(state.data)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startCloudRealtimeSyncChannels() {
+        val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+        LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+        val fgsRunning = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning
+        if (!fgsRunning && isFirebaseConfigured()) {
+            LiveSyncForegroundService.start(getApplication(), reason = "CHANNEL_START")
+        }
+        repoOrdersSnapshotJob?.cancel()
+        repoProductsSnapshotJob?.cancel()
+        repoVanInventorySnapshotJob?.cancel()
+        firestoreCashClosingRepository.configureScope(isAdminScope, scopedStaffId, scopedRoute)
+        firestoreCashClosingRepository.onRemoteClosingsUpdated = { remoteClosings ->
+            viewModelScope.launch {
+                remoteClosings.forEach { closing ->
+                    repository.upsertStreamedDailyClosing(closing)
+                }
+            }
+        }
+        firestoreSyncManager.startRealtimeListeners(
+            isAdminScope = isAdminScope,
+            scopedStaffId = scopedStaffId,
+            scopedRoute = scopedRoute,
+            skipManagedSnapshotChannels = true,
+            skipShopsChannel = fgsRunning,
+            onOrderReceived = { _, _ -> },
+            onProductUpdated = { _, _, _, _, _, _ -> },
+            onShopReceived = { remoteShop ->
+                viewModelScope.launch {
+                    val existing = repository.getShopById(remoteShop.id)
+                    if (existing == null || existing != remoteShop) {
+                        repository.upsertStreamedShop(remoteShop)
+                        Log.i("AgencyViewModel", "Real-Time Multi-Device Sync: Retailer synced: ${remoteShop.name}")
+                    }
+                }
+            },
+            onVariantsUpdated = { _, _ -> },
+            onSupplierInwardReceived = { remoteInvoice, remoteItems ->
+                viewModelScope.launch {
+                    repository.upsertStreamedSupplierInwardPurchase(remoteInvoice, remoteItems)
+                    Log.i("AgencyViewModel", "Real-Time Multi-Device Sync: Ingested supplier inward ${remoteInvoice.invoiceNumber}")
+                }
+            },
+            onLiveInboundOrderAlert = { _ -> },
+            onOrdersListenerError = { errMsg ->
+                _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                    isOrdersListenerActive = firestoreSyncManager.isOrdersListening,
+                    lastSnapshotError = errMsg
+                )
+            },
+            onProductCategoryUpdated = { _, _ -> },
+            onProductFullSynced = { _ -> },
+            onProductRemoved = { _ -> },
+            onShopRemoved = { shopId ->
+                viewModelScope.launch {
+                    repository.deleteStreamedShop(shopId)
+                }
+            },
+            onCashCollectionReceived = { collection ->
+                viewModelScope.launch {
+                    repository.upsertStreamedCashCollection(collection)
+                }
+            },
+            onPaymentOrderSettlementReceived = { orderId, amountCollected ->
+                viewModelScope.launch {
+                    val existing = repository.getOrderById(orderId)
+                    if (existing != null && amountCollected > existing.cashReceived + 0.01) {
+                        repository.updateOrderCashReceived(orderId, amountCollected)
+                    }
+                }
+            },
+            onVanDispatchReceived = { dispatch, items ->
+                viewModelScope.launch {
+                    repository.upsertStreamedVanDispatch(dispatch, items)
+                }
+            },
+            onVanInventoryReceived = { _ -> },
+            onReplacementReceived = { rep ->
+                viewModelScope.launch {
+                    repository.upsertStreamedReplacement(rep)
+                }
+            },
+            onCategoryReceived = { category ->
+                viewModelScope.launch {
+                    repository.upsertStreamedCategory(category)
+                }
+            },
+            onCategoryRemoved = { categoryId ->
+                viewModelScope.launch {
+                    repository.deleteStreamedCategory(categoryId)
+                }
+            }
+        )
+        startRepositoryLiveSnapshotCollectors(
+            isAdminScope = isAdminScope,
+            scopedStaffId = scopedStaffId
+        )
+        firestoreSyncManager.startGoogleSheetsConfigListener(
+            onConfigUpdated = { sharedWorkbook ->
+                val local = _googleSheetsWorkbook.value
+                if (local == null ||
+                    local.spreadsheetId != sharedWorkbook.spreadsheetId ||
+                    sharedWorkbook.syncedOrderCount > local.syncedOrderCount
+                ) {
+                    googleSheetsSyncRepository.saveSharedWorkbook(sharedWorkbook)
+                    _googleSheetsWorkbook.value = sharedWorkbook
+                    if (_googleSheetsState.value !is com.example.data.sheets.GoogleSheetsConnectionState.Syncing) {
+                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(sharedWorkbook)
+                    }
+                    firestoreSyncManager.logSyncEvent(
+                        "INBOUND_GOOGLE_SHEETS",
+                        "GOOGLE_SHEETS",
+                        "Linked shared Sheet '${sharedWorkbook.spreadsheetTitle}' (${sharedWorkbook.syncedOrderCount} orders)",
+                        18L,
+                        true
+                    )
+                }
+                val currentUser = if (isFirebaseConfigured()) {
+                    runCatching { Firebase.auth.currentUser }.getOrNull()
+                } else null
+                if (currentUser != null &&
+                    sharedWorkbook.connectedEmail.isNotBlank() &&
+                    sharedWorkbook.connectedEmail.equals(currentUser.email, ignoreCase = true)
+                ) {
+                    resolveAndApplyFirebaseUserRole(currentUser, explicitWorkspaceEmail = sharedWorkbook.connectedEmail)
+                }
+            },
+            onDriveFolderUpdated = { sharedFolder ->
+                val localFolder = googleDriveBackupRepository.getSavedFolder()
+                if (localFolder == null || localFolder.folderId != sharedFolder.folderId) {
+                    googleDriveBackupRepository.saveSharedFolderInfo(sharedFolder)
+                    if (_googleDriveState.value is com.example.data.drive.GoogleDriveBackupState.NeedsSetup) {
+                        _googleDriveState.value = googleDriveBackupRepository.buildRestoredInitialState()
+                    }
+                }
+            }
+        )
+        _isFirestoreConnected.value = firestoreSyncManager.isConnected
+        _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+            isHeartbeatActive = true,
+            activeListenerCount = firestoreSyncManager.activeListenerCount,
+            lastHeartbeatAtMs = System.currentTimeMillis()
+        )
+        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+            isOrdersListenerActive = firestoreSyncManager.isOrdersListening,
+            lastSnapshotError = null
+        )
+        stockMonitoringService.setRealtimeActive(firestoreSyncManager.isConnected)
+        firestoreCashClosingRepository.startObserving()
+    }
+
+    private fun isFirebaseConfigured(): Boolean {
+        return runCatching { FirebaseApp.getApps(getApplication()).isNotEmpty() }.getOrDefault(false)
+    }
+
+    fun isAdminRoleActive(): Boolean {
+        return _activeAdminSession.value != null ||
+            _firebaseAuthRoleState.value.role == FirebaseAuthenticatedRole.ADMIN
+    }
+
+    /**
+     * Ensures the Admin real-time 'orders' Firestore snapshot listener is attached whenever
+     * Firebase Auth is active so incoming remote employee orders immediately raise the live alert banner.
+     */
+    fun ensureAdminOrdersSnapshotListenerActive() {
+        val signedIn = if (isFirebaseConfigured()) {
+            runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        } else {
+            null
+        }
+        val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+        val expectedKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
+        if (!signedIn.isNullOrBlank() &&
+            (!firestoreSyncManager.isOrdersListening || firestoreSyncManager.activeSyncScopeKey != expectedKey)
+        ) {
+            startCloudRealtimeSyncChannels()
+        } else {
+            _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                isOrdersListenerActive = firestoreSyncManager.isOrdersListening
+            )
+        }
+    }
+
+    internal fun handleIncomingRemoteOrderAlert(remoteOrder: OrderEntity) {
+        val isLocalSubmission = remoteOrder.id in locallySubmittedOrderIds
+        val alreadyAlerted = !alertedOrderIds.add(remoteOrder.id)
+        if (isLocalSubmission || alreadyAlerted) return
+
+        if (isAdminRoleActive()) {
+            _newInboundOrderAlert.value = remoteOrder
+            val prev = _adminLiveOrderAlertState.value
+            val updatedRecent = (listOf(remoteOrder) + prev.recentAlertedOrders.filterNot { it.id == remoteOrder.id }).take(15)
+            _adminLiveOrderAlertState.value = prev.copy(
+                activeAlertOrder = remoteOrder,
+                recentAlertedOrders = updatedRecent,
+                unreadAlertCount = prev.unreadAlertCount + 1,
+                isOrdersListenerActive = firestoreSyncManager.isOrdersListening,
+                lastReceivedTimestampMs = System.currentTimeMillis(),
+                lastSnapshotError = null
+            )
+            AppSoundEffectManager.playNewOrderAlert()
+        }
+    }
+
+    private fun startSelfAuthorizedEmailObserver(user: FirebaseUser) {
+        val email = user.email.orEmpty().trim().lowercase()
+        if (email.isBlank()) {
+            _selfAuthorizedEmailRecord.value = null
+            _cloudDirectoryChecked.value = true
+            return
+        }
+        val handleCloudAuthRecord: (com.example.ui.auth.AuthorizedEmailRecord?) -> Unit = { record ->
+            _selfAuthorizedEmailRecord.value = record
+            _cloudDirectoryChecked.value = true
+            if (record != null && record.isActive) {
+                viewModelScope.launch {
+                    repository.upsertStaffFromCloud(
+                        staffId = record.staffId,
+                        name = record.displayName,
+                        phone = "",
+                        route = record.route,
+                        role = record.role,
+                        deviceId = "",
+                        googleEmail = record.email,
+                        isActive = true
+                    )
+                    resolveAndApplyFirebaseUserRole(user)
+                }
+            } else if (record != null && !record.isActive) {
+                viewModelScope.launch {
+                    repository.upsertStaffFromCloud(
+                        staffId = record.staffId,
+                        name = record.displayName,
+                        phone = "",
+                        route = record.route,
+                        role = record.role,
+                        deviceId = "",
+                        googleEmail = record.email,
+                        isActive = false
+                    )
+                    // Immediately block active employee session on active=false flip
+                    if (_activeAdminSession.value == null) {
+                        _activeStaffSession.value = null
+                        _isLoggedIn.value = false
+                        stopRepositorySnapshotCollectors()
+                        firestoreSyncManager.stopOperationalListeners()
+                        firestoreCashClosingRepository.stopObserving()
+                        _isFirestoreConnected.value = false
+                        _uiMessage.value = UiMessage.Error("ACCESS BLOCKED: Your employee account was deactivated by Admin.")
+                    }
+                    resolveAndApplyFirebaseUserRole(user)
+                }
+            } else {
+                resolveAndApplyFirebaseUserRole(user)
+            }
+        }
+        firestoreSyncManager.observeSelfAuthorizedEmail(email, handleCloudAuthRecord)
+        firestoreSyncManager.observeSelfUserProfile(email, handleCloudAuthRecord)
+    }
+
+    private fun startAdminDirectorySyncChannel(admin: UserEntity) {
+        if (!isFirebaseConfigured()) return
+        val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
+        val applyRemoteStaffList: (List<com.example.data.firestore.StaffDirectoryRecord>) -> Unit = { remoteStaffList ->
+            viewModelScope.launch {
+                for (record in remoteStaffList) {
+                    repository.upsertStaffFromCloud(
+                        staffId = record.staffId,
+                        name = record.name,
+                        phone = record.phone,
+                        route = record.route,
+                        role = record.role,
+                        deviceId = record.deviceId,
+                        googleEmail = record.googleEmail,
+                        isActive = record.isActive
+                    )
+                }
+            }
+        }
+        firestoreSyncManager.observeAdminStaffDirectory(applyRemoteStaffList)
+        firestoreSyncManager.observeAdminUsersCollection(applyRemoteStaffList)
+        viewModelScope.launch {
+            val adminEmail = fbUser.email.orEmpty().trim().lowercase()
+            if (adminEmail.isNotBlank()) {
+                firestoreSyncManager.bootstrapAdminRegistryAndEmail(adminEmail, admin)
+            }
+            allUsers.value.filter { it.role == UserRole.STAFF }.forEach { staffUser ->
+                firestoreSyncManager.syncStaffProfileAndEmailToFirestore(staffUser)
+            }
+        }
+    }
+
+    fun retryCloudEmailVerification() {
+        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        if (user == null) {
+            _uiMessage.value = UiMessage.Info("Please sign in with Google first to check your Gmail status.")
+            return
+        }
+        _cloudDirectoryChecked.value = false
+        startSelfAuthorizedEmailObserver(user)
+        resolveAndApplyFirebaseUserRole(user)
+        _uiMessage.value = UiMessage.Info("Checking Gmail verification status for ${user.email.orEmpty()}...")
+    }
+
+    private fun resolveAndApplyFirebaseUserRole(
+        user: FirebaseUser,
+        explicitWorkspaceEmail: String? = null
+    ) {
+        val uid = user.uid
+        val email = user.email.orEmpty()
+        val displayName = user.displayName.orEmpty()
+
+        _firebaseAuthRoleState.value = FirebaseAuthRoleState(
+            isAuthenticated = true,
+            uid = uid,
+            email = email,
+            displayName = displayName,
+            role = FirebaseAuthenticatedRole.RESOLVING,
+            resolutionSource = "RESOLVING_CLAIMS_AND_PROFILE"
+        )
+
+        viewModelScope.launch {
+            val claims: Map<String, Any?> = runCatching {
+                user.getIdToken(false).await().claims
+            }.getOrDefault(emptyMap())
+
+            val knownUsersList = allUsers.value.ifEmpty {
+                com.example.data.local.getFranchiseUsers()
+            }
+            val workspaceAdminEmail = explicitWorkspaceEmail
+                ?: _googleSheetsWorkbook.value?.connectedEmail
+                ?: firestoreSyncManager.fetchGoogleSheetsConfigOnce()?.connectedEmail
+
+            val persistedRole = firebaseRoleStore.getSavedRole(uid, email)
+            val persistedUserId = firebaseRoleStore.getSavedMatchedUserId(uid)
+            val authRecord = _selfAuthorizedEmailRecord.value
+
+            val resolved = FirebaseAuthRoleResolver.resolveRole(
+                uid = uid,
+                email = email,
+                displayName = displayName,
+                customClaims = claims,
+                workspaceAdminEmail = workspaceAdminEmail,
+                persistedRole = persistedRole,
+                persistedUserId = persistedUserId,
+                knownUsers = knownUsersList,
+                authorizedEmailRecord = authRecord,
+                cloudDirectoryChecked = _cloudDirectoryChecked.value
+            )
+
+            _firebaseAuthRoleState.value = resolved
+
+            val matchedStaffEntity = when (resolved.role) {
+                FirebaseAuthenticatedRole.EMPLOYEE,
+                FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN -> {
+                    knownUsersList.firstOrNull {
+                        it.id == resolved.matchedUserId && it.role == UserRole.STAFF
+                    } ?: knownUsersList.firstOrNull {
+                        it.role == UserRole.STAFF &&
+                            it.email.isNotBlank() &&
+                            it.email.equals(email.trim(), ignoreCase = true)
+                    } ?: authRecord?.takeIf { it.isActive && it.role == UserRole.STAFF }?.let { rec ->
+                        UserEntity(
+                            id = rec.staffId,
+                            name = rec.displayName.ifBlank { rec.staffId },
+                            phone = "",
+                            pin = "1111",
+                            role = UserRole.STAFF,
+                            route = rec.route.ifBlank { "Line 1: Central Bazaar & Station Beat" },
+                            isActive = true,
+                            deviceId = "VJ-LINE-SYNC",
+                            email = rec.email
+                        )
+                    }
+                }
+                else -> null
+            }
+            _matchedEmployeeForCloudEmail.value = matchedStaffEntity
+
+            val isEmailVerified = resolved.role == FirebaseAuthenticatedRole.ADMIN ||
+                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE ||
+                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
+            _isCloudEmailVerifiedForSync.value = isEmailVerified
+
+            when (resolved.role) {
+                FirebaseAuthenticatedRole.ADMIN -> {
+                    val adminEntity = knownUsersList.firstOrNull {
+                        it.id == resolved.matchedUserId && it.role == UserRole.ADMIN
+                    } ?: knownUsersList.firstOrNull { it.role == UserRole.ADMIN }
+                    ?: UserEntity(
+                        id = uid,
+                        name = displayName.ifBlank { email.substringBefore("@").ifBlank { "VJ Admin" } },
+                        phone = "",
+                        pin = "",
+                        role = UserRole.ADMIN,
+                        route = "HQ Admin Console",
+                        deviceId = android.os.Build.MODEL,
+                        email = email.trim().lowercase()
+                    )
+                    if (_activeAdminSession.value == null) {
+                        _activeAdminSession.value = adminEntity
+                    }
+                    _isLoggedIn.value = true
+                    ensureAdminOrdersSnapshotListenerActive()
+                    startAdminDirectorySyncChannel(adminEntity)
+                }
+                FirebaseAuthenticatedRole.EMPLOYEE -> {
+                    val staffEntity = matchedStaffEntity
+                        ?: _activeStaffSession.value
+                        ?: knownUsersList.firstOrNull { it.role == UserRole.STAFF }
+                    if (staffEntity != null) {
+                        _activeStaffSession.value = staffEntity
+                        _currentUser.value = staffEntity
+                    }
+                    if (resolved.resolutionSource == "CUSTOM_CLAIMS" ||
+                        resolved.resolutionSource == "PERSISTED_ROLE_BINDING" ||
+                        resolved.resolutionSource == "AUTHORIZED_EMAIL_VERIFIED" ||
+                        resolved.resolutionSource == "LOCAL_EMAIL_VERIFIED"
+                    ) {
+                        _activeAdminSession.value = null
+                    }
+                    _isLoggedIn.value = true
+                    val (scopeAdmin, scopeStaff, scopeRoute) = activeSyncScope()
+                    val expectedKey = "$scopeAdmin|$scopeStaff|$scopeRoute"
+                    if (!firestoreSyncManager.isConnected || firestoreSyncManager.activeSyncScopeKey != expectedKey) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                }
+                FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN -> {
+                    // Route & Staff profile matched via Admin-registered Gmail; keep PIN gate required
+                    val (scopeAdmin, scopeStaff, scopeRoute) = activeSyncScope()
+                    val expectedKey = "$scopeAdmin|$scopeStaff|$scopeRoute"
+                    if (!firestoreSyncManager.isConnected || firestoreSyncManager.activeSyncScopeKey != expectedKey) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                }
+                FirebaseAuthenticatedRole.UNREGISTERED_EMAIL -> {
+                    // Pause operational live sync until Admin registers or re-activates this Gmail
+                    if (_activeAdminSession.value == null) {
+                        if (resolved.isDeactivated) {
+                            _activeStaffSession.value = null
+                            _isLoggedIn.value = false
+                            _uiMessage.value = UiMessage.Error(
+                                "ACCESS BLOCKED: Your employee account has been deactivated by Admin."
+                            )
+                        }
+                        stopRepositorySnapshotCollectors()
+                        firestoreSyncManager.stopOperationalListeners()
+                        firestoreCashClosingRepository.stopObserving()
+                        _isFirestoreConnected.value = false
+                        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                            isOrdersListenerActive = false
+                        )
+                        stockMonitoringService.setRealtimeActive(false)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun setCloudSignInInProgress(inProgress: Boolean) {
+        _isCloudSignInInProgress.value = inProgress
+    }
+
+    fun refreshFirebaseCloudAuthState() {
+        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        _isFirebaseCloudSignedIn.value = user != null
+        _firebaseUserEmail.value = user?.email.orEmpty()
+        if (user != null) {
+            startSelfAuthorizedEmailObserver(user)
+            resolveAndApplyFirebaseUserRole(user)
+        } else {
+            _selfAuthorizedEmailRecord.value = null
+            _cloudDirectoryChecked.value = false
+            _matchedEmployeeForCloudEmail.value = null
+            _isCloudEmailVerifiedForSync.value = false
+            _firebaseAuthRoleState.value = FirebaseAuthRoleResolver.resolveRole(null, null, null)
+        }
+    }
+
+    fun onFirebaseCloudAuthenticated(showFeedback: Boolean = true) {
+        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        _isFirebaseCloudSignedIn.value = user != null
+        _firebaseUserEmail.value = user?.email.orEmpty()
+        _isCloudSignInInProgress.value = false
+        if (user == null) return
+
+        startSelfAuthorizedEmailObserver(user)
+        resolveAndApplyFirebaseUserRole(user)
+
+        viewModelScope.launch {
+            // Allow self authorized_emails observer a brief moment to resolve
+            delay(350L)
+            val role = _firebaseAuthRoleState.value.role
+            val canRunOperationalSync = role != FirebaseAuthenticatedRole.UNREGISTERED_EMAIL ||
+                _activeAdminSession.value != null
+
+            if (!canRunOperationalSync) {
+                if (showFeedback) {
+                    _uiMessage.value = UiMessage.Info(
+                        "Signed in as ${user.email.orEmpty()}. Ask Admin to link your Gmail in Staff Management to activate Live Sync."
+                    )
+                }
+                return@launch
+            }
+
+            startCloudRealtimeSyncChannels()
+            withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
+            val outboxResult = syncPendingOutboxWithFirestoreInternal()
+            val pushedOrders = flushLocalOrdersToFirestoreInternal()
+            refetchProductCacheAuthoritative()
+            runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+            _isFirestoreConnected.value = firestoreSyncManager.isConnected
+            _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                isOrdersListenerActive = firestoreSyncManager.isOrdersListening
+            )
+            if (_activeAdminSession.value != null) {
+                runCatching {
+                    val snapshotProds = repository.getAllProductsSnapshot()
+                    val snapshotCats = repository.getAllCategoriesList()
+                    firestoreSyncManager.syncCatalogReplacementToFirestore(snapshotProds)
+                    firestoreSyncManager.syncAllCategoriesToFirestore(snapshotCats)
+                }
+                syncOrdersWithGoogleSheetSilentlyIfReady()
+            }
+            if (showFeedback) {
+                val syncedOps = outboxResult.successCount + pushedOrders
+                val extra = if (syncedOps > 0) " • Synced $syncedOps queued update(s)" else ""
+                _uiMessage.value = UiMessage.Success("Live cloud sync active (${user.email ?: "Connected"})$extra")
+            }
+        }
+    }
+
+    fun syncCsvCatalogToCloudNow() {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can sync the master CSV inventory to cloud.")
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
+            val allProds = withContext(Dispatchers.IO) { repository.getAllProductsSnapshot() }
+            val allCats = withContext(Dispatchers.IO) { repository.getAllCategoriesList() }
+            val signedIn = isFirebaseConfigured() &&
+                runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+            if (!signedIn) {
+                _uiMessage.value = UiMessage.Info("Verified all ${allProds.size} CSV inventory items locally. Sign in with Google to broadcast to Employee devices.")
+                return@launch
+            }
+            val prodRes = firestoreSyncManager.syncCatalogReplacementToFirestore(allProds)
+            val catRes = firestoreSyncManager.syncAllCategoriesToFirestore(allCats)
+            _uiMessage.value = if (prodRes.isSuccess) {
+                UiMessage.Success("Synced ${allProds.size} CSV SKUs (${prodRes.getOrDefault(0)} pushed) & ${allCats.size} categories live!")
+            } else {
+                UiMessage.Error("CSV catalog cloud sync failed: ${prodRes.exceptionOrNull()?.localizedMessage ?: "offline"}")
+            }
+        }
+    }
+
+    internal fun recalculateCartForRemoteProductUpdate(
+        productId: String,
+        productName: String,
+        sellingPrice: Double,
+        mrp: Double,
+        purchaseCost: Double,
+        stockQty: Int?,
+        updatedAt: Long
+    ) {
+        val currentCart = _cartItems.value
+        if (currentCart.none { it.product.id == productId }) return
+        var priceModified = false
+        var stockReducedQty: Int? = null
+        val updatedCart = currentCart.map { item ->
+            if (item.product.id == productId) {
+                if (item.product.sellingPrice != sellingPrice || item.product.mrp != mrp) {
+                    priceModified = true
+                }
+                if (stockQty != null && (stockQty == 0 || stockQty < item.trayQuantity)) {
+                    stockReducedQty = stockQty
+                }
+                val updatedProd = item.product.copy(
+                    sellingPrice = sellingPrice,
+                    mrp = mrp,
+                    purchaseCost = purchaseCost,
+                    stockQty = stockQty ?: item.product.stockQty,
+                    updatedAt = maxOf(updatedAt, item.product.updatedAt)
+                )
+                val isPiece = item.unitType.equals("Piece", ignoreCase = true)
+                val updatedUnitPrice = if (isPiece) {
+                    (item.variant?.effectiveSellingPrice(sellingPrice) ?: sellingPrice) / updatedProd.safeTrayCount.toDouble()
+                } else {
+                    null
+                }
+                item.copy(product = updatedProd, customUnitPrice = updatedUnitPrice)
+            } else {
+                item
+            }
+        }
+        _cartItems.value = updatedCart
+        if (priceModified) {
+            _uiMessage.value = UiMessage.Info("Admin updated rate for $productName: ₹$sellingPrice (Cart recalculated)")
+            AppSoundEffectManager.playActionSuccess()
+        } else if (stockReducedQty != null) {
+            _uiMessage.value = if (stockReducedQty == 0) {
+                UiMessage.Error("$productName just went out of stock on server")
+            } else {
+                UiMessage.Info("$productName live stock updated to $stockReducedQty trays")
+            }
+        }
+    }
+
+    internal fun recalculateCartForRemoteVariantsUpdate(
+        productId: String,
+        parsedVariants: List<ProductVariantEntity>
+    ) {
+        val currentCart = _cartItems.value
+        if (currentCart.none { it.product.id == productId && it.variant != null }) return
+        val byVariantId = parsedVariants.associateBy { it.id }
+        var rateChanged = false
+        var changedLabel = ""
+        val updatedCart = currentCart.map { item ->
+            val currentVariant = item.variant
+            if (item.product.id == productId && currentVariant != null) {
+                val nextVariant = byVariantId[currentVariant.id]
+                if (nextVariant != null) {
+                    if (nextVariant.priceAdjustment != currentVariant.priceAdjustment ||
+                        nextVariant.mrpAdjustment != currentVariant.mrpAdjustment
+                    ) {
+                        rateChanged = true
+                        changedLabel = "${item.product.name} (${nextVariant.variantName})"
+                    }
+                    val isPiece = item.unitType.equals("Piece", ignoreCase = true)
+                    val updatedUnitPrice = if (isPiece) {
+                        nextVariant.effectiveSellingPrice(item.product.sellingPrice) / item.product.safeTrayCount.toDouble()
+                    } else {
+                        null
+                    }
+                    item.copy(variant = nextVariant, customUnitPrice = updatedUnitPrice)
+                } else {
+                    item
+                }
+            } else {
+                item
+            }
+        }
+        _cartItems.value = updatedCart
+        if (rateChanged) {
+            _uiMessage.value = UiMessage.Info("Admin updated variant rate for $changedLabel (Cart recalculated)")
+            AppSoundEffectManager.playActionSuccess()
+        }
+    }
+
+    internal suspend fun syncPendingOutboxWithFirestoreInternal(): SyncResult {
+        return OutboxReplayProcessor.flushPendingOutbox(getApplication()) { prodId, authStock ->
+            stockMonitoringService.onRemoteProductStockChanged(prodId, authStock, _isFirestoreConnected.value)
+        }
+    }
+
+    private suspend fun flushLocalOrdersToFirestoreInternal(): Int {
+        val allLocalOrders = repository.getAllOrdersSnapshot()
+        if (allLocalOrders.isEmpty()) return 0
+        val ordersWithItems = allLocalOrders.map { order ->
+            order to repository.getOrderItems(order.id)
+        }
+        val fallbackProducts = products.value.associateBy { it.id }
+        val fallbackVariants = fallbackProducts.keys.associateWith { pId ->
+            repository.getVariantsForProduct(pId)
+        }
+        val shopRoutes = shops.value.associate { it.id to it.route }
+        val staffRoutes = allUsers.value.associate { it.id to it.route }
+        return firestoreSyncManager.pushPendingOrdersToFirestore(
+            ordersWithItems = ordersWithItems,
+            fallbackProducts = fallbackProducts,
+            fallbackVariants = fallbackVariants,
+            shopRoutes = shopRoutes,
+            staffRoutes = staffRoutes
+        )
+    }
+
+    fun clearNewInboundOrderAlert() {
+        _newInboundOrderAlert.value = null
+        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+            activeAlertOrder = null,
+            unreadAlertCount = 0
+        )
+    }
+
+    /**
+     * Authoritative product and pricing cache refetch from Firebase Firestore across connected clients.
+     */
+    fun refetchProductCacheAuthoritative(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                if (!isFirebaseConfigured()) {
+                    onComplete()
+                    return@launch
+                }
+                Log.d("AgencyViewModel", "Authoritative refetch of product cache initiated...")
+                val updatedCount = withContext(Dispatchers.IO) {
+                    var synced = 0
+                    val currentProducts = repository.getAllProductsSnapshot().ifEmpty { products.value }
+                    try {
+                        val firestoreTask = firestoreSyncManager.db.collection("products").get()
+                        val snapshots = com.google.android.gms.tasks.Tasks.await(
+                            firestoreTask,
+                            3500,
+                            java.util.concurrent.TimeUnit.MILLISECONDS
+                        )
+                        if (snapshots != null) {
+                            for (doc in snapshots.documents) {
+                                val pId = doc.getString("productId") ?: doc.id
+                                if (pId.startsWith("PROD-ARO-") || pId.startsWith("PROD-HAT-")) continue
+                                if (pId in inFlightStockTxProductIds) continue
+                                val sellingPrice = (doc.get("sellingPrice") as? Number)?.toDouble()
+                                    ?: (doc.get("price") as? Number)?.toDouble()
+                                    ?: continue
+                                val mrp = (doc.get("mrp") as? Number)?.toDouble() ?: sellingPrice
+                                val purchaseCost = (doc.get("purchaseCost") as? Number)?.toDouble()
+                                val stockQty = (doc.get("stockQty") as? Number)?.toInt()
+                                    ?: (doc.get("stockCount") as? Number)?.toInt()
+                                val remoteUpdatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time
+                                    ?: doc.getLong("updatedAtMillis")
+                                    ?: 0L
+                                val incomingName = doc.getString("name")?.trim().orEmpty()
+                                val incomingPackSize = doc.getString("packSize")?.trim().orEmpty()
+                                val incomingTrayCount = (doc.get("trayCount") as? Number)?.toInt()?.coerceAtLeast(1)
+                                val localProd = currentProducts.find { it.id == pId }
+                                if (localProd == null && incomingName.isNotBlank() && incomingTrayCount != null) {
+                                    repository.upsertStreamedProduct(
+                                        ProductEntity(
+                                            id = pId,
+                                            name = incomingName,
+                                            sku = doc.getString("sku")?.trim().orEmpty().ifBlank { pId },
+                                            category = doc.getString("category")?.trim().orEmpty().ifBlank { "Milk" },
+                                            packSize = incomingPackSize,
+                                            trayCount = incomingTrayCount,
+                                            unit = doc.getString("unit")?.trim().orEmpty().ifBlank {
+                                                "Tray ($incomingTrayCount x ${incomingPackSize.ifBlank { "Unit" }})"
+                                            },
+                                            mrp = mrp,
+                                            sellingPrice = sellingPrice,
+                                            purchaseCost = purchaseCost ?: 0.0,
+                                            stockQty = (stockQty ?: 0).coerceAtLeast(0),
+                                            updatedAt = remoteUpdatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
+                                        )
+                                    )
+                                    synced++
+                                } else if (localProd != null && (remoteUpdatedAt >= localProd.updatedAt || localProd.updatedAt == 0L || (stockQty != null && localProd.stockQty != stockQty && remoteUpdatedAt + 10_000L >= localProd.updatedAt))) {
+                                    val nextTray = incomingTrayCount ?: localProd.safeTrayCount
+                                    val nextPack = incomingPackSize.ifBlank { localProd.displayPackSize }
+                                    val nextName = incomingName.ifBlank { localProd.name }
+                                    val nextCat = doc.getString("category")?.trim().orEmpty().ifBlank { localProd.category }
+                                    if (localProd.sellingPrice != sellingPrice || localProd.mrp != mrp || (purchaseCost != null && localProd.purchaseCost != purchaseCost) || (stockQty != null && localProd.stockQty != stockQty) || localProd.trayCount != nextTray || localProd.packSize != nextPack || localProd.name != nextName || localProd.category != nextCat) {
+                                        repository.upsertStreamedProduct(
+                                            localProd.copy(
+                                                name = nextName,
+                                                category = nextCat,
+                                                packSize = nextPack,
+                                                trayCount = nextTray,
+                                                unit = doc.getString("unit")?.trim().orEmpty().ifBlank { "Tray ($nextTray x $nextPack)" },
+                                                mrp = mrp,
+                                                sellingPrice = sellingPrice,
+                                                purchaseCost = purchaseCost ?: localProd.purchaseCost,
+                                                stockQty = stockQty ?: localProd.stockQty,
+                                                updatedAt = remoteUpdatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
+                                            )
+                                        )
+                                        synced++
+                                        Log.i("AgencyViewModel", "Firestore cache sync updated ${localProd.name}: Rs.$sellingPrice (Stock: $stockQty, updatedAt: $remoteUpdatedAt)")
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.d("AgencyViewModel", "Firestore product refetch note: ${e.message}")
+                    }
+                    synced
+                }
+
+                if (updatedCount > 0) {
+                    Log.i("AgencyViewModel", "Authoritative refetch completed: $updatedCount products synchronized.")
+                }
+                onComplete()
+            } catch (e: Exception) {
+                Log.w("AgencyViewModel", "Authoritative product cache refetch error: ${e.message}")
+                onComplete()
+            }
+        }
+    }
+
+    /**
+     * Triggers an on-demand ping and product/sheet sync check via Firestore & Google Sheets.
+     */
+    fun triggerRealtimePoll() {
+        viewModelScope.launch {
+            try {
+                _lastRealtimePing.value = System.currentTimeMillis()
+                if (isFirebaseConfigured()) {
+                    val signedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+                    val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+                    LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+                    if (signedIn && !_liveSnapshotStatus.value.productsLive) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                    if (signedIn && networkMonitor.isNetworkOnline.value) {
+                        LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "MANUAL_POLL")
+                    }
+                    withContext(Dispatchers.IO) {
+                        firestoreSyncManager.measureFirestorePingLatency()
+                    }
+                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                    refetchProductCacheAuthoritative()
+                }
+                syncOrdersWithGoogleSheetSilentlyIfReady()
+            } catch (e: Exception) {
+                Log.w("AgencyViewModel", "Realtime stream poll: ${e.message}")
+            }
+        }
+    }
+
+    fun clearUiMessage() {
+        _uiMessage.value = null
+    }
+
+    // ==========================================
+    // TASK 3: STRICT AUTHENTICATION SEPARATION
+    // ==========================================
+
+    /**
+     * Dedicated Admin Login entry point with ID and PIN/password verification.
+     * Enforces server-side Admin role check and rejects unauthorized users.
+     */
+    fun loginAsAdminWithCredentials(
+        identifier: String,
+        pin: String,
+        onSuccess: (UserEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                val result = repository.authenticateAdmin(identifier, pin)
+                result.onSuccess { admin ->
+                    _activeAdminSession.value = admin
+                    if (_isFirebaseCloudSignedIn.value) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                    _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
+                    onSuccess(admin)
+                }.onFailure { err ->
+                    val errorMsg = err.message ?: "Admin authentication failed"
+                    _uiMessage.value = UiMessage.Error(errorMsg)
+                    onError(errorMsg)
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    /**
+     * Dedicated Staff Login entry point with Mobile/ID and PIN/password verification.
+     * Enforces role policy and rejects Admin accounts from using Staff portal.
+     */
+    fun loginAsStaffWithCredentials(
+        identifier: String,
+        pin: String,
+        onSuccess: (UserEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                val result = repository.authenticateStaff(identifier, pin)
+                result.onSuccess { staff ->
+                    _activeStaffSession.value = staff
+                    _currentUser.value = staff
+                    _isLoggedIn.value = true
+                    if (_isFirebaseCloudSignedIn.value) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                    _uiMessage.value = UiMessage.Success("Welcome, ${staff.name} (${staff.route})")
+                    onSuccess(staff)
+                }.onFailure { err ->
+                    val errorMsg = err.message ?: "Staff authentication failed"
+                    _uiMessage.value = UiMessage.Error(errorMsg)
+                    onError(errorMsg)
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    /**
+     * Unified secure login supporting separate roles ('Admin' and 'Delivery Employee').
+     * Enforces that employees can only access their assigned delivery routes while admins have full dashboard oversight.
+     */
+    fun loginWithRoleAuth(
+        identifier: String,
+        pinOrPassword: String,
+        role: UserRole,
+        onSuccess: (UserEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+
+                if (role == UserRole.ADMIN) {
+                    val result = repository.authenticateAdmin(identifier, pinOrPassword)
+                    result.onSuccess { admin ->
+                        _activeAdminSession.value = admin
+                        _isLoggedIn.value = true
+                        if (isFirebaseConfigured()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else {
+                            null
+                        }?.let { fbUser ->
+                            firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
+                            _isCloudEmailVerifiedForSync.value = true
+                            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
+                                isAuthenticated = true,
+                                uid = fbUser.uid,
+                                email = fbUser.email.orEmpty(),
+                                role = FirebaseAuthenticatedRole.ADMIN,
+                                matchedUserId = admin.id,
+                                matchedUserName = admin.name,
+                                matchedRoute = admin.route,
+                                resolutionSource = "PIN_VERIFIED_ADMIN_BINDING"
+                            )
+                            startAdminDirectorySyncChannel(admin)
+                        }
+                        _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name} (Full Dashboard Oversight)")
+                        if (_isFirebaseCloudSignedIn.value) {
+                            startCloudRealtimeSyncChannels()
+                            ensureAdminOrdersSnapshotListenerActive()
+                            launch {
+                                withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
+                                firestoreSyncManager.syncCatalogReplacementToFirestore(repository.getAllProductsSnapshot())
+                                firestoreSyncManager.syncAllCategoriesToFirestore(repository.getAllCategoriesList())
+                            }
+                            syncOrdersWithGoogleSheetSilentlyIfReady()
+                        }
+                        onSuccess(admin)
+                    }.onFailure { err ->
+                        val errorMsg = err.message ?: "Admin authentication failed"
+                        _uiMessage.value = UiMessage.Error(errorMsg)
+                        onError(errorMsg)
+                    }
+                } else {
+                    val result = repository.authenticateStaff(identifier, pinOrPassword)
+                    result.onSuccess { staff ->
+                        val matchedByGmail = _matchedEmployeeForCloudEmail.value
+                        if (matchedByGmail != null && matchedByGmail.id != staff.id) {
+                            val errMsg = "This device's Google account (${matchedByGmail.email.ifBlank { _firebaseUserEmail.value }}) is assigned to ${matchedByGmail.name} (${matchedByGmail.route}). Enter their Staff PIN or switch Google accounts."
+                            _uiMessage.value = UiMessage.Error(errMsg)
+                            onError(errMsg)
+                            return@onSuccess
+                        }
+                        _activeStaffSession.value = staff
+                        _currentUser.value = staff
+                        _isLoggedIn.value = true
+                        val currentCloudRole = _firebaseAuthRoleState.value.role
+                        val fbUser = if (isFirebaseConfigured()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else null
+                        if (fbUser != null && currentCloudRole != FirebaseAuthenticatedRole.UNREGISTERED_EMAIL) {
+                            firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.STAFF, staff.id)
+                            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
+                                isAuthenticated = true,
+                                uid = fbUser.uid,
+                                email = fbUser.email.orEmpty(),
+                                role = FirebaseAuthenticatedRole.EMPLOYEE,
+                                matchedUserId = staff.id,
+                                matchedUserName = staff.name,
+                                matchedRoute = staff.route,
+                                resolutionSource = "PIN_VERIFIED_EMPLOYEE_BINDING"
+                            )
+                            startCloudRealtimeSyncChannels()
+                        }
+                        staffQuickLoginPrefs.edit().putString("last_staff_id", staff.id).apply()
+                        _lastRememberedStaffId.value = staff.id
+                        val statusHint = if (fbUser != null && currentCloudRole == FirebaseAuthenticatedRole.UNREGISTERED_EMAIL) {
+                            " (Local mode — ask Admin to link ${fbUser.email.orEmpty()} for Live Sync)"
+                        } else ""
+                        _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}$statusHint")
+                        onSuccess(staff)
+                    }.onFailure { err ->
+                        val errorMsg = err.message ?: "Staff authentication failed"
+                        _uiMessage.value = UiMessage.Error(errorMsg)
+                        onError(errorMsg)
+                    }
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    /**
+     * Records a cash collection for a delivery staff visit to a shop.
+     * Saves to local Room DB, queues for sync, and immediately pushes to Supabase 'cash_collections' table.
+     */
+    fun recordCashCollection(
+        shopId: String,
+        shopName: String,
+        route: String,
+        amountCollected: Double,
+        collectedFromPerson: String,
+        notes: String,
+        count500: Int,
+        count200: Int,
+        count100: Int,
+        count50: Int,
+        count20: Int,
+        count10: Int,
+        countCoins: Int,
+        onSuccess: (receiptNumber: String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val staff = _currentUser.value
+        if (staff.role != UserRole.STAFF) {
+            val err = "Only delivery staff can log shop cash collections."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        if (amountCollected <= 0.0) {
+            val err = "Collection amount must be greater than ₹0."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(now))
+                val timeStr = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
+                val receiptNumber = "RCP-$timeStr-${staff.id.takeLast(4)}"
+                val collectionId = UUID.randomUUID().toString()
+
+                val entity = com.example.data.model.CashCollectionEntity(
+                    id = collectionId,
+                    receiptNumber = receiptNumber,
+                    shopId = shopId,
+                    shopName = shopName,
+                    route = route.ifBlank { staff.route },
+                    staffId = staff.id,
+                    staffName = staff.name,
+                    amountCollected = amountCollected,
+                    paymentMode = "CASH",
+                    collectedFromPerson = collectedFromPerson,
+                    notes = notes,
+                    count500 = count500,
+                    count200 = count200,
+                    count100 = count100,
+                    count50 = count50,
+                    count20 = count20,
+                    count10 = count10,
+                    countCoins = countCoins,
+                    collectionDate = dateStr,
+                    isSyncedToSupabase = false,
+                    timestamp = now
+                )
+
+                // 1. Save to Room database
+                repository.insertCashCollection(entity)
+
+                // 2. Queue in sync outbox & immediately relay to Firestore
+                repository.queueOutboxEvent(
+                    eventType = "CASH_COLLECTION",
+                    entityId = collectionId,
+                    payloadJson = """{"collectionId":"$collectionId","receiptNumber":"$receiptNumber","amount":$amountCollected,"shopId":"$shopId","staffId":"${staff.id}"}"""
+                )
+                launch {
+                    syncPendingOutboxWithFirestoreInternal()
+                }
+                markDriveDirtyAndScheduleAutoBackup()
+
+                _uiMessage.value = UiMessage.Success("Cash collection ₹$amountCollected logged for $shopName! Receipt: $receiptNumber")
+                onSuccess(receiptNumber)
+            } catch (e: Exception) {
+                val err = "Failed to record cash collection: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Backward-compatible Admin PIN login for testing suite.
+     */
+    fun loginAsAdmin(pin: String): Boolean {
+        var success = false
+        viewModelScope.launch {
+            val result = repository.authenticateAdmin("", pin)
+            result.onSuccess { admin ->
+                _activeAdminSession.value = admin
+                _uiMessage.value = UiMessage.Success("Welcome, Admin ${admin.name}")
+                success = true
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error(err.message ?: "Invalid Admin PIN")
+            }
+        }
+        return success
+    }
+
+    /**
+     * Backward-compatible Staff PIN login for testing suite.
+     */
+    fun loginAsStaff(pin: String): Boolean {
+        var success = false
+        viewModelScope.launch {
+            val result = repository.authenticateStaff("", pin)
+            result.onSuccess { staff ->
+                _activeStaffSession.value = staff
+                _currentUser.value = staff
+                _isLoggedIn.value = true
+                _uiMessage.value = UiMessage.Success("Welcome, ${staff.name} (${staff.route})")
+                success = true
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error(err.message ?: "Invalid Staff PIN")
+            }
+        }
+        return success
+    }
+
+    /**
+     * Logs out Admin session. Admin & Inward will require re-authentication.
+     */
+    fun logoutAdmin() {
+        _activeAdminSession.value = null
+        clearNewInboundOrderAlert()
+        val currentFbUser = if (isFirebaseConfigured()) {
+            runCatching { Firebase.auth.currentUser }.getOrNull()
+        } else null
+        if (currentFbUser != null && _firebaseAuthRoleState.value.role == FirebaseAuthenticatedRole.ADMIN) {
+            firebaseRoleStore.saveRoleBinding(
+                currentFbUser.uid,
+                currentFbUser.email.orEmpty(),
+                UserRole.STAFF,
+                _activeStaffSession.value?.id
+            )
+            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
+                role = FirebaseAuthenticatedRole.EMPLOYEE,
+                matchedUserId = _activeStaffSession.value?.id,
+                matchedUserName = _activeStaffSession.value?.name,
+                matchedRoute = _activeStaffSession.value?.route,
+                resolutionSource = "ADMIN_SESSION_LOCKED"
+            )
+        }
+        if (_isFirebaseCloudSignedIn.value) {
+            startCloudRealtimeSyncChannels()
+        }
+        _uiMessage.value = UiMessage.Info("Admin session closed securely. Admin Login required for Admin & Inward.")
+    }
+
+    /**
+     * Logs out Staff session.
+     */
+    fun logoutStaff() {
+        _activeStaffSession.value = null
+        _uiMessage.value = UiMessage.Info("Staff session logged out safely.")
+    }
+
+    fun showSecurityAlert(message: String) {
+        _uiMessage.value = UiMessage.Error(message)
+    }
+
+    fun logout() {
+        _activeAdminSession.value = null
+        _activeStaffSession.value = null
+        _isLoggedIn.value = false
+        _cartItems.value = emptyList()
+        clearNewInboundOrderAlert()
+        _uiMessage.value = UiMessage.Info("Logged out safely from VJ Agency session.")
+    }
+
+    fun switchUserQuickly(user: UserEntity) {
+        if (user.role == UserRole.ADMIN) {
+            _activeAdminSession.value = user
+        } else {
+            _activeStaffSession.value = user
+        }
+        _currentUser.value = user
+        _isLoggedIn.value = true
+        if (_isFirebaseCloudSignedIn.value) {
+            startCloudRealtimeSyncChannels()
+        }
+        _uiMessage.value = UiMessage.Info("Switched active user to ${user.name} (${user.role.name})")
+    }
+
+    fun logSecurityViolation(action: String, details: String) {
+        viewModelScope.launch {
+            val user = _currentUser.value
+            repository.logSecurityViolation(user.id, user.name, action, details)
+        }
+    }
+
+    // ==========================================
+    // TASK 1: ORDER WORKFLOW & WHATSAPP ACTIONS
+    // ==========================================
+
+    fun selectShopForOrder(shop: ShopEntity?) {
+        _selectedShopForOrder.value = shop
+    }
+
+    fun addToCart(
+        product: ProductEntity,
+        quantity: Int,
+        unitType: String = "Tray",
+        customUnitPrice: Double? = null,
+        variant: ProductVariantEntity? = null
+    ) {
+        if (quantity <= 0) return
+        if (!product.isRateConfigured && (customUnitPrice == null || customUnitPrice <= 0.0)) {
+            _uiMessage.value = UiMessage.Error("Rate pending for ${product.name}. Ask Admin to configure a rate before billing.")
+            return
+        }
+        val piecesPerTray = product.safeTrayCount
+        val isPiece = unitType.equals("Piece", ignoreCase = true)
+        val current = _cartItems.value.toMutableList()
+        val index = current.indexOfFirst {
+            it.product.id == product.id &&
+                it.variant?.id == variant?.id &&
+                it.unitType.equals(unitType, ignoreCase = true)
+        }
+        val newQty = if (index >= 0) current[index].quantity + quantity else quantity
+        val baseStockTrays = variant?.stockQty ?: product.stockQty
+        val otherLines = current.filterIndexed { idx, c ->
+            idx != index && c.product.id == product.id && c.variant?.id == variant?.id
+        }
+        val otherTrays = otherLines.filter { !it.unitType.equals("Piece", ignoreCase = true) }.sumOf { it.quantity }
+        val otherPieces = otherLines.filter { it.unitType.equals("Piece", ignoreCase = true) }.sumOf { it.quantity }
+        val combinedTrays = otherTrays + if (isPiece) 0 else newQty
+        val combinedPieces = otherPieces + if (isPiece) newQty else 0
+        val requiredTrays = combinedTrays + if (combinedPieces > 0) kotlin.math.ceil(combinedPieces / piecesPerTray.toDouble()).toInt() else 0
+
+        if (requiredTrays > baseStockTrays) {
+            val label = if (variant != null) "${product.name} (${variant.variantName})" else product.name
+            val availableStock = if (isPiece) baseStockTrays * piecesPerTray else baseStockTrays
+            _uiMessage.value = UiMessage.Error("Cannot add $newQty $unitType(s) for $label. Total demand ($requiredTrays tray eq.) exceeds available stock ($baseStockTrays trays / $availableStock $unitType)")
+            return
+        }
+
+        if (index >= 0) {
+            current[index] = current[index].copy(
+                quantity = newQty,
+                trayQuantity = if (isPiece) 0 else newQty,
+                pieceQuantity = if (isPiece) newQty else 0,
+                customUnitPrice = customUnitPrice ?: current[index].customUnitPrice
+            )
+        } else {
+            current.add(
+                CartItem(
+                    product = product,
+                    quantity = quantity,
+                    unitType = unitType,
+                    customUnitPrice = customUnitPrice,
+                    variant = variant
+                )
+            )
+        }
+        _cartItems.value = current
+        val itemLabel = if (variant != null) "${product.name} (${variant.variantName})" else product.name
+        _uiMessage.value = UiMessage.Success("Added $itemLabel (x$quantity $unitType) to order")
+    }
+
+    fun updateCartItemQuantity(
+        productId: String,
+        newQty: Int,
+        unitType: String = "Tray",
+        variantId: String? = null
+    ) {
+        val current = _cartItems.value.toMutableList()
+        val index = current.indexOfFirst {
+            it.product.id == productId &&
+                it.variant?.id == variantId &&
+                (it.unitType.equals(unitType, ignoreCase = true) || current.count { c -> c.product.id == productId && c.variant?.id == variantId } == 1)
+        }.let { matched ->
+            if (matched >= 0) matched
+            else if (variantId == null && current.count { it.product.id == productId } == 1) {
+                current.indexOfFirst { it.product.id == productId }
+            } else -1
+        }
+        if (index >= 0) {
+            val item = current[index]
+            if (newQty <= 0) {
+                val removed = current.removeAt(index)
+                _cartItems.value = current
+                _uiMessage.value = UiMessage.Info("Removed ${removed.displayName} from cart")
+                AppSoundEffectManager.playClick()
+            } else {
+                val piecesPerTray = item.product.safeTrayCount
+                val isPiece = item.unitType.equals("Piece", ignoreCase = true)
+                val baseStockTrays = item.variant?.stockQty ?: item.product.stockQty
+                val otherLines = current.filterIndexed { idx, c ->
+                    idx != index && c.product.id == item.product.id && c.variant?.id == item.variant?.id
+                }
+                val otherTrays = otherLines.filter { !it.unitType.equals("Piece", ignoreCase = true) }.sumOf { it.quantity }
+                val otherPieces = otherLines.filter { it.unitType.equals("Piece", ignoreCase = true) }.sumOf { it.quantity }
+                val combinedTrays = otherTrays + if (isPiece) 0 else newQty
+                val combinedPieces = otherPieces + if (isPiece) newQty else 0
+                val requiredTrays = combinedTrays + if (combinedPieces > 0) kotlin.math.ceil(combinedPieces / piecesPerTray.toDouble()).toInt() else 0
+                if (requiredTrays > baseStockTrays) {
+                    _uiMessage.value = UiMessage.Error("Requested $newQty exceeds available stock ($baseStockTrays trays total)")
+                    return
+                }
+                current[index] = item.copy(
+                    quantity = newQty,
+                    trayQuantity = if (isPiece) 0 else newQty,
+                    pieceQuantity = if (isPiece) newQty else 0
+                )
+                _cartItems.value = current
+            }
+        }
+    }
+
+    fun removeCartItem(productId: String, unitType: String? = null, variantId: String? = null) {
+        val current = _cartItems.value.toMutableList()
+        val index = current.indexOfFirst {
+            it.product.id == productId &&
+                (variantId == null || it.variant?.id == variantId) &&
+                (unitType == null || it.unitType.equals(unitType, ignoreCase = true))
+        }
+        if (index >= 0) {
+            val removed = current.removeAt(index)
+            _cartItems.value = current
+            _uiMessage.value = UiMessage.Info("Removed ${removed.displayName} from cart")
+            AppSoundEffectManager.playClick()
+        }
+    }
+
+    fun clearCart() {
+        _cartItems.value = emptyList()
+    }
+
+    fun toggleSunlightMode() {
+        _isSunlightModeEnabled.value = !_isSunlightModeEnabled.value
+        AppSoundEffectManager.playClick()
+    }
+
+    fun bindDeviceTerminal(deviceId: String) {
+        val ok = DeviceSecurityManager.bindTerminal(getApplication(), deviceId)
+        if (ok) {
+            _deviceSecurityStatus.value = DeviceSecurityManager.initializeHardwareSecurity(getApplication(), deviceId)
+            _uiMessage.value = UiMessage.Success("Device hardware bound to terminal $deviceId")
+            AppSoundEffectManager.playSuccess()
+        } else {
+            _uiMessage.value = UiMessage.Error("Invalid terminal ID $deviceId")
+        }
+    }
+
+    fun unlockTerminalSecurity(enteredPin: String): Boolean {
+        val user = _activeAdminSession.value ?: _currentUser.value
+        val ok = DeviceSecurityManager.verifyPinWithLockoutCheck(getApplication(), enteredPin, user.pin)
+        if (ok) {
+            _deviceSecurityStatus.value = _deviceSecurityStatus.value.copy(isLocked = false, failedAttempts = 0)
+            _uiMessage.value = UiMessage.Success("Terminal unlocked successfully")
+            AppSoundEffectManager.playSuccess()
+            return true
+        } else {
+            val status = DeviceSecurityManager.initializeHardwareSecurity(getApplication())
+            _deviceSecurityStatus.value = status
+            _uiMessage.value = UiMessage.Error(if (status.isLocked) "Terminal LOCKED due to multiple failed PIN attempts! Contact Admin." else "Invalid PIN.")
+            AppSoundEffectManager.playError()
+            return false
+        }
+    }
+
+    fun triggerBackupExport(context: Context, onResult: (DailyBackupManager.BackupResult) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val res = DailyBackupManager.generateDailyBackup(context, database)
+                if (res.success) {
+                    _uiMessage.value = UiMessage.Success("Daily Backup Verified (SHA-256: ${res.sha256Checksum.take(8)}... Total: ${res.totalRecords} records)")
+                    AppSoundEffectManager.playSuccess()
+                } else {
+                    _uiMessage.value = UiMessage.Error("Backup failed: ${res.errorMessage}")
+                    AppSoundEffectManager.playError()
+                }
+                onResult(res)
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Backup export error: ${e.message}")
+            }
+        }
+    }
+
+    // 1-Tap Quick Combo Presets
+    fun applyTeaStallPreset() {
+        val prods = products.value.filter { it.isRateConfigured }
+        if (prods.isEmpty()) {
+            _uiMessage.value = UiMessage.Error("No priced products available yet. Ask Admin to configure inventory rates.")
+            return
+        }
+        val tonedMilk = prods.find { it.sku.contains("TONED", ignoreCase = true) || it.name.contains("Toned", ignoreCase = true) } ?: prods.firstOrNull()
+        val fullCream = prods.find { it.sku.contains("FCM", ignoreCase = true) || it.name.contains("Full Cream", ignoreCase = true) || it.name.contains("Standard", ignoreCase = true) }
+        val curd = prods.find { it.sku.contains("CURD", ignoreCase = true) || it.name.contains("Curd", ignoreCase = true) }
+
+        val newCart = mutableListOf<CartItem>()
+        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 2, unitType = "Tray")) }
+        fullCream?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
+        curd?.let { newCart.add(CartItem(product = it, quantity = 10, unitType = "Piece")) }
+
+        if (newCart.isNotEmpty()) {
+            _cartItems.value = newCart
+            AppSoundEffectManager.playSuccess()
+            _uiMessage.value = UiMessage.Success("Applied 'Tea Stall Combo': 2 Trays Toned + 1 Tray FCM + 10 Curd")
+        }
+    }
+
+    fun applyGroceryPreset() {
+        val prods = products.value.filter { it.isRateConfigured }
+        if (prods.isEmpty()) {
+            _uiMessage.value = UiMessage.Error("No priced products available yet. Ask Admin to configure inventory rates.")
+            return
+        }
+        val stdMilk = prods.find { it.sku.contains("SM", ignoreCase = true) || it.name.contains("Standard", ignoreCase = true) } ?: prods.firstOrNull()
+        val tonedMilk = prods.find { it.sku.contains("TONED", ignoreCase = true) || it.name.contains("Toned", ignoreCase = true) }
+        val curd = prods.find { it.sku.contains("CURD", ignoreCase = true) || it.name.contains("Curd", ignoreCase = true) }
+
+        val newCart = mutableListOf<CartItem>()
+        stdMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
+        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
+        curd?.let { newCart.add(CartItem(product = it, quantity = 12, unitType = "Piece")) }
+
+        if (newCart.isNotEmpty()) {
+            _cartItems.value = newCart
+            AppSoundEffectManager.playSuccess()
+            _uiMessage.value = UiMessage.Success("Applied 'Grocery Store Combo': 1 Tray Std + 1 Tray Toned + 12 Curd")
+        }
+    }
+
+    fun applyRepeatYesterdayPreset(shopId: String) {
+        val pastOrders = orders.value.filter { it.shopId == shopId }.sortedByDescending { it.createdAt }
+        val lastOrder = pastOrders.firstOrNull()
+        if (lastOrder == null) {
+            _uiMessage.value = UiMessage.Info("No previous bill found for this shop. Using quick preset instead.")
+            applyTeaStallPreset()
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val pastItems = repository.getOrderItems(lastOrder.id)
+                val prods = products.value
+                val newCart = mutableListOf<CartItem>()
+
+                for (itm in pastItems) {
+                    val liveProd = prods.find { it.id == itm.productId }
+                    if (liveProd != null) {
+                        val matchedVariant = itm.variantId?.let { vId ->
+                            variants.value.find { v -> v.id == vId }
+                        }
+                        val baseRate = matchedVariant?.effectiveSellingPrice(liveProd.sellingPrice) ?: liveProd.sellingPrice
+                        val effectiveRate = if (itm.unit.equals("Piece", ignoreCase = true)) {
+                            baseRate / liveProd.safeTrayCount.toDouble()
+                        } else {
+                            baseRate
+                        }
+                        newCart.add(
+                            CartItem(
+                                product = liveProd,
+                                quantity = itm.quantity,
+                                unitType = itm.unit,
+                                customUnitPrice = effectiveRate,
+                                variant = matchedVariant
+                            )
+                        )
+                    }
+                }
+                if (newCart.isNotEmpty()) {
+                    _cartItems.value = newCart
+                    AppSoundEffectManager.playSuccess()
+                    _uiMessage.value = UiMessage.Success("🔄 Repeated previous order (${newCart.size} items loaded at today's live price)")
+                }
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Failed to repeat order: ${e.message}")
+            }
+        }
+    }
+
+    fun applyQuickTrayIncrement(product: ProductEntity, traysToAdd: Int, variant: ProductVariantEntity? = null) {
+        addToCart(product, traysToAdd, unitType = "Tray", variant = variant)
+        AppSoundEffectManager.playClick()
+    }
+
+    fun printThermalReceiptForOrder(order: OrderEntity, items: List<OrderItemEntity>, shop: ShopEntity?) {
+        viewModelScope.launch {
+            val formatted = withContext(Dispatchers.Default) {
+                ThermalReceiptPrinter.formatOrderReceipt(order, items, shop)
+            }
+            _activePrintedReceipt.value = formatted
+            AppSoundEffectManager.playCashDrawer()
+            _uiMessage.value = UiMessage.Success("Thermal Receipt generated for ${order.shopName} (UPI QR included)")
+        }
+    }
+
+    fun dismissPrintedReceipt() {
+        _activePrintedReceipt.value = null
+    }
+
+    /**
+     * Executes order submission with strict transaction safety.
+     * @param sendWhatsApp If false (Option A: Submit), bill is saved to DB and user returned. No WhatsApp opened.
+     *                     If true (Option B: Submit and Send Message), bill is saved to DB first,
+     *                     then WhatsApp chat is opened directly for the registered retailer's phone.
+     */
+    fun submitOrder(
+        sendWhatsApp: Boolean,
+        context: Context,
+        onSuccess: (OrderEntity) -> Unit = {}
+    ) {
+        if (_isSubmitting.value) return // Prevent duplicate clicks during processing
+
+        val shop = _selectedShopForOrder.value
+        if (shop == null) {
+            _uiMessage.value = UiMessage.Error("Please select a retailer shop first")
+            return
+        }
+        val items = _cartItems.value
+        if (items.isEmpty()) {
+            _uiMessage.value = UiMessage.Error("Cart is empty. Add Arokya products before submitting.")
+            return
+        }
+
+        // Validate retailer phone number if WhatsApp delivery requested
+        var formattedPhone: String? = null
+        if (sendWhatsApp) {
+            formattedPhone = WhatsAppHelper.formatIndianMobileNumber(shop.phone)
+            if (formattedPhone == null) {
+                _uiMessage.value = UiMessage.Error(
+                    "Invalid registered mobile number for ${shop.name}: '${shop.phone}'. Must be a 10-digit mobile number."
+                )
+                return
+            }
+        }
+
+        val staff = _currentUser.value
+        _isSubmitting.value = true
+
+        viewModelScope.launch {
+            try {
+                // 1. Atomically validate, deduct stock, and save order to SQLite
+                val result = repository.confirmOrder(shop, staff, items)
+                if (result.isSuccess) {
+                    val order = result.getOrThrow()
+                    _cartItems.value = emptyList()
+                    _activeSettlementOrder.value = order
+                    markDriveDirtyAndScheduleAutoBackup()
+
+                    // Asynchronously sync order & atomic stock deduction to Firebase Firestore (and Google Sheets strictly on Admin consoles)
+                    locallySubmittedOrderIds.add(order.id)
+                    viewModelScope.launch {
+                        val distinctProductIds = items.map { it.product.id }.distinct()
+                        inFlightStockTxProductIds.addAll(distinctProductIds)
+                        try {
+                            val orderItems = repository.getOrderItems(order.id)
+                            val fallbackProducts = distinctProductIds.mapNotNull { pId ->
+                                repository.getProductById(pId)?.let { pId to it }
+                            }.toMap()
+                            val fallbackVariants = distinctProductIds.associateWith { pId ->
+                                repository.getVariantsForProduct(pId)
+                            }
+
+                            // Update local low-stock monitor immediately with Room's deducted quantities
+                            for ((pId, prod) in fallbackProducts) {
+                                stockMonitoringService.onRemoteProductStockChanged(
+                                    productId = pId,
+                                    newStockQty = prod.stockQty,
+                                    isRealtimeActive = _isFirestoreConnected.value
+                                )
+                            }
+
+                            val txResult = firestoreSyncManager.commitConfirmedOrderWithStockDeduction(
+                                order = order,
+                                items = orderItems,
+                                fallbackProducts = fallbackProducts,
+                                fallbackVariants = fallbackVariants,
+                                route = shop.route
+                            )
+                            txResult.onSuccess { authoritativeStocks ->
+                                val now = System.currentTimeMillis()
+                                for ((pId, authStock) in authoritativeStocks) {
+                                    repository.reconcileProductStockFromCloud(pId, authStock, now)
+                                    stockMonitoringService.onRemoteProductStockChanged(
+                                        productId = pId,
+                                        newStockQty = authStock,
+                                        isRealtimeActive = _isFirestoreConnected.value
+                                    )
+                                }
+                                val updatedVan = repository.getVanInventoryForStaff(staff.id)
+                                if (updatedVan.isNotEmpty()) {
+                                    firestoreSyncManager.pushVanInventoryEntries(updatedVan, route = shop.route)
+                                }
+                            }.onFailure {
+                                // Fallback so queued offline orders still push cleanly via WorkManager when signal returns
+                                Log.w("AgencyViewModel", "Atomic stock transaction deferred: ${it.message}")
+                                com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
+                            }
+                            if (_activeAdminSession.value != null) {
+                                var activeWorkbook = _googleSheetsWorkbook.value
+                                if (activeWorkbook == null) {
+                                    val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                                        .tryGetCachedOrSilentAccessToken(getApplication())
+                                    if (!silentToken.isNullOrBlank()) {
+                                        val sharedConfig = firestoreSyncManager.fetchGoogleSheetsConfigOnce()
+                                        val ensured = googleSheetsSyncRepository.ensureWorkbookConfigured(
+                                            accessToken = silentToken,
+                                            existingConfig = sharedConfig
+                                        ).getOrNull()
+                                        if (ensured != null) {
+                                            activeWorkbook = ensured
+                                            _googleSheetsWorkbook.value = ensured
+                                            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(ensured)
+                                            firestoreSyncManager.saveGoogleSheetsConfig(ensured)
+                                        }
+                                    }
+                                }
+                                if (activeWorkbook != null) {
+                                    val sheetRes = googleSheetsSyncRepository.pushOrderToSheet(
+                                        context = getApplication(),
+                                        order = order,
+                                        items = orderItems,
+                                        route = shop.route
+                                    )
+                                    if (sheetRes.isSuccess) {
+                                        _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                                        val updatedWb = googleSheetsSyncRepository.getSavedWorkbook()
+                                        if (updatedWb != null) {
+                                            _googleSheetsWorkbook.value = updatedWb
+                                            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
+                                            firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
+                                        }
+                                        firestoreSyncManager.logSyncEvent(
+                                            "OUTBOUND_GOOGLE_SHEETS",
+                                            "GOOGLE_SHEETS",
+                                            "Mirrored Order #${order.id.takeLast(6)} (${shop.name}, ₹${order.totalAmount.toInt()}) to Sheet row #${sheetRes.getOrNull() ?: 2}",
+                                            24L,
+                                            true
+                                        )
+                                    } else {
+                                        val errMsg = sheetRes.exceptionOrNull()?.message ?: "Auth needed"
+                                        firestoreSyncManager.logSyncEvent(
+                                            "OUTBOUND_GOOGLE_SHEETS",
+                                            "GOOGLE_SHEETS",
+                                            "Order #${order.id.takeLast(6)} saved to Firestore; Sheet queued ($errMsg)",
+                                            20L,
+                                            false
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.e("AgencyViewModel", "Firestore/Sheets instant order push: ${e.message}")
+                        } finally {
+                            inFlightStockTxProductIds.removeAll(distinctProductIds.toSet())
+                        }
+                    }
+
+                    if (!sendWhatsApp) {
+                        // OPTION A: Submit Only
+                        _uiMessage.value = UiMessage.Success(
+                            "Order ${order.id} confirmed & saved! ₹${order.totalAmount} CASH collected. Bill permanently stored."
+                        )
+                        onSuccess(order)
+                    } else {
+                        // OPTION B: Submit and Send Message
+                        // Retrieve order items snapshot for accurate historical bill content
+                        val orderItems = repository.getOrderItems(order.id)
+                        val message = generateWhatsAppInvoiceMessage(order, orderItems, shop)
+
+                        // Launch WhatsApp directly for the registered customer's phone
+                        val launchResult = WhatsAppHelper.shareOrderToCustomer(context, shop.phone, message)
+                        when (launchResult) {
+                            is WhatsAppLaunchResult.Success -> {
+                                _uiMessage.value = UiMessage.Success(
+                                    "Order ${order.id.takeLast(8)} saved! WhatsApp bill opened for ${shop.name} (${shop.phone}). Review and send."
+                                )
+                            }
+                            is WhatsAppLaunchResult.Failure -> {
+                                _uiMessage.value = UiMessage.Info(
+                                    "Order ${order.id.takeLast(8)} saved! Could not open WhatsApp: ${launchResult.reason}. You can retry from bill details."
+                                )
+                            }
+                        }
+                        onSuccess(order)
+                    }
+                } else {
+                    _uiMessage.value = UiMessage.Error(
+                        result.exceptionOrNull()?.message ?: "Order confirmation failed"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Error processing order: ${e.localizedMessage}")
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun updateSettlementCashCollected(orderId: String, cashAmount: Double) {
+        viewModelScope.launch {
+            try {
+                repository.updateOrderCashReceived(orderId, cashAmount)
+                _activeSettlementOrder.value = _activeSettlementOrder.value?.copy(cashReceived = cashAmount)
+                val order = _activeSettlementOrder.value ?: repository.getOrderById(orderId)
+                val paymentRoute = order?.let { repository.getShopById(it.shopId)?.route }
+                    ?: (_activeAdminSession.value ?: _currentUser.value).route
+                firestoreSyncManager.pushPayment(
+                    orderId = orderId,
+                    shopId = order?.shopId ?: "",
+                    shopName = order?.shopName ?: "",
+                    staffId = order?.staffId ?: "",
+                    amountCollected = cashAmount,
+                    changeReturned = (cashAmount - (order?.totalAmount ?: 0.0)).coerceAtLeast(0.0),
+                    route = paymentRoute
+                )
+                if (order != null) {
+                    firestoreSyncManager.pushOrderStatusUpdate(
+                        orderId = orderId,
+                        status = order.status,
+                        deliveryStatus = order.deliveryStatus,
+                        cashReceived = cashAmount,
+                        fallbackOrder = order,
+                        route = paymentRoute
+                    )
+                    if (_googleSheetsWorkbook.value != null) {
+                        val orderItems = repository.getOrderItems(orderId)
+                        val shopRoute = repository.getShopById(order.shopId)?.route ?: "Assigned Beat"
+                        googleSheetsSyncRepository.updateOrderStatusInSheet(
+                            context = getApplication(),
+                            orderId = orderId,
+                            status = order.status,
+                            deliveryStatus = order.deliveryStatus,
+                            cashReceived = cashAmount,
+                            fallbackOrder = order,
+                            fallbackItems = orderItems,
+                            fallbackRoute = shopRoute
+                        )
+                        _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                    }
+                    markDriveDirtyAndScheduleAutoBackup()
+                }
+            } catch (e: Exception) {
+                Log.e("AgencyViewModel", "Failed to update settlement cash: ${e.message}")
+            }
+        }
+    }
+
+    fun dismissSettlementAndCloseOrder() {
+        _activeSettlementOrder.value = null
+        _cartItems.value = emptyList()
+        _selectedShopForOrder.value = null
+        AppSoundEffectManager.playCashDrawer()
+    }
+
+    /**
+     * Resends WhatsApp invoice from saved bill screen without recreating the order.
+     * Can send directly to customer or to the VJ Agency Business HQ WhatsApp (+91 79047 46001).
+     */
+    fun resendOrderWhatsApp(order: OrderEntity, context: Context, sendToBusinessHq: Boolean = false) {
+        viewModelScope.launch {
+            val shop = repository.getShopById(order.shopId)
+            val items = repository.getOrderItems(order.id)
+            val message = generateWhatsAppInvoiceMessage(order, items, shop)
+            val launchResult = if (sendToBusinessHq) {
+                WhatsAppHelper.shareToBusinessWhatsApp(context, message)
+            } else {
+                WhatsAppHelper.shareOrderToCustomer(context, shop?.phone, message)
+            }
+            when (launchResult) {
+                is WhatsAppLaunchResult.Success -> {
+                    val dest = if (sendToBusinessHq) "VJ Agency Business HQ (+91 79047 46001)" else "${order.shopName} (${shop?.phone ?: "WhatsApp"})"
+                    _uiMessage.value = UiMessage.Success("WhatsApp bill opened for $dest")
+                }
+                is WhatsAppLaunchResult.Failure -> {
+                    _uiMessage.value = UiMessage.Error(launchResult.reason)
+                }
+            }
+        }
+    }
+
+    /**
+     * Shares structured text summary of the current live cart on WhatsApp.
+     */
+    fun shareCurrentCartWhatsApp(context: Context, toBusinessHq: Boolean = false) {
+        val shop = _selectedShopForOrder.value
+        val items = _cartItems.value
+        if (items.isEmpty()) {
+            _uiMessage.value = UiMessage.Error("Cart is empty. Add products to share bill summary.")
+            return
+        }
+        val staff = _currentUser.value
+        val message = WhatsAppHelper.generateCartStructuredSummary(
+            shop = shop,
+            staffName = staff.name,
+            cartItems = items,
+            businessWhatsApp = WhatsAppHelper.BUSINESS_WHATSAPP_DISPLAY
+        )
+        val launchResult = if (toBusinessHq) {
+            WhatsAppHelper.shareToBusinessWhatsApp(context, message)
+        } else {
+            WhatsAppHelper.shareOrderToCustomer(context, shop?.phone, message)
+        }
+        when (launchResult) {
+            is WhatsAppLaunchResult.Success -> {
+                val dest = if (toBusinessHq) "VJ Agency Business HQ (+91 79047 46001)" else (shop?.name ?: "Customer WhatsApp")
+                _uiMessage.value = UiMessage.Success("WhatsApp summary opened for $dest")
+            }
+            is WhatsAppLaunchResult.Failure -> {
+                _uiMessage.value = UiMessage.Error(launchResult.reason)
+            }
+        }
+    }
+
+    // ==========================================
+    // RETAILER & PRODUCT MANAGEMENT
+    // ==========================================
+
+    fun registerNewShop(name: String, ownerName: String, phone: String, address: String, route: String) {
+        if (name.isBlank() || phone.isBlank()) {
+            _uiMessage.value = UiMessage.Error("Shop Name and Phone number are required")
+            return
+        }
+        val staff = _currentUser.value
+        val shopId = "SHP-${UUID.randomUUID().toString().take(6).uppercase()}"
+        val newShop = ShopEntity(
+            id = shopId,
+            name = name.trim(),
+            ownerName = ownerName.trim().ifEmpty { "Retailer Owner" },
+            phone = phone.trim(),
+            address = address.trim().ifEmpty { "Beat Location" },
+            route = route.trim().ifEmpty { staff.route },
+            creditLimit = 0.0, // Strictly 0
+            status = "ACTIVE",
+            registeredByStaffId = staff.id,
+            registeredByStaffName = staff.name
+        )
+
+        viewModelScope.launch {
+            val result = repository.registerShop(newShop, staff)
+            if (result.isSuccess) {
+                _selectedShopForOrder.value = newShop
+                launch {
+                    firestoreSyncManager.pushShop(newShop)
+                }
+                _uiMessage.value = UiMessage.Success("Retailer '${newShop.name}' registered & activated for Arokya delivery!")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Registration failed")
+            }
+        }
+    }
+
+    fun updateSellingPrice(productId: String, newPrice: Double) {
+        val user = _activeAdminSession.value ?: _currentUser.value
+        if (user.role != UserRole.ADMIN) {
+            logSecurityViolation("UPDATE_SELLING_PRICE", "Staff '${user.name}' tried to modify product price.")
+            _uiMessage.value = UiMessage.Error("Admin alone can change VJ selling prices. Staff modification is prohibited.")
+            return
+        }
+        viewModelScope.launch {
+            val product = repository.getProductById(productId) ?: products.value.find { it.id == productId }
+            val mrp = product?.mrp ?: 0.0
+            val purchaseCost = product?.purchaseCost
+
+            // 1. Persist price & atomic outbox entry in local Room SQLite (IO)
+            val result = repository.updateSellingPriceWithOutbox(productId, newPrice, user)
+            if (result.isSuccess) {
+                val outboxKey = result.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = UiMessage.Success(
+                    if (firebaseReady) "VJ selling price updated to ₹$newPrice • Syncing live..."
+                    else "VJ selling price updated to ₹$newPrice (Saved offline)"
+                )
+                if (firebaseReady && product != null) {
+                    launch(Dispatchers.IO) {
+                        val txRes = firestoreSyncManager.commitPriceUpdateTransaction(
+                            product = product,
+                            newSellingPrice = newPrice,
+                            newMrp = mrp,
+                            newPurchaseCost = purchaseCost,
+                            idempotencyKey = outboxKey
+                        )
+                        if (txRes.isSuccess) {
+                            val authoritativeStock = txRes.getOrThrow()
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            repository.reconcileProductStockFromCloud(productId, authoritativeStock, System.currentTimeMillis())
+                            stockMonitoringService.onRemoteProductStockChanged(productId, authoritativeStock, _isFirestoreConnected.value)
+                            _uiMessage.value = UiMessage.Success("VJ selling price updated to ₹$newPrice & synced atomically")
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    }
+                }
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Price update failed")
+            }
+        }
+    }
+
+    fun restockProduct(productId: String, quantity: Int) {
+        val user = _activeAdminSession.value ?: _currentUser.value
+        if (user.role != UserRole.ADMIN) {
+            logSecurityViolation("RESTOCK_INVENTORY", "Staff '${user.name}' tried to manually adjust stock.")
+            _uiMessage.value = UiMessage.Error("Only Admin can adjust stock levels")
+            return
+        }
+        viewModelScope.launch {
+            val preEditProd = repository.getProductById(productId) ?: products.value.find { it.id == productId }
+            val result = repository.restockProductWithOutbox(productId, quantity, user)
+            if (result.isSuccess) {
+                val outboxKey = result.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+                val prod = repository.getProductById(productId) ?: products.value.find { it.id == productId }
+                if (prod != null) {
+                    stockMonitoringService.onRemoteProductStockChanged(productId, prod.stockQty, _isFirestoreConnected.value)
+                }
+                val firebaseReady = isFirebaseConfigured()
+                val signedQty = if (quantity >= 0) "+$quantity" else "$quantity"
+                _uiMessage.value = UiMessage.Success(
+                    if (firebaseReady && prod != null) "Stock $signedQty crates updated (${prod.stockQty} live) • Syncing..."
+                    else "Adjusted stock by $signedQty crates locally"
+                )
+                if (firebaseReady && prod != null) {
+                    launch(Dispatchers.IO) {
+                        inFlightStockTxProductIds.add(productId)
+                        try {
+                            val txRes = firestoreSyncManager.commitStockDeltaTransaction(
+                                product = prod,
+                                deltaCrates = quantity,
+                                idempotencyKey = outboxKey,
+                                preDeltaStockFallback = preEditProd?.stockQty ?: prod.stockQty
+                            )
+                            if (txRes.isSuccess) {
+                                val authoritativeStock = txRes.getOrThrow()
+                                repository.markOutboxEventSyncedByKey(outboxKey)
+                                repository.reconcileProductStockFromCloud(productId, authoritativeStock, System.currentTimeMillis())
+                                stockMonitoringService.onRemoteProductStockChanged(productId, authoritativeStock, _isFirestoreConnected.value)
+                                _uiMessage.value = UiMessage.Success("Restocked $signedQty crates (Live stock: $authoritativeStock)")
+                            } else {
+                                repository.markOutboxEventRetryByKey(outboxKey)
+                            }
+                        } finally {
+                            inFlightStockTxProductIds.remove(productId)
+                        }
+                    }
+                }
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Adjustment failed")
+            }
+        }
+    }
+
+    // ==========================================
+    // PRODUCT VARIANT MANAGEMENT (ADMIN ONLY)
+    // ==========================================
+
+    fun saveProductVariant(
+        productId: String,
+        existingVariantId: String? = null,
+        attributeType: String,
+        attributeValue: String,
+        sku: String,
+        stockQty: Int,
+        priceAdjustment: Double,
+        mrpAdjustment: Double,
+        onSuccess: (ProductVariantEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can define or edit product variants."
+            logSecurityViolation("SAVE_PRODUCT_VARIANT", "Staff '${admin.name}' attempted to manage product variants.")
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        val cleanAttrType = attributeType.trim().ifEmpty { "Size" }
+        val cleanAttrVal = attributeValue.trim()
+        val variantId = existingVariantId ?: "VAR-${productId.takeLast(6)}-${UUID.randomUUID().toString().take(5).uppercase(Locale.US)}"
+        val variant = ProductVariantEntity(
+            id = variantId,
+            productId = productId,
+            attributeType = cleanAttrType,
+            attributeValue = cleanAttrVal,
+            variantName = "$cleanAttrType: $cleanAttrVal",
+            sku = sku.trim().uppercase(Locale.US),
+            stockQty = stockQty,
+            priceAdjustment = priceAdjustment,
+            mrpAdjustment = mrpAdjustment,
+            isActive = true,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        viewModelScope.launch {
+            val result = repository.saveProductVariantWithOutbox(variant, admin)
+            if (result.isSuccess) {
+                val (saved, outboxKey) = result.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+                val parent = repository.getProductById(productId)
+                val allForProduct = repository.getVariantsForProduct(productId)
+                var syncedLive = false
+                if (parent != null) {
+                    inFlightStockTxProductIds.add(productId)
+                    try {
+                        val txRes = firestoreSyncManager.commitVariantMutationTransaction(
+                            product = parent,
+                            mutationType = VariantMutationType.UPSERT,
+                            variant = saved,
+                            localFallbackVariants = allForProduct,
+                            idempotencyKey = outboxKey
+                        )
+                        if (txRes.isSuccess) {
+                            val (authStock, mergedVariants) = txRes.getOrThrow()
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            repository.reconcileVariantsFromCloud(productId, authStock, mergedVariants)
+                            stockMonitoringService.onRemoteProductStockChanged(productId, authStock, _isFirestoreConnected.value)
+                            syncedLive = true
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    } finally {
+                        inFlightStockTxProductIds.remove(productId)
+                    }
+                }
+                _uiMessage.value = if (syncedLive) {
+                    UiMessage.Success("Variant '${saved.variantName}' (${saved.sku}) saved & synced atomically!")
+                } else {
+                    UiMessage.Info("Variant '${saved.variantName}' saved locally; queued for atomic cloud sync")
+                }
+                AppSoundEffectManager.playActionSuccess()
+                onSuccess(saved)
+            } else {
+                val err = result.exceptionOrNull()?.message ?: "Failed to save variant"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    fun deleteProductVariant(
+        variantId: String,
+        productId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can delete product variants."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.deleteProductVariantWithOutbox(variantId, admin)
+            if (result.isSuccess) {
+                val outboxKey = result.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+                val parent = repository.getProductById(productId)
+                val remaining = repository.getVariantsForProduct(productId)
+                if (parent != null) {
+                    inFlightStockTxProductIds.add(productId)
+                    try {
+                        val txRes = firestoreSyncManager.commitVariantMutationTransaction(
+                            product = parent,
+                            mutationType = VariantMutationType.DELETE,
+                            variantId = variantId,
+                            localFallbackVariants = remaining,
+                            idempotencyKey = outboxKey
+                        )
+                        if (txRes.isSuccess) {
+                            val (authStock, mergedVariants) = txRes.getOrThrow()
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            repository.reconcileVariantsFromCloud(productId, authStock, mergedVariants)
+                            stockMonitoringService.onRemoteProductStockChanged(productId, authStock, _isFirestoreConnected.value)
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    } finally {
+                        inFlightStockTxProductIds.remove(productId)
+                    }
+                }
+                _uiMessage.value = UiMessage.Info("Product variant deleted.")
+                AppSoundEffectManager.playClick()
+                onSuccess()
+            } else {
+                val err = result.exceptionOrNull()?.message ?: "Failed to delete variant"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    fun adjustVariantStock(variantId: String, deltaQty: Int) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can adjust variant stock levels.")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.adjustVariantStockWithOutbox(variantId, deltaQty, admin)
+            if (result.isSuccess) {
+                val (updated, outboxKey) = result.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+                val parent = repository.getProductById(updated.productId)
+                val allForProduct = repository.getVariantsForProduct(updated.productId)
+                var authoritativeVariantStock = updated.stockQty
+                var syncedLive = false
+                if (parent != null) {
+                    inFlightStockTxProductIds.add(updated.productId)
+                    try {
+                        val txRes = firestoreSyncManager.commitVariantMutationTransaction(
+                            product = parent,
+                            mutationType = VariantMutationType.ADJUST_DELTA,
+                            variant = updated,
+                            variantId = variantId,
+                            deltaQty = deltaQty,
+                            localFallbackVariants = allForProduct,
+                            idempotencyKey = outboxKey
+                        )
+                        if (txRes.isSuccess) {
+                            val (authParentStock, mergedVariants) = txRes.getOrThrow()
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            repository.reconcileVariantsFromCloud(updated.productId, authParentStock, mergedVariants)
+                            stockMonitoringService.onRemoteProductStockChanged(updated.productId, authParentStock, _isFirestoreConnected.value)
+                            authoritativeVariantStock = mergedVariants.firstOrNull { it.id == variantId }?.stockQty
+                                ?: updated.stockQty
+                            syncedLive = true
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    } finally {
+                        inFlightStockTxProductIds.remove(updated.productId)
+                    }
+                }
+                _uiMessage.value = if (syncedLive) {
+                    UiMessage.Success("${updated.variantName} stock synced atomically to $authoritativeVariantStock crates")
+                } else {
+                    UiMessage.Info("${updated.variantName} stock ($authoritativeVariantStock) queued for atomic cloud sync")
+                }
+                AppSoundEffectManager.playClick()
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Stock adjustment failed")
+            }
+        }
+    }
+
+    fun clearInwardSyncState() {
+        _inwardSyncState.value = SupplierInwardSyncState.Idle
+    }
+
+    fun recordArokyaPurchase(
+        supplier: ArokyaSupplierEntity,
+        invoiceNumber: String,
+        items: List<PurchaseCartItem>,
+        notes: String,
+        invoiceDateOverride: String? = null
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            logSecurityViolation("RECORD_PURCHASE", "Staff '${admin.name}' tried to record supplier purchase.")
+            _uiMessage.value = UiMessage.Error("Only Admin can record Arokya supplier purchases")
+            return
+        }
+        viewModelScope.launch {
+            _inwardSyncState.value = SupplierInwardSyncState.Syncing
+            val prePurchaseStocks = items.associate { item ->
+                item.product.id to (repository.getProductById(item.product.id)?.stockQty ?: item.product.stockQty)
+            }
+            val result = repository.recordArokyaPurchaseInvoice(
+                supplier = supplier,
+                invoiceNumber = invoiceNumber,
+                items = items,
+                notes = notes,
+                admin = admin,
+                invoiceDateOverride = invoiceDateOverride
+            )
+            if (result.isSuccess) {
+                val inv = result.getOrThrow()
+                val outboxKey = "PUR-${inv.id}"
+                markDriveDirtyAndScheduleAutoBackup()
+                val distinctIds = items.map { it.product.id }.toSet()
+                for (pId in distinctIds) {
+                    val localUpdated = repository.getProductById(pId)
+                    if (localUpdated != null) {
+                        stockMonitoringService.onRemoteProductStockChanged(pId, localUpdated.stockQty, _isFirestoreConnected.value)
+                    }
+                }
+                if (!isFirebaseConfigured()) {
+                    _inwardSyncState.value = SupplierInwardSyncState.SavedLocallyPendingAuth(
+                        invoiceNumber = inv.invoiceNumber,
+                        totalCrates = inv.totalCratesOrUnits,
+                        batchSummary = inv.batchSummary
+                    )
+                    _uiMessage.value = UiMessage.Success(
+                        "Inward ${inv.invoiceNumber} (+${inv.totalCratesOrUnits} crates) saved locally."
+                    )
+                    return@launch
+                }
+                launch(Dispatchers.IO) {
+                    inFlightStockTxProductIds.addAll(distinctIds)
+                    try {
+                        val fsResult = firestoreSyncManager.commitSupplierInwardPurchaseAndInventory(
+                            invoice = inv,
+                            items = items,
+                            prePurchaseStocks = prePurchaseStocks
+                        )
+                        if (fsResult.isSuccess) {
+                            val authoritativeStocks = fsResult.getOrThrow()
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            val now = System.currentTimeMillis()
+                            for ((pId, authStock) in authoritativeStocks) {
+                                repository.reconcileProductStockFromCloud(pId, authStock, now)
+                                stockMonitoringService.onRemoteProductStockChanged(pId, authStock, _isFirestoreConnected.value)
+                            }
+                            _inwardSyncState.value = SupplierInwardSyncState.SyncedToFirestore(
+                                invoiceNumber = inv.invoiceNumber,
+                                totalCrates = inv.totalCratesOrUnits,
+                                batchSummary = inv.batchSummary,
+                                timestamp = now
+                            )
+                            _uiMessage.value = UiMessage.Success(
+                                "Inward ${inv.invoiceNumber} (+${inv.totalCratesOrUnits} crates, Batch: ${inv.batchSummary}) synced atomically!"
+                            )
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                            val err = fsResult.exceptionOrNull()
+                            val needsAuth = err is IllegalStateException && err.message?.contains("Google Sign-In", ignoreCase = true) == true
+                            if (needsAuth) {
+                                _inwardSyncState.value = SupplierInwardSyncState.SavedLocallyPendingAuth(
+                                    invoiceNumber = inv.invoiceNumber,
+                                    totalCrates = inv.totalCratesOrUnits,
+                                    batchSummary = inv.batchSummary
+                                )
+                                _uiMessage.value = UiMessage.Info(
+                                    "Inward ${inv.invoiceNumber} saved locally (+${inv.totalCratesOrUnits} crates). Sign in with Google to push live."
+                                )
+                            } else {
+                                val errMsg = err?.localizedMessage ?: "Firestore sync failed"
+                                _inwardSyncState.value = SupplierInwardSyncState.Error(errMsg)
+                                _uiMessage.value = UiMessage.Error("Saved locally & queued for retry: $errMsg")
+                            }
+                        }
+                    } finally {
+                        inFlightStockTxProductIds.removeAll(distinctIds)
+                    }
+                }
+            } else {
+                val errMsg = result.exceptionOrNull()?.message ?: "Purchase recording failed"
+                _inwardSyncState.value = SupplierInwardSyncState.Error(errMsg)
+                _uiMessage.value = UiMessage.Error(errMsg)
+            }
+        }
+    }
+
+    fun addSupplier(
+        name: String,
+        code: String,
+        contactPerson: String,
+        phone: String,
+        email: String,
+        plantLocation: String,
+        gstin: String,
+        initialCredit: Double = 0.0,
+        paymentTerms: String = "15 Days Net Credit"
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can add Arokya suppliers")
+            return
+        }
+        val cleanCode = code.trim().ifEmpty { "ARO-${System.currentTimeMillis() % 1000}" }
+        val supplierId = "SUP-ARO-${System.currentTimeMillis() % 10000}"
+        val newSupplier = ArokyaSupplierEntity(
+            id = supplierId,
+            name = name.trim(),
+            supplierCode = cleanCode,
+            contactPerson = contactPerson.trim(),
+            phone = phone.trim(),
+            email = email.trim(),
+            plantLocation = plantLocation.trim().ifEmpty { "Regional Processing Plant" },
+            gstin = gstin.trim().ifEmpty { "33AAACH1234A1Z5" },
+            outstandingCreditBalance = initialCredit.coerceAtLeast(0.0),
+            paymentTerms = paymentTerms.trim(),
+            isActive = true
+        )
+
+        viewModelScope.launch {
+            val result = repository.addSupplier(newSupplier, admin)
+            if (result.isSuccess) {
+                _uiMessage.value = UiMessage.Success("Supplier '${newSupplier.name}' registered with initial credit ₹$initialCredit")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to add supplier")
+            }
+        }
+    }
+
+    fun recordSupplierPayment(
+        supplierId: String,
+        amount: Double,
+        paymentMode: String = "BANK_TRANSFER_NEFT",
+        reference: String = "REF-${System.currentTimeMillis() % 100000}"
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can record supplier credit payments")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.recordSupplierPayment(supplierId, amount, paymentMode, reference, admin)
+            if (result.isSuccess) {
+                _uiMessage.value = UiMessage.Success("Supplier payment of ₹$amount recorded! Outstanding credit updated.")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to record payment")
+            }
+        }
+    }
+
+    fun updateSupplierCreditBalance(supplierId: String, newBalance: Double) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can update supplier credit balance")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updateSupplierCreditBalance(supplierId, newBalance, admin)
+            if (result.isSuccess) {
+                _uiMessage.value = UiMessage.Success("Supplier credit balance updated to ₹$newBalance")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to update credit balance")
+            }
+        }
+    }
+
+    fun submitDailyCashClosing(
+        totalExpectedCash: Double,
+        actualCountedCash: Double,
+        variance: Double,
+        notes: String,
+        count500: Int,
+        count200: Int,
+        count100: Int,
+        count50: Int,
+        count20: Int,
+        count10: Int,
+        countCoins: Int,
+        totalOrders: Int,
+        targetStaffOverride: UserEntity? = null
+    ) {
+        val actingUser = _activeAdminSession.value ?: _currentUser.value
+        val staff = targetStaffOverride ?: _currentUser.value
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val closingId = "VJ-CLS-${dateStr}-${staff.id.takeLast(4)}"
+
+        val closing = DailyClosingEntity(
+            id = closingId,
+            dateStr = dateStr,
+            staffId = staff.id,
+            staffName = staff.name,
+            totalOrders = totalOrders,
+            totalExpectedCash = totalExpectedCash,
+            actualCountedCash = actualCountedCash,
+            variance = variance,
+            notes = notes,
+            count500 = count500,
+            count200 = count200,
+            count100 = count100,
+            count50 = count50,
+            count20 = count20,
+            count10 = count10,
+            countCoins = countCoins,
+            isLocked = true,
+            closedAt = System.currentTimeMillis()
+        )
+
+        viewModelScope.launch {
+            val result = repository.recordDailyClosing(closing, actingUser)
+            if (result.isSuccess) {
+                val savedClosing = result.getOrThrow()
+                launch {
+                    val syncRes = firestoreCashClosingRepository.syncDailyClosingToFirestore(
+                        closing = savedClosing,
+                        route = actingUser.route
+                    )
+                    if (syncRes.isFailure) {
+                        com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
+                    }
+                }
+                // Sync saved Room closing report to Google Sheets (Cash_Closing tab) when connected
+                syncDailyClosingsToGoogleSheets(silent = true, extraClosing = savedClosing)
+                markDriveDirtyAndScheduleAutoBackup()
+                val statusLabel = if (savedClosing.handoverStatus == "VERIFIED_LOCKED") {
+                    "Verified & Locked"
+                } else {
+                    "Submitted — Pending Admin Cash Handover Verification"
+                }
+                _uiMessage.value = UiMessage.Success(
+                    "Daily Cash Closing $statusLabel for $dateStr! Saved to Room & queued for Google Sheets (Counted: ₹${actualCountedCash.toInt()}, Variance: ₹${variance.toInt()})"
+                )
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Daily closing failed")
+            }
+        }
+    }
+
+    /**
+     * Syncs all local Room daily cash closing summary reports to the Google Sheets `Cash_Closing` tab.
+     */
+    fun syncDailyClosingsToGoogleSheets(
+        silent: Boolean = false,
+        extraClosing: DailyClosingEntity? = null
+    ) {
+        viewModelScope.launch {
+            val currentClosings = buildList {
+                if (extraClosing != null) add(extraClosing)
+                addAll(closings.value.filter { it.id != extraClosing?.id })
+            }
+            if (currentClosings.isEmpty()) {
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Info("Save a daily cash closing report first to sync with Google Sheets.")
+                }
+                return@launch
+            }
+
+            val savedWorkbook = googleSheetsSyncRepository.getSavedWorkbook()
+            if (savedWorkbook == null) {
+                _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.NeedsSetup
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Info("Connect Google Sheets first to sync daily cash closing reports.")
+                }
+                return@launch
+            }
+
+            _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Syncing
+            val connectedEmail = savedWorkbook.connectedEmail
+                .ifBlank { runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty() }.getOrDefault("") }
+            val res = googleSheetsSyncRepository.syncDailyClosingsToSheet(
+                context = getApplication(),
+                closings = currentClosings,
+                connectedEmail = connectedEmail
+            )
+            if (res.isSuccess) {
+                val info = res.getOrThrow()
+                _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Synced(
+                    spreadsheetTitle = info.spreadsheetTitle,
+                    spreadsheetUrl = info.spreadsheetUrl,
+                    syncedCount = info.syncedClosingCount,
+                    syncedAt = info.syncedAt
+                )
+                googleSheetsSyncRepository.getSavedWorkbook()?.let { updatedWb ->
+                    _googleSheetsWorkbook.value = updatedWb
+                    if (_googleSheetsState.value !is com.example.data.sheets.GoogleSheetsConnectionState.Syncing) {
+                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
+                    }
+                }
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Success(
+                        "Synced ${info.syncedClosingCount} daily cash closing report(s) to Google Sheets (${info.spreadsheetTitle} • Cash_Closing tab)!"
+                    )
+                }
+            } else {
+                val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Google Sheets sync failed"
+                val needsAuth = errMsg.contains("authorization", ignoreCase = true) ||
+                    errMsg.contains("not connected", ignoreCase = true)
+                _dailyClosingSheetsSyncState.value = if (needsAuth) {
+                    DailyClosingSheetsSyncState.NeedsSetup
+                } else {
+                    DailyClosingSheetsSyncState.Error(errMsg)
+                }
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Error("Google Sheets closing sync failed: $errMsg")
+                }
+            }
+        }
+    }
+
+    fun dispatchStockToVan(
+        staff: UserEntity,
+        items: List<com.example.data.model.VanDispatchItemEntity>,
+        notes: String,
+        onSuccess: () -> Unit
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can dispatch stock to delivery vans")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.dispatchStockToVan(staff, items, notes, admin)
+            if (result.isSuccess) {
+                val disp = result.getOrThrow()
+                launch {
+                    syncPendingOutboxWithFirestoreInternal()
+                }
+                markDriveDirtyAndScheduleAutoBackup()
+                _uiMessage.value = UiMessage.Success("Stock assigned to ${staff.name}'s vehicle (${disp.totalTrays} Trays, ${disp.totalPieces} Pcs).")
+                onSuccess()
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Dispatch failed")
+            }
+        }
+    }
+
+    fun reconcileAndLockClosing(closing: DailyClosingEntity, adminNotes: String) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can reconcile and verify daily closing")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.reconcileAndLockDailyClosing(closing, admin, adminNotes)
+            if (result.isSuccess) {
+                val updated = result.getOrThrow()
+                launch {
+                    val syncRes = firestoreCashClosingRepository.syncDailyClosingToFirestore(updated)
+                    if (syncRes.isFailure) {
+                        com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
+                    }
+                }
+                syncDailyClosingsToGoogleSheets(silent = true, extraClosing = updated)
+                _uiMessage.value = UiMessage.Success("Cash closing for ${closing.staffName} verified and locked!")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Verification failed")
+            }
+        }
+    }
+
+    /**
+     * 2-Step Cash Handover Sign-Off requiring Admin PIN confirmation before transitioning
+     * a staff closing from PENDING_ADMIN_HANDOVER to VERIFIED_LOCKED.
+     */
+    fun verifyDailyClosingHandoverWithPin(
+        closingId: String,
+        enteredAdminPin: String,
+        adminNotes: String = "",
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val msg = "Only Admin can verify physical cash handovers."
+            _uiMessage.value = UiMessage.Error(msg)
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.verifyDailyClosingHandoverWithPin(closingId, admin, enteredAdminPin, adminNotes)
+            if (res.isSuccess) {
+                val updated = res.getOrThrow()
+                launch {
+                    val syncRes = firestoreCashClosingRepository.syncDailyClosingToFirestore(updated)
+                    if (syncRes.isFailure) {
+                        com.example.data.firestore.BackgroundOutboxSyncWorker.enqueueConnectedFlush(getApplication())
+                    }
+                }
+                syncDailyClosingsToGoogleSheets(silent = true, extraClosing = updated)
+                markDriveDirtyAndScheduleAutoBackup()
+                val msg = "Handover verified & permanently locked by ${admin.name}!"
+                _uiMessage.value = UiMessage.Success(msg)
+                onResult(true, msg)
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Cash handover verification failed"
+                _uiMessage.value = UiMessage.Error(msg)
+                onResult(false, msg)
+            }
+        }
+    }
+
+    /**
+     * 1-Tap Repeat Last Order: Re-hydrates a shop's most recent delivery items into the active cart
+     * using TODAY'S live selling prices and live warehouse stock caps (clamping or skipping depleted SKUs).
+     */
+    fun repeatLastOrderForShop(
+        shop: ShopEntity,
+        onCompleted: (loadedCount: Int, summaryMessage: String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val latestPair = repository.getLatestOrderWithItemsForShop(shop.id)
+            if (latestPair == null) {
+                val msg = "No previous order history found for ${shop.name}."
+                _uiMessage.value = UiMessage.Error(msg)
+                onCompleted(0, msg)
+                return@launch
+            }
+
+            val (_, previousItems) = latestPair
+            val liveProductsById = products.value.associateBy { it.id }
+            val liveVariantsById = variants.value.associateBy { it.id }
+            val newCart = mutableListOf<CartItem>()
+            var adjustedStockCount = 0
+            var skippedOutOfStockCount = 0
+            var repricedCount = 0
+
+            for (oldItem in previousItems) {
+                val liveProduct = liveProductsById[oldItem.productId]
+                    ?: repository.getProductById(oldItem.productId)
+                if (liveProduct == null) {
+                    skippedOutOfStockCount++
+                    continue
+                }
+                val liveVariant = oldItem.variantId?.let { vId ->
+                    liveVariantsById[vId] ?: repository.getVariantById(vId)
+                }
+                val isPiece = oldItem.unit.equals("Piece", ignoreCase = true) ||
+                    oldItem.unit.contains("piece", ignoreCase = true)
+                val unitType = if (isPiece) "Piece" else "Tray"
+                val liveTrayStock = liveVariant?.stockQty ?: liveProduct.stockQty
+                val piecesPerTray = liveProduct.safeTrayCount
+                val maxAllowedUnits = if (isPiece) liveTrayStock * piecesPerTray else liveTrayStock
+
+                if (maxAllowedUnits <= 0) {
+                    skippedOutOfStockCount++
+                    continue
+                }
+
+                val safeQty = oldItem.quantity.coerceAtMost(maxAllowedUnits)
+                if (safeQty < oldItem.quantity) {
+                    adjustedStockCount++
+                }
+
+                val liveTrayPrice = liveVariant?.effectiveSellingPrice(liveProduct.sellingPrice) ?: liveProduct.sellingPrice
+                val liveUnitPrice = if (isPiece) liveTrayPrice / piecesPerTray.toDouble() else liveTrayPrice
+                if (kotlin.math.abs(liveUnitPrice - oldItem.sellingPrice) >= 0.01) {
+                    repricedCount++
+                }
+
+                newCart.add(
+                    CartItem(
+                        product = liveProduct,
+                        quantity = safeQty,
+                        unitType = unitType,
+                        variant = liveVariant
+                    )
+                )
+            }
+
+            if (newCart.isEmpty()) {
+                val msg = "Last order items for ${shop.name} are currently out of stock in warehouse."
+                _uiMessage.value = UiMessage.Error(msg)
+                onCompleted(0, msg)
+                return@launch
+            }
+
+            _selectedShopForOrder.value = shop
+            _cartItems.value = newCart
+
+            val notes = mutableListOf<String>()
+            if (repricedCount > 0) notes.add("$repricedCount repriced to live rates")
+            if (adjustedStockCount > 0) notes.add("$adjustedStockCount capped to live stock")
+            if (skippedOutOfStockCount > 0) notes.add("$skippedOutOfStockCount out-of-stock skipped")
+            val detail = if (notes.isNotEmpty()) " (${notes.joinToString(", ")})" else " at today's live rates"
+            val msg = "Loaded ${newCart.size} item(s) from ${shop.name}'s last order$detail."
+            _uiMessage.value = UiMessage.Success(msg)
+            onCompleted(newCart.size, msg)
+        }
+    }
+
+    fun getLastBackupTimestampMs(): Long? {
+        val state = _googleDriveState.value
+        val driveTs = when (state) {
+            is com.example.data.drive.GoogleDriveBackupState.IdleBackedUp -> state.lastBackupAt
+            else -> null
+        }
+        return driveTs?.takeIf { it > 0L }
+    }
+
+    /**
+     * Admin modifies product pricing (MRP, Selling Price to retailer, Purchase Cost from supplier)
+     * and adds or overwrites stock quantity. Pushes update to Room and Supabase dairy_stock.
+     */
+    fun updateProductPricingAndStock(
+        productId: String,
+        mrp: Double,
+        sellingPrice: Double,
+        purchaseCost: Double,
+        addStockQuantity: Int = 0,
+        overwriteStockQuantity: Int? = null,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin has permission to modify product prices and warehouse inventory."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                // Capture pre-edit stock BEFORE local Room commit so Firestore fallback seeding never double-counts
+                val preEditProduct = repository.getProductById(productId) ?: products.value.find { it.id == productId }
+
+                // 1. Persist locally & record durable outbox event atomically (Dispatchers.IO inside repository)
+                val outboxRes = repository.updateProductInventoryAndPricingWithOutbox(
+                    productId = productId,
+                    mrp = mrp,
+                    sellingPrice = sellingPrice,
+                    purchaseCost = purchaseCost,
+                    addStockQuantity = addStockQuantity,
+                    overwriteStockQuantity = overwriteStockQuantity,
+                    admin = admin
+                )
+                if (outboxRes.isFailure) {
+                    val err = outboxRes.exceptionOrNull()?.message ?: "Failed to save product update"
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+                val outboxKey = outboxRes.getOrThrow()
+                markDriveDirtyAndScheduleAutoBackup()
+
+                val updatedProduct = repository.getProductById(productId) ?: products.value.find { it.id == productId }
+                if (updatedProduct != null) {
+                    stockMonitoringService.onRemoteProductStockChanged(
+                        productId,
+                        updatedProduct.stockQty,
+                        _isFirestoreConnected.value
+                    )
+                }
+
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = if (firebaseReady) {
+                    UiMessage.Success("Updated locally • Syncing live to devices...")
+                } else {
+                    UiMessage.Info("Inventory & pricing saved locally (Offline mode)")
+                }
+                // Release UI callback immediately after Room write (< 50ms) — zero network wait!
+                onSuccess()
+
+                // 2. Push atomic Firestore transaction asynchronously in background IO
+                if (firebaseReady && updatedProduct != null) {
+                    launch(Dispatchers.IO) {
+                        inFlightStockTxProductIds.add(productId)
+                        try {
+                            val txRes = when {
+                                overwriteStockQuantity != null -> firestoreSyncManager.commitAbsoluteStockOverrideTransaction(
+                                    product = updatedProduct,
+                                    absoluteStockQty = overwriteStockQuantity,
+                                    newSellingPrice = sellingPrice,
+                                    newMrp = mrp,
+                                    newPurchaseCost = purchaseCost,
+                                    idempotencyKey = outboxKey
+                                )
+                                addStockQuantity != 0 -> firestoreSyncManager.commitStockDeltaTransaction(
+                                    product = updatedProduct,
+                                    deltaCrates = addStockQuantity,
+                                    newSellingPrice = sellingPrice,
+                                    newMrp = mrp,
+                                    newPurchaseCost = purchaseCost,
+                                    idempotencyKey = outboxKey,
+                                    preDeltaStockFallback = preEditProduct?.stockQty ?: updatedProduct.stockQty
+                                )
+                                else -> firestoreSyncManager.commitPriceUpdateTransaction(
+                                    product = updatedProduct,
+                                    newSellingPrice = sellingPrice,
+                                    newMrp = mrp,
+                                    newPurchaseCost = purchaseCost,
+                                    idempotencyKey = outboxKey
+                                )
+                            }
+                            if (txRes.isSuccess) {
+                                val authoritativeStock = txRes.getOrThrow()
+                                repository.markOutboxEventSyncedByKey(outboxKey)
+                                repository.reconcileProductStockFromCloud(productId, authoritativeStock, System.currentTimeMillis())
+                                stockMonitoringService.onRemoteProductStockChanged(productId, authoritativeStock, _isFirestoreConnected.value)
+                                _uiMessage.value = UiMessage.Success("Inventory & pricing synced atomically!")
+                            } else {
+                                repository.markOutboxEventRetryByKey(outboxKey)
+                            }
+                        } finally {
+                            inFlightStockTxProductIds.remove(productId)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val err = "Failed to update inventory: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Batch update multiple product prices and inward stock quantities safely.
+     * Persists each update with an outbox entry immediately on IO, releases the UI,
+     * and executes atomic Firestore transactions asynchronously in background IO.
+     */
+    fun updateMultipleProductPricings(
+        updates: List<ProductBatchPriceUpdate>,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin has permission to modify product prices."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                data class SavedBatchEntry(
+                    val update: ProductBatchPriceUpdate,
+                    val outboxKey: String,
+                    val product: ProductEntity,
+                    val preEditStock: Int
+                )
+
+                val savedEntries = withContext(Dispatchers.IO) {
+                    val entries = mutableListOf<SavedBatchEntry>()
+                    for (update in updates) {
+                        val preEdit = repository.getProductById(update.productId)
+                            ?: products.value.find { it.id == update.productId }
+                        val outboxRes = repository.updateProductInventoryAndPricingWithOutbox(
+                            productId = update.productId,
+                            mrp = update.mrp,
+                            sellingPrice = update.sellingPrice,
+                            purchaseCost = update.purchaseCost,
+                            addStockQuantity = update.addStockQuantity,
+                            overwriteStockQuantity = update.overwriteStockQuantity,
+                            admin = admin
+                        )
+                        if (outboxRes.isFailure) continue
+                        val outboxKey = outboxRes.getOrThrow()
+                        val updatedProd = repository.getProductById(update.productId)
+                            ?: products.value.find { it.id == update.productId }
+                        if (updatedProd != null) {
+                            entries.add(
+                                SavedBatchEntry(
+                                    update = update,
+                                    outboxKey = outboxKey,
+                                    product = updatedProd,
+                                    preEditStock = preEdit?.stockQty ?: updatedProd.stockQty
+                                )
+                            )
+                        }
+                    }
+                    entries
+                }
+
+                for (entry in savedEntries) {
+                    stockMonitoringService.onRemoteProductStockChanged(
+                        entry.product.id,
+                        entry.product.stockQty,
+                        _isFirestoreConnected.value
+                    )
+                }
+
+                markDriveDirtyAndScheduleAutoBackup()
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = if (firebaseReady) {
+                    UiMessage.Success("${savedEntries.size} update(s) saved • Syncing live...")
+                } else {
+                    UiMessage.Info("${savedEntries.size} update(s) saved locally (Offline mode)")
+                }
+                // Release UI immediately right after local Room commits
+                onSuccess()
+
+                if (firebaseReady && savedEntries.isNotEmpty()) {
+                    launch(Dispatchers.IO) {
+                        var syncedCount = 0
+                        var queuedCount = 0
+                        for (entry in savedEntries) {
+                            val update = entry.update
+                            inFlightStockTxProductIds.add(update.productId)
+                            try {
+                                val txRes = when {
+                                    update.overwriteStockQuantity != null -> firestoreSyncManager.commitAbsoluteStockOverrideTransaction(
+                                        product = entry.product,
+                                        absoluteStockQty = update.overwriteStockQuantity,
+                                        newSellingPrice = update.sellingPrice,
+                                        newMrp = update.mrp,
+                                        newPurchaseCost = update.purchaseCost,
+                                        idempotencyKey = entry.outboxKey
+                                    )
+                                    update.addStockQuantity != 0 -> firestoreSyncManager.commitStockDeltaTransaction(
+                                        product = entry.product,
+                                        deltaCrates = update.addStockQuantity,
+                                        newSellingPrice = update.sellingPrice,
+                                        newMrp = update.mrp,
+                                        newPurchaseCost = update.purchaseCost,
+                                        idempotencyKey = entry.outboxKey,
+                                        preDeltaStockFallback = entry.preEditStock
+                                    )
+                                    else -> firestoreSyncManager.commitPriceUpdateTransaction(
+                                        product = entry.product,
+                                        newSellingPrice = update.sellingPrice,
+                                        newMrp = update.mrp,
+                                        newPurchaseCost = update.purchaseCost,
+                                        idempotencyKey = entry.outboxKey
+                                    )
+                                }
+                                if (txRes.isSuccess) {
+                                    val authoritativeStock = txRes.getOrThrow()
+                                    repository.markOutboxEventSyncedByKey(entry.outboxKey)
+                                    repository.reconcileProductStockFromCloud(update.productId, authoritativeStock, System.currentTimeMillis())
+                                    stockMonitoringService.onRemoteProductStockChanged(update.productId, authoritativeStock, _isFirestoreConnected.value)
+                                    syncedCount++
+                                } else {
+                                    repository.markOutboxEventRetryByKey(entry.outboxKey)
+                                    queuedCount++
+                                }
+                            } finally {
+                                inFlightStockTxProductIds.remove(update.productId)
+                            }
+                        }
+                        if (queuedCount == 0 && syncedCount > 0) {
+                            _uiMessage.value = UiMessage.Success("$syncedCount product update(s) committed atomically to cloud!")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val err = "Failed to update prices: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin executes explicit stock conversion workflow (e.g. 1 Tray -> 20 Pieces).
+     * Strictly audited. Never converts silently. Commits to Dual Primaries (Supabase + Neon).
+     */
+    fun convertStock(
+        productId: String,
+        traysToConvert: Int,
+        reason: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin has permission to execute stock conversion."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val product = products.value.find { it.id == productId }
+                    ?: throw IllegalArgumentException("Product not found")
+
+                val piecesPerTray = product.safeTrayCount
+                val piecesToAdd = traysToConvert * piecesPerTray
+
+                val result = repository.convertTrayToPieces(productId, traysToConvert, admin, reason)
+                if (result.isSuccess) {
+                    _uiMessage.value = UiMessage.Success("Stock Conversion: $traysToConvert Trays -> $piecesToAdd Pieces for ${product.name}")
+                    onSuccess()
+                } else {
+                    val err = result.exceptionOrNull()?.message ?: "Conversion failed"
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                }
+            } catch (e: Exception) {
+                val err = "Stock conversion failed: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin-only: Adds a new product with flexible pack size, individual tray count,
+     * per-tray rates, and initial warehouse stock. Synced to Room + Firestore.
+     */
+    fun addNewProduct(
+        name: String,
+        sku: String,
+        category: String,
+        packSize: String,
+        trayCount: Int,
+        mrpTray: Double,
+        sellingPriceTray: Double,
+        purchaseCostTray: Double,
+        initialStockTrays: Int,
+        onSuccess: (ProductEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "ACCESS DENIED: Only Administrators can add new products."
+            viewModelScope.launch {
+                repository.logSecurityViolation(admin.id, admin.name, "UNAUTHORIZED_PRODUCT_ADD", "Staff '${admin.name}' attempted to add product '$name'.")
+            }
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val safeTray = trayCount.coerceAtLeast(1)
+            val cleanPack = packSize.trim().ifBlank { "1 Unit" }
+            val draft = ProductEntity(
+                id = "",
+                name = name.trim(),
+                sku = sku.trim(),
+                category = category.trim().ifBlank { "Milk" },
+                packSize = cleanPack,
+                trayCount = safeTray,
+                unit = "Tray ($safeTray x $cleanPack)",
+                mrp = mrpTray.coerceAtLeast(0.0),
+                sellingPrice = sellingPriceTray.coerceAtLeast(0.0),
+                purchaseCost = purchaseCostTray.coerceAtLeast(0.0),
+                stockQty = initialStockTrays.coerceAtLeast(0)
+            )
+            val result = repository.createProductWithOutbox(draft, admin)
+            result.onSuccess { (savedProduct, outboxKey) ->
+                markDriveDirtyAndScheduleAutoBackup()
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = UiMessage.Success(
+                    if (firebaseReady) "Added '${savedProduct.name}' • Syncing to cloud..."
+                    else "Added '${savedProduct.name}' locally."
+                )
+                AppSoundEffectManager.playSuccess()
+                onSuccess(savedProduct)
+                if (firebaseReady) {
+                    launch(Dispatchers.IO) {
+                        val synced = firestoreSyncManager.pushFullProduct(savedProduct).isSuccess
+                        if (synced) {
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            _uiMessage.value = UiMessage.Success(
+                                "Added '${savedProduct.name}' (${savedProduct.safeTrayCount} pcs/tray) & synced to cloud!"
+                            )
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to add product"
+                _uiMessage.value = UiMessage.Error(msg)
+                onError(msg)
+            }
+        }
+    }
+
+    /**
+     * Admin-only: Updates all editable product attributes including name, SKU, category,
+     * pack size, individual tray count, tray rates, and warehouse stock.
+     */
+    fun updateProductFullDetails(
+        productId: String,
+        name: String,
+        sku: String,
+        category: String,
+        packSize: String,
+        trayCount: Int,
+        mrpTray: Double,
+        sellingPriceTray: Double,
+        purchaseCostTray: Double,
+        stockQty: Int,
+        onSuccess: (ProductEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "ACCESS DENIED: Only Administrators can edit products."
+            viewModelScope.launch {
+                repository.logSecurityViolation(admin.id, admin.name, "UNAUTHORIZED_PRODUCT_EDIT", "Staff '${admin.name}' attempted to edit product '$productId'.")
+            }
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val safeTray = trayCount.coerceAtLeast(1)
+            val cleanPack = packSize.trim().ifBlank { "1 Unit" }
+            val updatedInput = ProductEntity(
+                id = productId,
+                name = name.trim(),
+                sku = sku.trim(),
+                category = category.trim().ifBlank { "Milk" },
+                packSize = cleanPack,
+                trayCount = safeTray,
+                unit = "Tray ($safeTray x $cleanPack)",
+                mrp = mrpTray.coerceAtLeast(0.0),
+                sellingPrice = sellingPriceTray.coerceAtLeast(0.0),
+                purchaseCost = purchaseCostTray.coerceAtLeast(0.0),
+                stockQty = stockQty.coerceAtLeast(0)
+            )
+            val result = repository.updateFullProductWithOutbox(updatedInput, admin)
+            result.onSuccess { (savedProduct, outboxKey) ->
+                markDriveDirtyAndScheduleAutoBackup()
+                stockMonitoringService.onRemoteProductStockChanged(productId, savedProduct.stockQty, _isFirestoreConnected.value)
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = UiMessage.Success(
+                    if (firebaseReady) "Updated '${savedProduct.name}' • Syncing live..."
+                    else "Updated '${savedProduct.name}' locally."
+                )
+                AppSoundEffectManager.playSuccess()
+                onSuccess(savedProduct)
+                if (firebaseReady) {
+                    launch(Dispatchers.IO) {
+                        inFlightStockTxProductIds.add(productId)
+                        val synced = try {
+                            firestoreSyncManager.pushFullProduct(savedProduct).isSuccess
+                        } finally {
+                            inFlightStockTxProductIds.remove(productId)
+                        }
+                        if (synced) {
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                            _uiMessage.value = UiMessage.Success(
+                                "Updated '${savedProduct.name}' (${savedProduct.safeTrayCount} pcs/tray) & synced!"
+                            )
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to update product"
+                _uiMessage.value = UiMessage.Error(msg)
+                onError(msg)
+            }
+        }
+    }
+
+    /**
+     * Admin-only: Removes a product from Room and Firestore catalog.
+     */
+    fun deleteProduct(
+        productId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "ACCESS DENIED: Only Administrators can remove products."
+            viewModelScope.launch {
+                repository.logSecurityViolation(admin.id, admin.name, "UNAUTHORIZED_PRODUCT_DELETE", "Staff '${admin.name}' attempted to delete product '$productId'.")
+            }
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.deleteProductWithOutbox(productId, admin)
+            result.onSuccess { outboxKey ->
+                markDriveDirtyAndScheduleAutoBackup()
+                val curCart = _cartItems.value
+                if (curCart.any { it.product.id == productId }) {
+                    _cartItems.value = curCart.filterNot { it.product.id == productId }
+                }
+                val firebaseReady = isFirebaseConfigured()
+                _uiMessage.value = UiMessage.Success(
+                    if (firebaseReady) "Product removed • Syncing across devices..."
+                    else "Product removed locally."
+                )
+                AppSoundEffectManager.playClick()
+                onSuccess()
+                if (firebaseReady) {
+                    launch(Dispatchers.IO) {
+                        val synced = firestoreSyncManager.deleteProductInFirestore(productId).isSuccess
+                        if (synced) {
+                            repository.markOutboxEventSyncedByKey(outboxKey)
+                        } else {
+                            repository.markOutboxEventRetryByKey(outboxKey)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to remove product"
+                _uiMessage.value = UiMessage.Error(msg)
+                onError(msg)
+            }
+        }
+    }
+
+    /**
+     * Admin registers a new delivery employee profile with dedicated route, device ID, and optional worker Gmail.
+     */
+    fun addEmployee(
+        name: String,
+        phone: String,
+        pin: String,
+        route: String,
+        deviceId: String,
+        email: String = "",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can register new employees."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        val cleanPin = pin.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank() || cleanPhone.isBlank() || cleanPin.isBlank()) {
+            val err = "Please enter employee name, phone, and PIN."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        val staffId = "USR-STAFF-${System.currentTimeMillis() % 10000}"
+        val user = UserEntity(
+            id = staffId,
+            name = cleanName,
+            phone = cleanPhone,
+            pin = cleanPin,
+            role = UserRole.STAFF,
+            route = route.trim().ifEmpty { "Line 1: Central Bazaar & Station Beat" },
+            isActive = true,
+            deviceId = deviceId.trim().ifEmpty { "VJ-LINE-${System.currentTimeMillis() % 100}" },
+            email = cleanEmail
+        )
+
+        viewModelScope.launch {
+            try {
+                val res = repository.registerEmployeeWithValidation(user)
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()?.message ?: "Failed to add employee"
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+                val savedUser = res.getOrThrow()
+                if (_isFirebaseCloudSignedIn.value) {
+                    firestoreSyncManager.syncStaffProfileAndEmailToFirestore(savedUser)
+                }
+                val emailMsg = if (savedUser.email.isNotBlank()) " • Gmail '${savedUser.email}' linked" else ""
+                _uiMessage.value = UiMessage.Success("Employee '${savedUser.name}' registered for ${savedUser.route}$emailMsg")
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to add employee: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin links, edits, or revokes a worker's personal Gmail address for live cloud sync verification.
+     */
+    fun updateEmployeeEmail(
+        userId: String,
+        newEmail: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can link or update worker Gmail accounts."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = repository.updateEmployeeEmail(userId, newEmail, admin)
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()?.message ?: "Unable to update worker Gmail."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+                val (updatedUser, previousEmail) = result.getOrThrow()
+                var cloudSuffix = ""
+                if (_isFirebaseCloudSignedIn.value) {
+                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(
+                        user = updatedUser,
+                        previousEmail = previousEmail
+                    )
+                    cloudSuffix = if (cloudRes.isSuccess) " & synced to Cloud" else " (saved locally — sign in as Admin to sync)"
+                }
+                val msg = if (updatedUser.email.isBlank()) {
+                    "Revoked Google Sync Gmail for ${updatedUser.name}$cloudSuffix"
+                } else {
+                    "Linked '${updatedUser.email}' to ${updatedUser.name}$cloudSuffix"
+                }
+                _uiMessage.value = UiMessage.Success(msg)
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to update Gmail: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin toggles an employee's active status (active = true/false).
+     * When set to false, immediately blocks employee access locally and in Firestore `/users` & `/authorized_emails`.
+     */
+    fun toggleEmployeeActiveStatus(
+        userId: String,
+        active: Boolean,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can activate or block employee access."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = repository.toggleEmployeeActiveStatus(userId, active, admin)
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()?.message ?: "Failed to update employee status."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+                val updatedUser = result.getOrThrow()
+                if (!active && _activeStaffSession.value?.id == userId) {
+                    _activeStaffSession.value = null
+                }
+                var cloudSuffix = ""
+                if (_isFirebaseCloudSignedIn.value) {
+                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(updatedUser)
+                    cloudSuffix = if (cloudRes.isSuccess) " • Synced live to Cloud" else " (saved locally)"
+                }
+                val statusMsg = if (active) {
+                    "Restored active access for ${updatedUser.name}$cloudSuffix"
+                } else {
+                    "Blocked access immediately for ${updatedUser.name}$cloudSuffix"
+                }
+                _uiMessage.value = UiMessage.Success(statusMsg)
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to toggle employee status: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin permanently relieves/deletes an employee profile and credentials.
+     */
+    fun deleteEmployee(
+        userId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can delete employee profiles."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val existing = repository.getUserById(userId)
+                repository.deleteEmployee(userId)
+                if (_isFirebaseCloudSignedIn.value) {
+                    firestoreSyncManager.revokeStaffFromFirestore(userId, existing?.email)
+                }
+                if (_activeStaffSession.value?.id == userId) {
+                    _activeStaffSession.value = null
+                }
+                _uiMessage.value = UiMessage.Success("Employee profile & cloud Gmail access permanently removed.")
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to delete employee: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin updates a retailer's shop details.
+     */
+    fun updateShopDetails(
+        shopId: String,
+        name: String,
+        ownerName: String,
+        phone: String,
+        address: String,
+        route: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                repository.updateShop(shopId, name.trim(), ownerName.trim(), phone.trim(), address.trim(), route.trim())
+                launch { syncPendingOutboxWithFirestoreInternal() }
+                _uiMessage.value = UiMessage.Success("Retailer shop '${name}' details updated successfully!")
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to update shop: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    /**
+     * Admin deletes a retailer shop record.
+     */
+    fun deleteShop(
+        shopId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                repository.deleteShop(shopId)
+                launch { syncPendingOutboxWithFirestoreInternal() }
+                _uiMessage.value = UiMessage.Success("Retailer shop deleted from system.")
+                onSuccess()
+            } catch (e: Exception) {
+                val err = "Failed to delete shop: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    suspend fun getDispatchItems(dispatchId: String): List<com.example.data.model.VanDispatchItemEntity> {
+        return repository.getItemsForDispatch(dispatchId)
+    }
+
+    fun requestReplacement(
+        orderId: String,
+        shopId: String,
+        shopName: String,
+        productId: String,
+        productName: String,
+        quantity: Int,
+        reason: String
+    ) {
+        val staff = _currentUser.value
+        viewModelScope.launch {
+            val result = repository.requestReplacement(
+                originalOrderId = orderId,
+                shopId = shopId,
+                shopName = shopName,
+                productId = productId,
+                productName = productName,
+                quantity = quantity,
+                reason = reason,
+                staff = staff
+            )
+            if (result.isSuccess) {
+                launch { syncPendingOutboxWithFirestoreInternal() }
+                _uiMessage.value = UiMessage.Success("Arokya return/replacement request logged. Awaiting Admin Approval.")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Request failed")
+            }
+        }
+    }
+
+    fun approveReplacement(replacementId: String, isApproved: Boolean) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            logSecurityViolation("APPROVE_REPLACEMENT", "Staff '${admin.name}' tried to approve replacement.")
+            _uiMessage.value = UiMessage.Error("Admin approval required for returns and replacement stock adjustments")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.approveReplacement(replacementId, admin, isApproved)
+            if (result.isSuccess) {
+                syncPendingOutboxWithFirestoreInternal()
+                val actionWord = if (isApproved) "APPROVED (Stock deducted, ₹0 Cash impact)" else "REJECTED"
+                _uiMessage.value = UiMessage.Success("Replacement request $actionWord")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Approval action failed")
+            }
+        }
+    }
+
+    fun triggerCloudSync() {
+        viewModelScope.launch {
+            _syncInProgress.value = true
+            val signedIn = isFirebaseConfigured() &&
+                runCatching { com.google.firebase.Firebase.auth.currentUser != null }.getOrDefault(false)
+            val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+            LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+            if (signedIn && !firestoreSyncManager.isConnected) {
+                startCloudRealtimeSyncChannels()
+            }
+            if (signedIn && networkMonitor.isNetworkOnline.value) {
+                LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "TRIGGER_CLOUD_SYNC")
+            }
+            val result = syncPendingOutboxWithFirestoreInternal()
+            if (signedIn) {
+                flushLocalOrdersToFirestoreInternal()
+                refetchProductCacheAuthoritative()
+                runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+            }
+            _isFirestoreConnected.value = firestoreSyncManager.isConnected
+            if (_activeAdminSession.value != null) {
+                val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                    .tryGetCachedOrSilentAccessToken(getApplication())
+                if (_googleSheetsWorkbook.value != null && !silentToken.isNullOrBlank()) {
+                    syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
+                }
+            }
+            _lastSyncResult.value = result
+            _syncInProgress.value = false
+            _uiMessage.value = UiMessage.Success(
+                if (signedIn) result.message else "Queued locally • Sign in with Google for atomic cloud sync"
+            )
+        }
+    }
+
+    /**
+     * Pull-to-refresh handler for AdminDashboardScreen:
+     * Re-evaluates stock & alert monitors, refreshes connectivity, drains/pulls Firestore
+     * KPI & order data when authenticated, refreshes cash closing summary, and syncs Sheets/Drive.
+     */
+    fun refreshAdminDashboard(onComplete: () -> Unit = {}) {
+        if (_isDashboardRefreshing.value) return
+        viewModelScope.launch {
+            _isDashboardRefreshing.value = true
+            val startedAt = System.currentTimeMillis()
+            try {
+                networkMonitor.refreshSnapshot()
+                val signedIn = runCatching {
+                    com.google.firebase.FirebaseApp.getApps(getApplication()).isNotEmpty() &&
+                        com.google.firebase.Firebase.auth.currentUser != null
+                }.getOrDefault(false)
+
+                // Re-evaluate live stock & low-stock alerts immediately from current catalog
+                stockMonitoringService.onProductsSnapshot(
+                    products = products.value,
+                    isRealtimeActive = firestoreSyncManager.isConnected
+                )
+                _lastRealtimePing.value = System.currentTimeMillis()
+
+                if (signedIn && networkMonitor.isNetworkOnline.value) {
+                    val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+                    LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
+                    LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "DASHBOARD_PULL_REFRESH")
+                    firestoreSyncManager.ensureNetworkEnabled()
+                    if (!firestoreSyncManager.isConnected || !firestoreSyncManager.areAllCoreListenersActive) {
+                        startCloudRealtimeSyncChannels()
+                    }
+                    val syncResult = syncPendingOutboxWithFirestoreInternal()
+                    flushLocalOrdersToFirestoreInternal()
+                    refetchProductCacheAuthoritative()
+                    runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                    _lastSyncResult.value = syncResult
+
+                    runCatching { firestoreCashClosingRepository.refreshOnce() }
+
+                    if (_activeAdminSession.value != null) {
+                        val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                            .tryGetCachedOrSilentAccessToken(getApplication())
+                        if (_googleSheetsWorkbook.value != null && !silentToken.isNullOrBlank()) {
+                            syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
+                        }
+                        if (googleDriveBackupRepository.getSavedFolder() != null) {
+                            runCatching { refreshDriveBackupsListInternal() }
+                        }
+                    }
+                } else {
+                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                }
+
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < 350L) {
+                    kotlinx.coroutines.delay(350L - elapsed)
+                }
+            } finally {
+                _isDashboardRefreshing.value = false
+                onComplete()
+            }
+        }
+    }
+
+    fun createStaffAccount(name: String, phone: String, pin: String, route: String, email: String = "") {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            logSecurityViolation("CREATE_STAFF_ACCOUNT", "Staff '${admin.name}' tried to create staff account.")
+            _uiMessage.value = UiMessage.Error("Only Admin can create new staff accounts")
+            return
+        }
+        if (name.isBlank() || phone.isBlank() || pin.length < 4) {
+            _uiMessage.value = UiMessage.Error("Please provide valid Name, Phone, and at least 4-digit PIN")
+            return
+        }
+
+        viewModelScope.launch {
+            val newUser = UserEntity(
+                id = "USR-STAFF-${UUID.randomUUID().toString().take(6).uppercase()}",
+                name = name.trim(),
+                phone = phone.trim(),
+                pin = pin.trim(),
+                role = UserRole.STAFF,
+                route = route.trim().ifEmpty { "Arokya Delivery Beat" },
+                deviceId = "VJ-STAFF-DEV-${(10..99).random()}",
+                email = email.trim().lowercase()
+            )
+            val result = repository.createStaffAccount(newUser, admin)
+            if (result.isSuccess) {
+                if (_isFirebaseCloudSignedIn.value) {
+                    firestoreSyncManager.syncStaffProfileAndEmailToFirestore(newUser)
+                }
+                _uiMessage.value = UiMessage.Success("Staff account created for ${newUser.name}")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Account creation failed")
+            }
+        }
+    }
+
+    fun generateWhatsAppInvoiceMessage(order: OrderEntity, items: List<OrderItemEntity>, shop: ShopEntity? = null): String {
+        return WhatsAppHelper.generateStructuredOrderSummary(order, items, shop, WhatsAppHelper.BUSINESS_WHATSAPP_DISPLAY)
+    }
+
+    suspend fun getOrderItems(orderId: String): List<OrderItemEntity> {
+        return repository.getOrderItems(orderId)
+    }
+
+    suspend fun getShopById(shopId: String): ShopEntity? {
+        return repository.getShopById(shopId)
+    }
+
+
+
+    /**
+     * Admin Category Management Operations (Gated via SecureApiGateway RBAC)
+     */
+    fun createCategory(
+        name: String,
+        description: String,
+        startingPrice: Double,
+        imageUrl: String = "",
+        priceRange: String = "",
+        onSuccess: (com.example.data.model.ArokyaCategoryEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val admin = _activeAdminSession.value ?: _currentUser.value
+            val id = "CAT-" + name.uppercase().replace(Regex("[^A-Z0-9]"), "-").take(15) + "-" + System.currentTimeMillis().toString().takeLast(4)
+            val category = com.example.data.model.ArokyaCategoryEntity(
+                id = id,
+                name = name.trim(),
+                description = description.trim(),
+                startingPrice = startingPrice,
+                priceRange = if (priceRange.isNotBlank()) priceRange else "₹${startingPrice.toInt()}+",
+                imageUrl = imageUrl.trim(),
+                productCount = 0,
+                displayOrder = (categories.value.size) + 1,
+                isAvailable = true
+            )
+            when (val res = secureApiGateway.executeCategoryCreate(admin, category)) {
+                is com.example.data.service.GatewayResult.Success -> {
+                    repository.queueOutboxEvent(
+                        eventType = "CATEGORY_UPSERT",
+                        entityId = res.data.id,
+                        payloadJson = """{"categoryId":"${res.data.id}"}"""
+                    )
+                    launch { syncPendingOutboxWithFirestoreInternal() }
+                    onSuccess(res.data)
+                }
+                is com.example.data.service.GatewayResult.Rejected -> {
+                    onError(res.reason)
+                }
+                is com.example.data.service.GatewayResult.Error -> {
+                    onError(res.message)
+                }
+            }
+        }
+    }
+
+    fun updateCategory(
+        category: com.example.data.model.ArokyaCategoryEntity,
+        onSuccess: (com.example.data.model.ArokyaCategoryEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val admin = _activeAdminSession.value ?: _currentUser.value
+            when (val res = secureApiGateway.executeCategoryUpdate(admin, category)) {
+                is com.example.data.service.GatewayResult.Success -> {
+                    repository.queueOutboxEvent(
+                        eventType = "CATEGORY_UPSERT",
+                        entityId = res.data.id,
+                        payloadJson = """{"categoryId":"${res.data.id}"}"""
+                    )
+                    launch { syncPendingOutboxWithFirestoreInternal() }
+                    onSuccess(res.data)
+                }
+                is com.example.data.service.GatewayResult.Rejected -> {
+                    onError(res.reason)
+                }
+                is com.example.data.service.GatewayResult.Error -> {
+                    onError(res.message)
+                }
+            }
+        }
+    }
+
+    fun deleteCategory(
+        categoryId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val admin = _activeAdminSession.value ?: _currentUser.value
+            when (val res = secureApiGateway.executeCategoryDelete(admin, categoryId)) {
+                is com.example.data.service.GatewayResult.Success -> {
+                    repository.queueOutboxEvent(
+                        eventType = "CATEGORY_DELETED",
+                        entityId = categoryId,
+                        payloadJson = """{"categoryId":"$categoryId"}"""
+                    )
+                    launch { syncPendingOutboxWithFirestoreInternal() }
+                    onSuccess()
+                }
+                is com.example.data.service.GatewayResult.Rejected -> {
+                    onError(res.reason)
+                }
+                is com.example.data.service.GatewayResult.Error -> {
+                    onError(res.message)
+                }
+            }
+        }
+    }
+
+    fun assignProductCategories(
+        productId: String,
+        categoryList: List<String>,
+        onSuccess: (com.example.data.model.ProductEntity) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val admin = _activeAdminSession.value ?: _currentUser.value
+            when (val res = secureApiGateway.executeAssignProductCategories(admin, productId, categoryList)) {
+                is com.example.data.service.GatewayResult.Success -> {
+                    onSuccess(res.data)
+                }
+                is com.example.data.service.GatewayResult.Rejected -> {
+                    onError(res.reason)
+                }
+                is com.example.data.service.GatewayResult.Error -> {
+                    onError(res.message)
+                }
+            }
+        }
+    }
+
+
+
+    fun updateLowStockThreshold(thresholdCrates: Int) {
+        stockMonitoringService.updateThreshold(thresholdCrates)
+        _uiMessage.value = UiMessage.Info("Arokya low-stock threshold updated to < $thresholdCrates crates")
+    }
+
+    fun dismissStockAlertBanner() {
+        stockMonitoringService.dismissBannerAlert()
+    }
+
+    fun refreshDailyCashClosingSummary() {
+        viewModelScope.launch {
+            firestoreCashClosingRepository.refreshOnce()
+        }
+    }
+
+    fun restartFirestoreSummaryAfterAuth() {
+        val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+        firestoreCashClosingRepository.configureScope(isAdminScope, scopedStaffId, scopedRoute)
+        firestoreCashClosingRepository.startObserving()
+        viewModelScope.launch {
+            firestoreCashClosingRepository.refreshOnce()
+        }
+        _uiMessage.value = UiMessage.Success("Google account connected! Syncing Firestore sales & expenses.")
+    }
+
+    fun addDailyRouteExpense(
+        dateStr: String,
+        title: String,
+        category: String,
+        amount: Double,
+        paymentMode: String,
+        notes: String
+    ) {
+        val actor = _activeAdminSession.value ?: _currentUser.value
+        val (_, _, scopedRoute) = activeSyncScope()
+        viewModelScope.launch {
+            val result = firestoreCashClosingRepository.addExpense(
+                dateStr = dateStr,
+                title = title,
+                category = category,
+                amount = amount,
+                staffId = actor.id,
+                staffName = actor.name,
+                paymentMode = paymentMode,
+                notes = notes,
+                route = scopedRoute.ifBlank { actor.route }
+            )
+            if (result.isSuccess) {
+                val rec = result.getOrThrow()
+                _uiMessage.value = UiMessage.Success(
+                    if (rec.syncedToFirestore) {
+                        "Expense '₹${rec.amount}' (${rec.title}) saved & synced to Firestore!"
+                    } else {
+                        "Expense '₹${rec.amount}' (${rec.title}) saved locally. Sign in with Google to sync to Firestore."
+                    }
+                )
+            } else {
+                _uiMessage.value = UiMessage.Error(
+                    result.exceptionOrNull()?.message ?: "Failed to save expense to Firestore"
+                )
+            }
+        }
+    }
+
+    // ==========================================
+    // GOOGLE SHEETS LIVE SYNC & ADMIN STATUS ROUND-TRIP
+    // ==========================================
+
+    fun connectGoogleSheetsWithToken(
+        accessToken: String,
+        connectedEmail: String = "",
+        onComplete: (Result<com.example.data.sheets.GoogleSheetsWorkbookConfig>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSheetSyncing.value = true
+            _isDriveWorking.value = true
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connecting
+            _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Connecting
+            try {
+                com.example.data.sheets.GoogleSheetsOAuthHelper.cacheToken(
+                    accessToken,
+                    com.example.data.sheets.GoogleSheetsConfig.ALL_WORKSPACE_SCOPES
+                )
+                val resolvedEmail = connectedEmail.ifBlank {
+                    googleDriveBackupRepository.verifyDriveAccount(
+                        context = getApplication(),
+                        explicitAccessToken = accessToken
+                    ).getOrNull()?.emailAddress.orEmpty()
+                }
+                val existingSharedWorkbook = _googleSheetsWorkbook.value
+                    ?: firestoreSyncManager.fetchGoogleSheetsConfigOnce()
+                val ensureRes = googleSheetsSyncRepository.ensureWorkbookConfigured(
+                    accessToken = accessToken,
+                    connectedEmail = resolvedEmail,
+                    existingConfig = existingSharedWorkbook
+                )
+                if (ensureRes.isFailure) {
+                    val err = ensureRes.exceptionOrNull() ?: IllegalStateException("Failed to create Google Sheet")
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = err.localizedMessage ?: "Google Sheets setup failed",
+                        workbook = _googleSheetsWorkbook.value
+                    )
+                    _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                        message = err.localizedMessage ?: "Google Workspace setup failed",
+                        folder = googleDriveBackupRepository.getSavedFolder()
+                    )
+                    _uiMessage.value = UiMessage.Error("Google Workspace setup failed: ${err.localizedMessage}")
+                    onComplete(Result.failure(err))
+                    return@launch
+                }
+
+                val workbook = ensureRes.getOrThrow()
+                _googleSheetsWorkbook.value = workbook
+
+                // Provision unified "VJ Agency Backups" folder on Google Drive using the same OAuth grant
+                val existingFolder = googleDriveBackupRepository.getSavedFolder()
+                    ?: firestoreSyncManager.fetchDriveFolderConfigOnce()
+                val folderRes = googleDriveBackupRepository.ensureBackupFolder(
+                    accessToken = accessToken,
+                    connectedEmail = resolvedEmail,
+                    existingFolder = existingFolder
+                )
+                val ensuredFolder = folderRes.getOrNull()
+
+                firestoreSyncManager.saveGoogleSheetsConfig(
+                    config = workbook,
+                    driveFolder = ensuredFolder,
+                    appVersion = com.example.BuildConfig.VERSION_NAME
+                )
+                firestoreSyncManager.logSyncEvent(
+                    "OUTBOUND_GOOGLE_SHEETS",
+                    "GOOGLE_SHEETS",
+                    "Connected '${workbook.spreadsheetTitle}' (${workbook.spreadsheetId.take(10)}...)",
+                    22L,
+                    true
+                )
+
+                val syncRes = syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = accessToken, silent = true)
+                val latestWb = syncRes.getOrNull()?.workbook ?: _googleSheetsWorkbook.value ?: workbook
+
+                val driveMsg = if (ensuredFolder != null) {
+                    val backupRes = performFullBackupInternal(
+                        explicitAccessToken = accessToken,
+                        connectedEmail = resolvedEmail,
+                        silent = true,
+                        fallbackWorkbook = latestWb
+                    )
+                    refreshDriveBackupsListInternal(explicitAccessToken = accessToken)
+                    if (_autoBackupEnabled.value) {
+                        com.example.data.drive.GoogleDriveAutoBackupWorker.schedulePeriodicBackup(getApplication())
+                    }
+                    backupRes.getOrNull()?.let { " & Drive backup (${it.recordCount} records)" } ?: " & Drive folder linked"
+                } else {
+                    ""
+                }
+
+                _uiMessage.value = UiMessage.Success(
+                    "Google Workspace live! '${latestWb.spreadsheetTitle}' (${latestWb.syncedOrderCount} orders)$driveMsg"
+                )
+                onComplete(Result.success(latestWb))
+            } catch (e: Exception) {
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                    message = e.localizedMessage ?: "Google Workspace connection error",
+                    workbook = _googleSheetsWorkbook.value
+                )
+                _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                    message = e.localizedMessage ?: "Google Drive connection error",
+                    folder = googleDriveBackupRepository.getSavedFolder()
+                )
+                _uiMessage.value = UiMessage.Error("Google Workspace error: ${e.localizedMessage}")
+                onComplete(Result.failure(e))
+            } finally {
+                _isSheetSyncing.value = false
+                _isDriveWorking.value = false
+            }
+        }
+    }
+
+    fun syncOrdersWithGoogleSheetNow(
+        explicitAccessToken: String? = null,
+        onComplete: (Result<com.example.data.sheets.GoogleSheetsSyncSummary>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = explicitAccessToken, silent = false)
+            onComplete(res)
+        }
+    }
+
+    fun syncOrdersWithGoogleSheetSilentlyIfReady() {
+        if (_googleSheetsWorkbook.value == null || _isSheetSyncing.value) return
+        viewModelScope.launch {
+            val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+                .tryGetCachedOrSilentWorkspaceToken(getApplication())
+            if (!silentToken.isNullOrBlank()) {
+                syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = silentToken, silent = true)
+            }
+        }
+    }
+
+    private suspend fun mirrorRemoteOrderToSheetIfReady(
+        remoteOrder: OrderEntity,
+        remoteItems: List<OrderItemEntity>,
+        isStatusUpdate: Boolean
+    ) {
+        if (_googleSheetsWorkbook.value == null) return
+        val silentToken = com.example.data.sheets.GoogleSheetsOAuthHelper
+            .tryGetCachedOrSilentWorkspaceToken(getApplication()) ?: return
+        val route = repository.getShopById(remoteOrder.shopId)?.route ?: "Assigned Beat"
+        val itemsToWrite = if (remoteItems.isNotEmpty()) remoteItems else repository.getOrderItems(remoteOrder.id)
+
+        val res = if (isStatusUpdate && remoteOrder.id in _syncedSheetOrderIds.value) {
+            googleSheetsSyncRepository.updateOrderStatusInSheet(
+                context = getApplication(),
+                orderId = remoteOrder.id,
+                status = remoteOrder.status,
+                deliveryStatus = remoteOrder.deliveryStatus,
+                cashReceived = remoteOrder.cashReceived,
+                fallbackOrder = remoteOrder,
+                fallbackItems = itemsToWrite,
+                fallbackRoute = route,
+                explicitAccessToken = silentToken
+            )
+        } else if (remoteOrder.id !in _syncedSheetOrderIds.value || isStatusUpdate) {
+            googleSheetsSyncRepository.pushOrderToSheet(
+                context = getApplication(),
+                order = remoteOrder,
+                items = itemsToWrite,
+                route = route,
+                explicitAccessToken = silentToken
+            )
+        } else {
+            return
+        }
+
+        if (res.isSuccess) {
+            _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+            googleSheetsSyncRepository.getSavedWorkbook()?.let { updatedWb ->
+                _googleSheetsWorkbook.value = updatedWb
+                if (_googleSheetsState.value !is com.example.data.sheets.GoogleSheetsConnectionState.Syncing) {
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
+                }
+                firestoreSyncManager.saveGoogleSheetsConfig(
+                    config = updatedWb,
+                    driveFolder = googleDriveBackupRepository.getSavedFolder(),
+                    appVersion = com.example.BuildConfig.VERSION_NAME
+                )
+            }
+            firestoreSyncManager.logSyncEvent(
+                "OUTBOUND_GOOGLE_SHEETS",
+                "GOOGLE_SHEETS",
+                "Relayed Firestore Order #${remoteOrder.id.takeLast(6)} (${remoteOrder.shopName}) to Sheet row #${res.getOrNull() ?: 2}",
+                20L,
+                true
+            )
+        }
+    }
+
+    private suspend fun syncOrdersWithGoogleSheetNowInternal(
+        explicitAccessToken: String? = null,
+        silent: Boolean = false
+    ): Result<com.example.data.sheets.GoogleSheetsSyncSummary> {
+        _isSheetSyncing.value = true
+        _googleSheetsWorkbook.value?.let { wb ->
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Syncing(wb)
+        }
+        return try {
+            val localOrders = repository.getAllOrdersSnapshot()
+            val summaryRes = googleSheetsSyncRepository.syncAllOrdersWithSheet(
+                context = getApplication(),
+                localOrders = localOrders,
+                itemsProvider = { orderId -> repository.getOrderItems(orderId) },
+                routeResolver = { shopId -> repository.getShopById(shopId)?.route ?: "Assigned Beat" },
+                stockFlows = stockFlowSnapshot.value.productFlows,
+                closings = closings.value,
+                connectedEmail = _googleSheetsWorkbook.value?.connectedEmail.orEmpty(),
+                explicitAccessToken = explicitAccessToken
+            )
+            if (summaryRes.isFailure) {
+                val err = summaryRes.exceptionOrNull() ?: IllegalStateException("Sync failed")
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                    message = err.localizedMessage ?: "Google Sheets sync error",
+                    workbook = _googleSheetsWorkbook.value
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Google Sheets sync needs OAuth reconnect")
+                }
+                return summaryRes
+            }
+
+            val summary = summaryRes.getOrThrow()
+            val localById = localOrders.associateBy { it.id }
+            var pulledNewCount = 0
+            var reconciledCount = 0
+
+            for (row in summary.pulledRows) {
+                val existingLocal = localById[row.orderId]
+                if (existingLocal == null) {
+                    val createdMs = parseSheetTimestamp(row.orderDateTime)
+                    val importedOrder = OrderEntity(
+                        id = row.orderId,
+                        shopId = row.shopId.ifBlank { "SHP-SHEET" },
+                        shopName = row.shopName.ifBlank { "Sheet Retailer" },
+                        staffId = row.staffId.ifBlank { "USR-STAFF-SHEET" },
+                        staffName = row.staffName.ifBlank { "Field Staff" },
+                        status = row.orderStatus,
+                        totalAmount = row.totalAmount,
+                        totalRetailerMargin = 0.0,
+                        paymentMode = row.paymentMode,
+                        cashReceived = row.cashCollected,
+                        deliveryStatus = row.deliveryStatus,
+                        isLocked = true,
+                        idempotencyKey = row.orderId,
+                        createdAt = createdMs
+                    )
+                    repository.upsertStreamedOrder(importedOrder, emptyList())
+                    firestoreSyncManager.pushOrder(importedOrder, emptyList())
+                    pulledNewCount++
+                } else if (
+                    existingLocal.status != row.orderStatus ||
+                    existingLocal.deliveryStatus != row.deliveryStatus ||
+                    kotlin.math.abs(existingLocal.cashReceived - row.cashCollected) > 0.01
+                ) {
+                    repository.updateOrderStatusAndCash(
+                        orderId = row.orderId,
+                        status = row.orderStatus,
+                        deliveryStatus = row.deliveryStatus,
+                        cashReceived = row.cashCollected
+                    )
+                    firestoreSyncManager.pushOrderStatusUpdate(
+                        orderId = row.orderId,
+                        status = row.orderStatus,
+                        deliveryStatus = row.deliveryStatus,
+                        cashReceived = row.cashCollected,
+                        fallbackOrder = existingLocal
+                    )
+                    reconciledCount++
+                }
+            }
+
+            _googleSheetsWorkbook.value = summary.workbook
+            _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
+                workbook = summary.workbook,
+                lastSyncAt = System.currentTimeMillis(),
+                latencyMs = summary.latencyMs
+            )
+            firestoreSyncManager.saveGoogleSheetsConfig(summary.workbook)
+            firestoreSyncManager.logSyncEvent(
+                "OUTBOUND_GOOGLE_SHEETS",
+                "GOOGLE_SHEETS",
+                "Sheet synced: +${summary.pushedCount} pushed, +$pulledNewCount pulled, $reconciledCount updated (${summary.totalSheetOrders} total)",
+                summary.latencyMs,
+                true
+            )
+            if (!silent) {
+                _uiMessage.value = UiMessage.Success(
+                    "Google Sheet synced (${summary.totalSheetOrders} rows • +${summary.pushedCount} sent, +$pulledNewCount pulled)"
+                )
+            }
+            summaryRes
+        } catch (e: Exception) {
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                message = e.localizedMessage ?: "Google Sheets sync failed",
+                workbook = _googleSheetsWorkbook.value
+            )
+            if (!silent) {
+                _uiMessage.value = UiMessage.Error("Google Sheets sync failed: ${e.localizedMessage}")
+            }
+            Result.failure(e)
+        } finally {
+            _isSheetSyncing.value = false
+        }
+    }
+
+    fun updateOrderStatusAndSyncToCloudAndSheet(
+        order: OrderEntity,
+        newStatus: String,
+        newDeliveryStatus: String,
+        newCashCollected: Double = order.cashReceived
+    ) {
+        viewModelScope.launch {
+            try {
+                repository.updateOrderStatusAndCash(
+                    orderId = order.id,
+                    status = newStatus,
+                    deliveryStatus = newDeliveryStatus,
+                    cashReceived = newCashCollected
+                )
+                val updatedOrder = order.copy(
+                    status = newStatus,
+                    deliveryStatus = newDeliveryStatus,
+                    cashReceived = newCashCollected
+                )
+                val routeForOrder = repository.getShopById(order.shopId)?.route
+                    ?: (_activeAdminSession.value ?: _currentUser.value).route
+                val fsOk = firestoreSyncManager.pushOrderStatusUpdate(
+                    orderId = order.id,
+                    status = newStatus,
+                    deliveryStatus = newDeliveryStatus,
+                    cashReceived = newCashCollected,
+                    fallbackOrder = updatedOrder,
+                    route = routeForOrder
+                )
+                var sheetMsg = ""
+                if (_googleSheetsWorkbook.value != null) {
+                    val items = repository.getOrderItems(order.id)
+                    val route = repository.getShopById(order.shopId)?.route ?: "Assigned Beat"
+                    val sheetRes = googleSheetsSyncRepository.updateOrderStatusInSheet(
+                        context = getApplication(),
+                        orderId = order.id,
+                        status = newStatus,
+                        deliveryStatus = newDeliveryStatus,
+                        cashReceived = newCashCollected,
+                        fallbackOrder = updatedOrder,
+                        fallbackItems = items,
+                        fallbackRoute = route
+                    )
+                    if (sheetRes.isSuccess) {
+                        _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                        _googleSheetsWorkbook.value?.let { wb ->
+                            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(wb)
+                        }
+                        firestoreSyncManager.logSyncEvent(
+                            "OUTBOUND_GOOGLE_SHEETS",
+                            "GOOGLE_SHEETS",
+                            "Admin status '$newStatus / $newDeliveryStatus' written to Sheet row #${sheetRes.getOrNull() ?: 2}",
+                            20L,
+                            true
+                        )
+                        sheetMsg = " & Google Sheet"
+                    } else {
+                        sheetMsg = " (Sheet sync pending OAuth)"
+                    }
+                }
+                markDriveDirtyAndScheduleAutoBackup()
+                _uiMessage.value = if (fsOk) {
+                    UiMessage.Success("Order #${order.id.takeLast(6)} updated ($newStatus)$sheetMsg!")
+                } else {
+                    UiMessage.Info("Saved locally; cloud sync queued$sheetMsg")
+                }
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Status update failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    // ==========================================
+    // GOOGLE DRIVE CLOUD BACKUP & RESTORE
+    // ==========================================
+
+    private fun markDriveDirtyAndScheduleAutoBackup() {
+        googleDriveBackupRepository.markDirty()
+        if (_autoBackupEnabled.value) {
+            com.example.data.drive.GoogleDriveAutoBackupWorker.scheduleDebouncedBackup(getApplication())
+        }
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        googleDriveBackupRepository.setAutoBackupEnabled(enabled)
+        _autoBackupEnabled.value = enabled
+        val currentState = _googleDriveState.value
+        if (currentState is com.example.data.drive.GoogleDriveBackupState.IdleBackedUp) {
+            _googleDriveState.value = currentState.copy(autoBackupEnabled = enabled)
+        }
+        if (enabled && googleDriveBackupRepository.getSavedFolder() != null) {
+            com.example.data.drive.GoogleDriveAutoBackupWorker.schedulePeriodicBackup(getApplication())
+            if (googleDriveBackupRepository.isDirty()) {
+                com.example.data.drive.GoogleDriveAutoBackupWorker.scheduleDebouncedBackup(getApplication())
+            }
+        } else {
+            com.example.data.drive.GoogleDriveAutoBackupWorker.cancelPeriodicBackup(getApplication())
+        }
+        _uiMessage.value = UiMessage.Info(
+            if (enabled) "Google Drive Auto-Backup enabled" else "Google Drive Auto-Backup paused"
+        )
+    }
+
+    fun backupToGoogleDriveNow(
+        explicitAccessToken: String? = null,
+        onComplete: (Result<com.example.data.drive.GoogleDriveBackupState.IdleBackedUp>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = performFullBackupInternal(
+                explicitAccessToken = explicitAccessToken,
+                connectedEmail = _googleSheetsWorkbook.value?.connectedEmail
+                    ?: googleDriveBackupRepository.getSavedFolder()?.connectedEmail.orEmpty(),
+                silent = false,
+                fallbackWorkbook = _googleSheetsWorkbook.value
+            )
+            if (res.isSuccess) {
+                refreshDriveBackupsListInternal(explicitAccessToken = explicitAccessToken)
+            }
+            onComplete(res)
+        }
+    }
+
+    private suspend fun performFullBackupInternal(
+        explicitAccessToken: String? = null,
+        connectedEmail: String = "",
+        silent: Boolean = false,
+        fallbackWorkbook: com.example.data.sheets.GoogleSheetsWorkbookConfig? = _googleSheetsWorkbook.value
+    ): Result<com.example.data.drive.GoogleDriveBackupState.IdleBackedUp> {
+        _isDriveWorking.value = true
+        _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.BackingUp(
+            googleDriveBackupRepository.getSavedFolder()
+        )
+        return try {
+            val res = googleDriveBackupRepository.performFullBackup(
+                context = getApplication(),
+                database = database,
+                connectedEmail = connectedEmail,
+                appVersionName = com.example.BuildConfig.VERSION_NAME,
+                explicitAccessToken = explicitAccessToken
+            )
+            res.onSuccess { idle ->
+                _googleDriveState.value = idle
+                firestoreSyncManager.saveDriveBackupMetadata(
+                    folder = idle.folder,
+                    lastBackupAt = idle.lastBackupAt,
+                    lastFileName = idle.lastFileName,
+                    lastChecksum = idle.lastChecksum,
+                    recordCount = idle.recordCount,
+                    autoBackupEnabled = idle.autoBackupEnabled,
+                    appVersion = com.example.BuildConfig.VERSION_NAME,
+                    fallbackWorkbook = fallbackWorkbook
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Success(
+                        "Google Drive backup complete: ${idle.recordCount} records (${idle.lastFileName})"
+                    )
+                }
+            }.onFailure { err ->
+                _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                    message = err.localizedMessage ?: "Google Drive backup failed",
+                    folder = googleDriveBackupRepository.getSavedFolder()
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Error("Google Drive backup error: ${err.localizedMessage}")
+                }
+            }
+            res
+        } finally {
+            _isDriveWorking.value = false
+        }
+    }
+
+    fun refreshDriveBackupsList(explicitAccessToken: String? = null) {
+        viewModelScope.launch {
+            refreshDriveBackupsListInternal(explicitAccessToken)
+        }
+    }
+
+    private suspend fun refreshDriveBackupsListInternal(explicitAccessToken: String? = null) {
+        val res = googleDriveBackupRepository.listBackupRevisions(
+            context = getApplication(),
+            explicitAccessToken = explicitAccessToken
+        )
+        res.onSuccess { list ->
+            _driveBackupRevisions.value = list
+        }
+    }
+
+    fun restoreBackupFromGoogleDrive(
+        revision: com.example.data.drive.DriveBackupRevision,
+        explicitAccessToken: String? = null,
+        onComplete: (Result<com.example.data.drive.BackupRestoreReport>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isDriveWorking.value = true
+            _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Restoring(revision.fileName)
+            try {
+                val actor = _activeAdminSession.value ?: _currentUser.value
+                val res = googleDriveBackupRepository.restoreFromBackupRevision(
+                    context = getApplication(),
+                    database = database,
+                    fileId = revision.fileId,
+                    fileName = revision.fileName,
+                    actorId = actor.id,
+                    actorName = actor.name,
+                    explicitAccessToken = explicitAccessToken
+                )
+                res.onSuccess { report ->
+                    _lastRestoreReport.value = report
+                    _googleDriveState.value = googleDriveBackupRepository.buildRestoredInitialState()
+                    firestoreSyncManager.logSyncEvent(
+                        "INBOUND_GOOGLE_DRIVE",
+                        "GOOGLE_DRIVE",
+                        "Restored ${report.restoredRecords} records from '${report.fileName}'",
+                        28L,
+                        true
+                    )
+                    _uiMessage.value = UiMessage.Success(
+                        "Restored ${report.restoredRecords} records (${report.ordersRestored} orders, ${report.productsRestored} SKUs) from Google Drive!"
+                    )
+                }.onFailure { err ->
+                    _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                        message = err.localizedMessage ?: "Google Drive restore failed",
+                        folder = googleDriveBackupRepository.getSavedFolder()
+                    )
+                    _uiMessage.value = UiMessage.Error("Restore failed: ${err.localizedMessage}")
+                }
+                onComplete(res)
+            } finally {
+                _isDriveWorking.value = false
+            }
+        }
+    }
+
+    fun deleteDriveBackupRevision(
+        revision: com.example.data.drive.DriveBackupRevision,
+        permanentDelete: Boolean = false,
+        explicitAccessToken: String? = null,
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isDriveWorking.value = true
+            try {
+                val res = googleDriveBackupRepository.deleteBackupRevision(
+                    context = getApplication(),
+                    fileId = revision.fileId,
+                    permanentDelete = permanentDelete,
+                    explicitAccessToken = explicitAccessToken
+                )
+                res.onSuccess {
+                    _driveBackupRevisions.value = _driveBackupRevisions.value.filterNot { it.fileId == revision.fileId }
+                    firestoreSyncManager.logSyncEvent(
+                        "DELETE_GOOGLE_DRIVE",
+                        "GOOGLE_DRIVE",
+                        "Deleted Drive backup '${revision.fileName}'",
+                        20L,
+                        true
+                    )
+                    _uiMessage.value = UiMessage.Success("Removed Drive backup '${revision.fileName}'")
+                }.onFailure { err ->
+                    _uiMessage.value = UiMessage.Error("Delete failed: ${err.localizedMessage}")
+                }
+                onComplete(res)
+            } finally {
+                _isDriveWorking.value = false
+            }
+        }
+    }
+
+    suspend fun verifyLocalSnapshotChecksum(): Triple<String, Int, String> {
+        val bundle = com.example.data.drive.AgencyBackupSerializer.serializeSnapshot(
+            database = database,
+            appVersionName = com.example.BuildConfig.VERSION_NAME
+        )
+        return Triple(bundle.sha256Checksum, bundle.totalRecords, "${bundle.ordersCount} orders")
+    }
+
+    private fun parseSheetTimestamp(raw: String): Long {
+        if (raw.isBlank()) return System.currentTimeMillis()
+        val formats = listOf("yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "dd/MM/yyyy HH:mm:ss")
+        for (pattern in formats) {
+            try {
+                val parsed = SimpleDateFormat(pattern, Locale.US).parse(raw.trim())
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return System.currentTimeMillis()
+    }
+
+    /**
+     * Loads chronological Completed Order History for the current device with strict role scoping:
+     * - Admin devices: fetches all employees' completed orders from Firestore AND merges live rows
+     *   from the connected Google Sheets `Orders` tab (with local Room offline fallback).
+     * - Employee devices: fetches ONLY the current employee's own completed orders from Firestore
+     *   (`staffId == currentUser.id`) and NEVER ingests multi-employee Google Sheets rows.
+     */
+    fun loadCompletedOrderHistory(forceRemoteRefresh: Boolean = true) {
+        viewModelScope.launch {
+            val adminSession = _activeAdminSession.value
+            val staffUser = _currentUser.value
+            val isAdminScope = adminSession != null || staffUser.role == UserRole.ADMIN
+            val scopedStaffId = if (isAdminScope) "" else staffUser.id
+            val scopedStaffName = if (isAdminScope) (adminSession?.name ?: staffUser.name) else staffUser.name
+            val shopRouteById = shops.value.associate { it.id to it.route }
+            val localOrdersSnapshot = orders.value
+
+            // Immediately show role-scoped local cache while remote sources load
+            val initialRecords = mergeCompletedOrderHistory(
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId,
+                firestoreOrders = emptyList(),
+                sheetRows = emptyList(),
+                localOrders = localOrdersSnapshot,
+                shopRouteById = shopRouteById
+            )
+
+            _completedOrderHistoryState.value = _completedOrderHistoryState.value.copy(
+                isLoading = true,
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId,
+                scopedStaffName = scopedStaffName,
+                records = if (_completedOrderHistoryState.value.records.isEmpty()) initialRecords else _completedOrderHistoryState.value.records,
+                errorMessage = null
+            )
+
+            val errors = mutableListOf<String>()
+            var firestoreOrders: List<OrderEntity> = emptyList()
+            var firestoreOk = false
+
+            if (forceRemoteRefresh) {
+                val fsRes = firestoreSyncManager.fetchCompletedOrdersFromFirestore(
+                    isAdminScope = isAdminScope,
+                    scopedStaffId = scopedStaffId
+                )
+                if (fsRes.isSuccess) {
+                    firestoreOrders = fsRes.getOrThrow()
+                    firestoreOk = true
+                } else {
+                    val err = fsRes.exceptionOrNull()?.localizedMessage ?: "Firestore unreachable"
+                    errors.add("Cloud: $err")
+                }
+            }
+
+            // Admin-only: merge Google Sheets live Orders tab when workbook is connected
+            var sheetRows: List<com.example.data.sheets.SheetOrderRow> = emptyList()
+            var sheetsOk = false
+            if (isAdminScope && forceRemoteRefresh) {
+                val savedWb = googleSheetsSyncRepository.getSavedWorkbook()
+                if (savedWb != null) {
+                    val sheetRes = googleSheetsSyncRepository.fetchOrdersFromConnectedSheet(getApplication())
+                    if (sheetRes.isSuccess) {
+                        sheetRows = sheetRes.getOrThrow()
+                        sheetsOk = true
+                    } else {
+                        val err = sheetRes.exceptionOrNull()?.localizedMessage ?: "Sheets sync pending"
+                        errors.add("Sheets: $err")
+                    }
+                }
+            }
+
+            val merged = mergeCompletedOrderHistory(
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId,
+                firestoreOrders = firestoreOrders,
+                sheetRows = if (isAdminScope) sheetRows else emptyList(),
+                localOrders = orders.value,
+                shopRouteById = shops.value.associate { it.id to it.route }
+            )
+
+            _completedOrderHistoryState.value = CompletedOrderHistoryUiState(
+                isLoading = false,
+                isAdminScope = isAdminScope,
+                scopedStaffId = scopedStaffId,
+                scopedStaffName = scopedStaffName,
+                records = merged,
+                firestoreConnected = firestoreOk || _isFirestoreConnected.value,
+                sheetsConnected = isAdminScope && (sheetsOk || _googleSheetsWorkbook.value != null),
+                firestoreCount = firestoreOrders.size,
+                sheetsCount = if (isAdminScope) sheetRows.count { isCompletedOrderStatus(it.orderStatus, it.deliveryStatus) } else 0,
+                lastRefreshedAt = System.currentTimeMillis(),
+                errorMessage = errors.takeIf { it.isNotEmpty() && !firestoreOk && !sheetsOk }?.joinToString(" • ")
+            )
+        }
+    }
+
+    /**
+     * Admin-only quick update for a product's category (used from Admin Purchase Entry & Inventory).
+     * Persists immediately to Room and syncs to Firestore `products/{productId}`.
+     */
+    fun updateProductCategory(
+        productId: String,
+        newCategory: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            _uiMessage.value = UiMessage.Error("Only Admin can update product categories")
+            return
+        }
+        val cleanCategory = newCategory.trim()
+        if (cleanCategory.isBlank()) {
+            _uiMessage.value = UiMessage.Error("Category name cannot be empty")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val product = products.value.find { it.id == productId }
+                    ?: repository.getProductById(productId)
+                if (product == null) {
+                    _uiMessage.value = UiMessage.Error("Product not found")
+                    return@launch
+                }
+                if (product.category.equals(cleanCategory, ignoreCase = true)) {
+                    onSuccess()
+                    return@launch
+                }
+                repository.updateProductCategory(productId, cleanCategory)
+                val updatedProduct = product.copy(category = cleanCategory, updatedAt = System.currentTimeMillis())
+                if (isFirebaseConfigured()) {
+                    launch(Dispatchers.IO) {
+                        firestoreSyncManager.updateProductCategoryInFirestore(updatedProduct, cleanCategory)
+                    }
+                }
+                markDriveDirtyAndScheduleAutoBackup()
+                _uiMessage.value = UiMessage.Success(
+                    "Updated category of ${product.name} to \"$cleanCategory\""
+                )
+                onSuccess()
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Failed to update category: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        sheetsPollingJob?.cancel()
+        cloudHeartbeatJob?.cancel()
+        cloudRecoveryJob?.cancel()
+        stopRepositorySnapshotCollectors()
+        super.onCleared()
+        firebaseAuthListener?.let { listener ->
+            if (isFirebaseConfigured()) {
+                runCatching { com.google.firebase.Firebase.auth.removeAuthStateListener(listener) }
+            }
+        }
+        networkMonitor.stop()
+        firestoreCashClosingRepository.stopObserving()
+        firestoreSyncManager.stopListeners()
+    }
+}

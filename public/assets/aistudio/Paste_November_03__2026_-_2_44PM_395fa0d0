@@ -1,0 +1,1255 @@
+# VJ AGENCY – COMPLETE DISTRIBUTION ERP
+# CRITICAL BUSINESS WORKFLOW CORRECTION & SYSTEM REDESIGN
+## MASTER IMPLEMENTATION META PROMPT
+
+You are a Senior Software Architect, Distribution ERP Consultant, Full-Stack Developer, Database Engineer, UI/UX Designer, QA Engineer, and Cybersecurity Specialist.
+
+Your responsibility is to audit and correct the existing VJ AGENCY Distribution Management Software.
+
+The current application has several critical business workflow problems:
+
+1. Shop registration does not properly capture geographical location.
+2. Order entry does not ask for unit type or quantity correctly.
+3. Admin does not have a proper product pricing management module.
+4. Inventory is not properly connected to daily sales.
+5. Vehicle stock loading and return reconciliation are missing or incomplete.
+6. Admin and Staff responsibilities are mixed.
+7. Admin Panel contains unnecessary operational functionality.
+8. Multiple UI and functional errors exist throughout the application.
+
+Your objective is to correct the complete business workflow, not merely improve the appearance.
+
+IMPORTANT:
+- Inspect the existing repository before modifying files.
+- Preserve working features and existing business data.
+- Do not rewrite the entire application unnecessarily.
+- Do not upgrade dependencies without explicit owner approval.
+- Do not introduce paid services without approval.
+- Do not use fake data in production functionality.
+- Do not claim features are completed without testing.
+
+# 1. PERMANENT BRANDING
+
+Official brand: VJ AGENCY.
+
+Use this brand consistently throughout the application.
+
+Preserve the approved logo and existing branding direction.
+
+Use:
+- Royal Blue.
+- Deep Navy.
+- Gold.
+- White.
+- Neutral Gray.
+
+Maintain a professional distribution management software identity.
+
+# 2. APPLICATION RESPONSIBILITY SEPARATION
+
+There must be two distinct application experiences.
+
+## A. ADMIN APPLICATION
+
+Admin is responsible for business administration and control.
+
+Admin modules must include:
+
+1. Admin Dashboard.
+2. Product Management.
+3. Product Pricing Management.
+4. Purchase Cost Management.
+5. Inventory Management.
+6. Warehouse Management.
+7. Vehicle Stock Management.
+8. Daily Stock Loading.
+9. Stock Reconciliation.
+10. Stock Adjustments.
+11. Staff Management.
+12. Retailer Administration.
+13. Cash Closing Review.
+14. Returns Approval.
+15. Replacements Approval.
+16. Expenses Management.
+17. Reports and Analytics.
+18. Business Settings.
+19. User Permissions.
+20. Audit Logs.
+21. System Configuration.
+
+IMPORTANT:
+
+**Admin Panel must NOT contain an order-taking or normal sales-entry module.**
+
+Admin should not use the Staff order-entry workflow.
+
+Admin can VIEW confirmed orders through read-only reports and transaction records where necessary, but cannot use the Admin Panel as a normal Staff sales application.
+
+Do not provide Admin with unnecessary operational order-entry screens.
+
+## B. STAFF APPLICATION
+
+All normal daily business operations must happen through the Staff application.
+
+Staff modules:
+
+1. Staff Login.
+2. Staff Dashboard.
+3. Shop Registration.
+4. Shop Location Capture.
+5. Retailer Management within authorized permissions.
+6. Product Catalogue.
+7. Order Entry.
+8. Tray/Piece Quantity Selection.
+9. Billing.
+10. Delivery.
+11. WhatsApp Bill Sharing.
+12. Cash Collection.
+13. Daily Sales.
+14. Vehicle Stock View.
+15. Daily Closing.
+16. Vehicle Balance.
+17. Return and Replacement Requests.
+18. Synchronization Status.
+
+Staff cannot access Admin-only configuration.
+
+# 3. GOOGLE CURRENT LOCATION – SHOP REGISTRATION
+
+Add Google Maps-compatible current location capture to the Add New Shop form.
+
+This is a mandatory requirement.
+
+## 3.1 Location Input
+
+When Staff registers a new retailer/shop, provide a dedicated Location Details section.
+
+Fields:
+
+- Shop Address.
+- Area / Locality.
+- City.
+- State.
+- Postal Code.
+- Latitude.
+- Longitude.
+- Location Accuracy.
+- Location Capture Timestamp.
+
+Add a button:
+
+**Use Current Location**
+
+When clicked:
+
+1. Request Android location permission.
+2. Request device current location.
+3. Retrieve latitude and longitude.
+4. Display the captured location.
+5. Populate available address information through reverse geocoding if a supported service is configured.
+6. Allow the user to review and correct the address.
+7. Save location information with the shop record.
+
+Example:
+
+Shop Name: Sri Murugan Stores
+
+Address: [Captured or manually entered address]
+
+Latitude: 10.xxxxxx
+
+Longitude: 77.xxxxxx
+
+Location Accuracy: 12 metres
+
+Location Status: Captured Successfully
+
+## 3.2 Location Permissions
+
+Handle:
+
+- Permission granted.
+- Permission denied.
+- Permission permanently denied.
+- GPS disabled.
+- Location timeout.
+- Internet unavailable.
+- Inaccurate GPS location.
+- Reverse-geocoding failure.
+
+Do not block shop registration if GPS is unavailable.
+
+Provide a manual address entry fallback.
+
+Do not repeatedly request permission without user action.
+
+Only capture location when the user explicitly taps Use Current Location.
+
+Do not track staff continuously.
+
+Do not collect background location.
+
+Do not share shop coordinates with unauthorized users.
+
+## 3.3 Map Integration
+
+If a supported Google Maps integration is configured:
+
+- Allow the user to view the captured location.
+- Allow location confirmation.
+- Allow correction by selecting a location on the map where supported.
+
+Do not assume Google Maps API usage is free.
+
+Evaluate cost and request approval before activating paid APIs.
+
+Store coordinates and address independently so that the system can work even if map services are temporarily unavailable.
+
+# 4. PRODUCT ORDER ENTRY – MANDATORY CORRECTION
+
+Current problem:
+
+When Staff clicks Add Order / Add Product, the application does not correctly ask:
+
+- What quantity?
+- Which unit?
+- Tray or Piece?
+
+This must be corrected.
+
+Every order item must have explicit unit selection and quantity entry.
+
+## 4.1 Product Selection
+
+When Staff selects a product, open a clear quantity-entry screen or dialog.
+
+Display:
+
+- Product Name.
+- Product Image.
+- Available Tray Stock.
+- Available Piece Stock.
+- MRP.
+- Authorized Selling Price.
+- Enabled Units.
+
+Example:
+
+Product: Arokya Double Toned Milk 500ml
+
+Available Stock:
+- Tray: 35
+- Piece: 50
+
+Unit Selection:
+
+[ Tray ] [ Piece ]
+
+Quantity:
+
+[ Enter Quantity ]
+
+Price:
+
+[ Automatically calculated ]
+
+Subtotal:
+
+[ Automatically calculated ]
+
+Buttons:
+
+[ Cancel ] [ Add to Order ]
+
+## 4.2 Both Units
+
+If both units are enabled, allow the staff member to add Tray and Piece quantities independently.
+
+Example:
+
+Tray Quantity: 2
+
+Piece Quantity: 5
+
+Pieces per Tray: 20
+
+The system must store the actual quantities separately.
+
+If only one unit is enabled, show only that unit.
+
+Never assume Tray as the default without showing the selected unit clearly.
+
+Never silently treat a quantity as Pieces or Trays.
+
+Quantity must be greater than zero.
+
+## 4.3 Cart Management
+
+After adding a product:
+
+- Show it in the order cart.
+- Show selected unit.
+- Show quantity.
+- Show unit price.
+- Show subtotal.
+- Allow editing draft quantities.
+- Allow removing draft items.
+- Recalculate totals.
+- Validate stock before final confirmation.
+
+Prevent duplicate product lines from causing incorrect totals.
+
+Combine lines only when product, unit, price configuration, and relevant transaction attributes are compatible.
+
+## 4.4 Stock Validation
+
+If Staff requests:
+
+2 Trays but only 1 Tray is available,
+
+show:
+
+Insufficient Tray Stock.
+
+Available: 1 Tray.
+
+Requested: 2 Trays.
+
+If Piece stock is available, do not silently convert it into Tray stock.
+
+Do not partially confirm the order.
+
+Both unit quantities must be validated independently.
+
+# 5. ADMIN PRODUCT PRICING MANAGEMENT
+
+Currently Admin does not have a proper price configuration option.
+
+Create a complete Product Pricing Management module.
+
+Admin must control all product pricing.
+
+For every product, maintain these separate financial fields:
+
+1. Purchase Cost – What VJ AGENCY pays the supplier.
+2. Agency Selling Price – Price at which VJ AGENCY sells to the retailer.
+3. Retailer MRP – Maximum retail price displayed to consumers.
+4. Retailer Margin – Difference between MRP and Agency Selling Price.
+
+Example:
+
+Product: Arokya Double Toned Milk 500ml
+
+Purchase Cost: ₹425
+
+Agency Selling Price: ₹460
+
+Retailer MRP: ₹500
+
+Retailer Margin: ₹40
+
+Retailer Margin Percentage:
+
+(500 - 460) / 500 × 100 = 8%
+
+VJ AGENCY Gross Margin:
+
+460 - 425 = ₹35
+
+VJ AGENCY Margin Percentage:
+
+(460 - 425) / 460 × 100 = 7.61%
+
+All values are illustrative only.
+
+Use actual Admin-configured values.
+
+## 5.1 Pricing Screen
+
+Admin must be able to:
+
+- Create product pricing.
+- Edit current pricing.
+- View pricing history.
+- Configure effective dates.
+- Configure Tray price.
+- Configure Piece price.
+- Select pricing mode.
+- Configure MRP.
+- Configure purchase cost.
+- View retailer margin.
+- View agency gross margin.
+- Activate/deactivate pricing.
+
+## 5.2 Pricing Permissions
+
+Admin:
+- Can view and change all pricing fields.
+
+Staff:
+- Can view only authorized selling prices and permitted MRP information.
+- Cannot view purchase cost.
+- Cannot view internal agency profit.
+- Cannot edit prices.
+- Cannot modify pricing configuration.
+
+Never send purchase cost or internal margin data in Staff API responses.
+
+## 5.3 Historical Pricing
+
+Every confirmed order must preserve its actual transaction price.
+
+Changing current pricing must not change historical bills.
+
+Maintain pricing history and audit records.
+
+# 6. DUAL UNIT PRICING – TRAY AND PIECE
+
+Preserve the existing approved dual-unit business rules.
+
+Admin can enable:
+
+- Tray.
+- Piece.
+- Both.
+
+Admin configures Pieces per Tray for each product.
+
+Support two pricing modes.
+
+### Independent Pricing
+
+Admin sets Tray price and Piece price independently.
+
+### Conversion-Based Pricing
+
+Tray Price = Piece Price × Pieces per Tray.
+
+Admin must review and confirm the computed price.
+
+## Inventory Rule
+
+Tray and Piece balances are separate.
+
+Example:
+
+Tray Stock = 100
+
+Piece Stock = 50
+
+Conversion Ratio = 20
+
+Equivalent stock = 2,050 Pieces.
+
+But actual balances remain:
+
+Tray = 100
+
+Piece = 50
+
+Order 2 Trays + 5 Pieces:
+
+Deduct Tray = 2.
+
+Deduct Piece = 5.
+
+Never automatically convert stock during normal order confirmation.
+
+Any stock conversion requires a separate Admin-authorized operation with a reason and audit record.
+
+# 7. COMPLETE INVENTORY MANAGEMENT
+
+Create a proper inventory module in the Admin Panel.
+
+The inventory must reflect actual business operations.
+
+Do not use a single generic stock number for the entire business.
+
+Track inventory separately by location:
+
+1. Main Warehouse.
+2. Delivery Vehicle / Van.
+
+Future expansion:
+
+- Additional warehouses.
+- Additional vehicles.
+- Multiple branches.
+
+## 7.1 Daily Warehouse Stock Inward
+
+Admin must be able to record the products received into the warehouse.
+
+Example:
+
+Date: 03-11-2026
+
+Product: Arokya Milk 500ml
+
+Quantity Received:
+
+20 Trays.
+
+Purchase Cost:
+
+₹425 per Tray.
+
+Supplier / Source:
+
+Configured supplier.
+
+Reference:
+
+Purchase Receipt Number.
+
+The system must record:
+
+- Product.
+- Unit.
+- Quantity.
+- Purchase cost if authorized.
+- Supplier/source.
+- Reference document.
+- Date and time.
+- Entered by.
+- Notes.
+
+All inward transactions must create auditable stock movements.
+
+## 7.2 Initial Stock
+
+Admin must be able to record initial opening inventory.
+
+Opening inventory must not be confused with daily purchases or stock receipts.
+
+Maintain separate movement types:
+
+- Opening Stock.
+- Purchase Inward.
+- Stock Adjustment.
+- Warehouse-to-Vehicle Transfer.
+- Vehicle-to-Warehouse Return.
+- Approved Customer Return.
+- Damaged Stock.
+- Stock Conversion.
+
+## 7.3 Warehouse Inventory
+
+The Admin Inventory Dashboard must display:
+
+- Product.
+- Tray Stock.
+- Piece Stock.
+- Total Stock.
+- Purchase Cost where authorized.
+- Low Stock Status.
+- Recent Inward.
+- Recent Outward.
+- Current Balance.
+
+## 7.4 Vehicle Inventory
+
+Every delivery vehicle must have its own inventory balance.
+
+Admin must be able to assign a vehicle to a staff member or delivery executive.
+
+Daily loading must transfer stock from the warehouse to the vehicle.
+
+Example:
+
+Warehouse:
+
+Milk 500ml = 100 Trays.
+
+Daily Vehicle Loading:
+
+Milk 500ml = 20 Trays.
+
+After successful transfer:
+
+Warehouse = 80 Trays.
+
+Vehicle = 20 Trays.
+
+This must be a real stock transfer, not a duplicated stock entry.
+
+Both warehouse and vehicle movements must be recorded in one atomic transaction.
+
+# 8. DAILY DISTRIBUTION AND LIVE SALES INVENTORY
+
+This is one of the most important business workflows.
+
+The system must track the complete daily distribution process.
+
+## 8.1 Daily Vehicle Opening / Loading
+
+Before starting daily distribution:
+
+1. Admin or authorized warehouse operator selects the vehicle.
+2. Selects the delivery executive.
+3. Selects products.
+4. Selects Tray/Piece quantities.
+5. Reviews available warehouse stock.
+6. Confirms vehicle loading.
+
+After confirmation:
+
+- Warehouse stock decreases.
+- Vehicle stock increases.
+- Loading reference is generated.
+- Transaction is recorded.
+- Vehicle opening inventory is available to the Staff application.
+
+Prevent duplicate vehicle loading transactions.
+
+## 8.2 Staff Sales
+
+During distribution:
+
+1. Staff selects retailer.
+2. Selects products.
+3. Selects Tray/Piece units.
+4. Enters quantities.
+5. Reviews price and subtotal.
+6. Confirms order.
+7. Collects cash according to the business workflow.
+8. Generates bill.
+9. Optionally shares the bill through WhatsApp.
+
+When the server confirms the order:
+
+- Vehicle stock must decrease.
+- Order must be saved.
+- Cash transaction must be recorded according to payment rules.
+- Audit event must be created.
+
+The sales deduction must happen from the selected vehicle's stock, not from the main warehouse stock.
+
+## 8.3 Live Inventory Update
+
+Whenever an order is confirmed:
+
+- Reduce the corresponding product's vehicle Tray stock.
+- Reduce the corresponding product's vehicle Piece stock.
+- Update the remaining balance.
+- Update the Staff inventory view.
+- Update the Admin vehicle inventory view.
+
+Use transactional database operations.
+
+Do not rely on frontend calculations to change stock.
+
+If the order fails, inventory must remain unchanged.
+
+## 8.4 Multiple Staff / Vehicles
+
+Prepare the architecture for multiple vehicles and delivery staff.
+
+Each transaction must identify:
+
+- Vehicle.
+- Staff.
+- Route or distribution session.
+- Product.
+- Unit.
+- Quantity.
+- Transaction reference.
+
+Prevent stock from one vehicle being accidentally used by another.
+
+# 9. END-OF-DAY VEHICLE CLOSING AND WAREHOUSE RETURN
+
+This is mandatory.
+
+At the end of the delivery route, the vehicle must return to the warehouse.
+
+The system must support a complete Daily Vehicle Closing workflow.
+
+## 9.1 Daily Closing Screen
+
+Staff or authorized closing operator must see:
+
+- Vehicle.
+- Delivery Executive.
+- Route / Session.
+- Opening Stock.
+- Total Stock Loaded.
+- Total Sales.
+- Total Approved Returns.
+- Expected Remaining Stock.
+- Actual Remaining Stock.
+- Damaged Stock.
+- Missing / Discrepant Stock.
+
+Display Tray and Piece balances separately.
+
+## 9.2 Stock Reconciliation Formula
+
+For each product and unit:
+
+Expected Closing Vehicle Stock =
+
+Opening Vehicle Stock
++ Additional Authorized Loading
+- Confirmed Sales
++ Approved Customer Returns
+- Authorized Adjustments
+- Authorized Damage / Loss Movements.
+
+Do not count unapproved returns as available stock.
+
+Compare expected quantity with physically counted quantity.
+
+If they differ:
+
+- Display the discrepancy.
+- Require a reason.
+- Require Admin review or approval.
+- Record the adjustment separately.
+- Never silently force the balance to match.
+
+## 9.3 Return to Warehouse
+
+After physical reconciliation:
+
+1. Select the vehicle.
+2. Select the product.
+3. Select Tray/Piece quantity.
+4. Confirm physical quantity.
+5. Classify returned stock condition.
+6. Submit warehouse return.
+7. Require appropriate authorization.
+8. Transfer approved saleable quantities from vehicle to warehouse.
+9. Record damaged/quarantined quantities separately.
+10. Close the vehicle session.
+
+Example:
+
+Vehicle Opening: 20 Trays.
+
+Sales: 12 Trays.
+
+Expected Remaining: 8 Trays.
+
+Physical Return: 8 Trays.
+
+After approved return:
+
+Vehicle: 0 Trays.
+
+Warehouse: Increased by 8 Trays.
+
+The system must preserve the entire movement history.
+
+## 9.4 Daily Vehicle Closing Status
+
+Support statuses:
+
+- Not Started.
+- Loading.
+- In Distribution.
+- Return Pending.
+- Reconciliation Pending.
+- Discrepancy Pending.
+- Closed.
+- Reopened by Authorized Admin.
+
+Once closed, the session must not be silently modified.
+
+Any correction must create an authorized adjustment record.
+
+## 9.5 Cash Closing
+
+Vehicle closing and cash closing must be reconcilable.
+
+Expected Cash:
+
+Opening Cash
++ Cash Collected
+- Authorized Cash Expenses
+- Cash Deposited / Handed Over.
+
+Record actual cash and discrepancies.
+
+Do not automatically assume all order totals equal physical cash received unless payment is confirmed.
+
+# 10. ORDER MANAGEMENT RESPONSIBILITY
+
+Admin Panel:
+
+- No order-taking screen.
+- No normal sales-entry form.
+- No Staff-style cart.
+- No unnecessary order submission controls.
+
+Admin may view order records in read-only operational reports.
+
+Staff Application:
+
+- Create orders.
+- Add products.
+- Select units.
+- Enter quantities.
+- Confirm orders.
+- Generate bills.
+- Share bills.
+- Collect cash.
+- View own order history.
+
+Confirmed orders are immutable.
+
+Returns and replacements must use separate authorized workflows.
+
+# 11. REPORTS AND DASHBOARDS
+
+## Admin Dashboard
+
+Display:
+
+- Today's Sales.
+- Total Cash Collected.
+- Warehouse Stock.
+- Vehicle Stock.
+- Stock Inward.
+- Stock Outward.
+- Products Sold.
+- Low Stock.
+- Vehicle Loading Status.
+- Vehicles Yet to Return.
+- Vehicle Closing Status.
+- Cash Discrepancies.
+- Returns Pending Approval.
+- Stock Discrepancies.
+
+Do not show fake metrics.
+
+## Inventory Reports
+
+- Warehouse Stock.
+- Vehicle-wise Stock.
+- Product-wise Stock.
+- Tray Stock.
+- Piece Stock.
+- Daily Inward.
+- Daily Outward.
+- Vehicle Loading.
+- Vehicle Returns.
+- Damaged Stock.
+- Stock Adjustments.
+- Stock Conversion.
+- Inventory Reconciliation.
+
+## Sales Reports
+
+- Daily Sales.
+- Product-wise Sales.
+- Retailer-wise Sales.
+- Staff-wise Sales.
+- Vehicle-wise Sales.
+- Tray Sales.
+- Piece Sales.
+- Cash Collection.
+- Returns.
+- Replacements.
+
+## Staff Dashboard
+
+Display:
+
+- Assigned Vehicle.
+- Vehicle Opening Stock.
+- Available Vehicle Stock.
+- Today's Orders.
+- Today's Sales.
+- Cash Collected.
+- Daily Closing Status.
+- Pending Synchronization.
+
+Staff must not view purchase costs or internal profit.
+
+# 12. DATABASE AND BUSINESS TRANSACTION REQUIREMENTS
+
+Inspect the existing database before making changes.
+
+Ensure the schema can represent:
+
+- Warehouse inventory.
+- Vehicle inventory.
+- Daily vehicle sessions.
+- Stock loading.
+- Stock transfers.
+- Sales.
+- Stock deductions.
+- Vehicle returns.
+- Daily reconciliation.
+- Cash closing.
+- Location data.
+- Product unit configuration.
+- Historical pricing.
+
+Possible logical tables:
+
+- warehouses
+- vehicles
+- vehicle_assignments
+- warehouse_inventory
+- vehicle_inventory
+- stock_movements
+- stock_transfers
+- stock_transfer_items
+- vehicle_sessions
+- vehicle_session_items
+- orders
+- order_items
+- payments
+- cash_collections
+- daily_closings
+- vehicle_returns
+- vehicle_return_items
+- stock_adjustments
+- retailers
+- retailer_locations
+- products
+- product_units
+- product_pricing
+- audit_logs
+
+These are design suggestions, not a command to duplicate existing tables.
+
+Use foreign keys, constraints, indexes, migration versioning, and database transactions.
+
+## Atomic Stock Transactions
+
+A confirmed sale must atomically:
+
+1. Validate the vehicle session.
+2. Validate Staff permission.
+3. Validate retailer.
+4. Validate product.
+5. Validate Tray/Piece quantities.
+6. Validate current vehicle stock.
+7. Validate price snapshots.
+8. Create order.
+9. Deduct vehicle inventory.
+10. Record payment if paid.
+11. Record audit event.
+12. Commit.
+
+If any critical step fails, roll back the entire operation.
+
+Use idempotency keys to prevent duplicate orders.
+
+# 13. OFFLINE OPERATIONS
+
+Staff must be able to use previously synchronized information where appropriate.
+
+Offline-created orders must remain pending until server validation.
+
+Do not deduct authoritative shared stock on the local device.
+
+During synchronization:
+
+- Validate the assigned vehicle.
+- Validate the vehicle session.
+- Validate current vehicle stock.
+- Validate pricing.
+- Validate unit configuration.
+- Prevent duplicate orders.
+- Flag conflicts.
+- Preserve original staff intent.
+
+If vehicle stock is insufficient at synchronization time, do not silently modify the order.
+
+Require an authorized resolution.
+
+# 14. UI/UX ERROR AUDIT AND COMPLETE CORRECTION
+
+The existing application contains multiple UI and functional errors.
+
+Conduct a full application audit.
+
+Inspect:
+
+- Header.
+- Navigation.
+- Login screens.
+- Admin dashboard.
+- Staff dashboard.
+- Product catalogue.
+- Product cards.
+- Product forms.
+- Pricing forms.
+- Shop registration.
+- Location capture.
+- Order entry.
+- Cart.
+- Bill preview.
+- WhatsApp workflow.
+- Inventory.
+- Vehicle loading.
+- Daily closing.
+- Returns.
+- Reports.
+- Settings.
+
+Fix:
+
+- Broken buttons.
+- Incorrect navigation.
+- Missing form fields.
+- Wrong calculations.
+- Incorrect stock display.
+- Overlapping elements.
+- Overflow.
+- Misaligned content.
+- Inconsistent spacing.
+- Unreadable text.
+- Missing loading states.
+- Missing error states.
+- Invalid empty states.
+- Mobile responsiveness.
+- Incorrect modal sizes.
+- Form validation problems.
+- Inconsistent typography.
+- Dead links.
+- Duplicate actions.
+
+Every visible interactive control must have a real working action.
+
+Do not redesign the entire application randomly.
+
+Create a consistent VJ AGENCY design system.
+
+Preserve the existing brand identity.
+
+No unnecessary animations.
+
+# 15. SECURITY AND AUDIT
+
+Implement:
+
+- Server-side authorization.
+- Role-based permissions.
+- Secure authentication.
+- Location permission controls.
+- Secure API validation.
+- Audit logs.
+- Transaction history.
+- Stock movement history.
+- Cash movement history.
+- Vehicle assignment history.
+- Daily closing approval history.
+
+Every important stock and financial action must identify who performed it and when.
+
+Never allow Staff to change purchase costs, prices, inventory, or Admin permissions without authorization.
+
+# 16. TESTING REQUIREMENTS
+
+Create and execute real tests.
+
+### Shop Location Tests
+
+- Current location permission granted.
+- Permission denied.
+- GPS disabled.
+- Location timeout.
+- Manual address fallback.
+- Invalid coordinates.
+- Location saved and retrieved correctly.
+
+### Order Tests
+
+- Tray selection works.
+- Piece selection works.
+- Both units can be ordered independently.
+- Quantity is mandatory.
+- Zero quantity rejected.
+- Negative quantity rejected.
+- Unit price calculated correctly.
+- Insufficient Tray stock rejected.
+- Insufficient Piece stock rejected.
+- Mixed-unit order deducts correct balances.
+
+### Pricing Tests
+
+- Admin can configure purchase cost.
+- Admin can configure selling price.
+- Admin can configure MRP.
+- Retailer margin is correct.
+- Agency margin is correct.
+- Staff cannot view purchase cost.
+- Staff cannot change pricing.
+- Historical pricing remains unchanged.
+
+### Inventory Tests
+
+- Opening stock.
+- Daily inward.
+- Warehouse-to-vehicle transfer.
+- Live vehicle stock deduction.
+- Vehicle balance calculation.
+- Warehouse return.
+- Damaged stock classification.
+- Discrepancy approval.
+- Duplicate transfer prevention.
+
+### Vehicle Closing Tests
+
+Example:
+
+Opening = 20 Trays.
+
+Sales = 12 Trays.
+
+Expected Balance = 8 Trays.
+
+Physical Return = 8 Trays.
+
+Verify:
+
+- Vehicle balance becomes zero after approved return.
+- Warehouse stock increases by 8 Trays.
+- All stock movements are recorded.
+- Closing status becomes Closed.
+
+Also test mismatched physical return quantities.
+
+### Security Tests
+
+- Admin-only operations protected.
+- Staff cannot access Admin functions.
+- Staff cannot change prices.
+- Staff cannot adjust stock.
+- Staff cannot approve returns.
+- Direct API access is rejected when unauthorized.
+
+### Regression Tests
+
+All previously working features must be tested after modifications.
+
+# 17. DEVELOPMENT PHASES
+
+Phase 0: Repository Audit.
+
+Phase 1: Business Workflow and Architecture Review.
+
+Phase 2: Database and API Design.
+
+Phase 3: Shop Registration and Location Capture.
+
+Phase 4: Product Units and Order Quantity Correction.
+
+Phase 5: Admin Pricing Management.
+
+Phase 6: Warehouse Inventory Management.
+
+Phase 7: Vehicle Inventory and Daily Loading.
+
+Phase 8: Staff Order and Live Stock Deduction.
+
+Phase 9: Vehicle Return and Daily Reconciliation.
+
+Phase 10: Cash Closing and Financial Reconciliation.
+
+Phase 11: Admin and Staff UI/UX Corrections.
+
+Phase 12: Offline Synchronization.
+
+Phase 13: Security and Regression Testing.
+
+Phase 14: Deployment and Documentation.
+
+Do not attempt all phases in one uncontrolled coding operation.
+
+Implement, test, and verify each phase before continuing.
+
+# 18. STRICT OWNER APPROVAL RULES
+
+Never independently:
+
+- Change the VJ AGENCY brand.
+- Change pricing policy.
+- Change unit conversion rules.
+- Change cash-only sales policy.
+- Change stock ownership or movement rules.
+- Create paid Google Maps services.
+- Activate paid cloud resources.
+- Upgrade dependencies.
+- Delete historical records.
+- Change confirmed orders.
+- Introduce credit sales.
+- Allow unapproved stock adjustments.
+
+Present high-impact decisions to the owner before implementation.
+
+# 19. REQUIRED FIRST RESPONSE
+
+Before modifying code, return:
+
+1. Complete existing system audit.
+2. Current business workflow.
+3. Identified problems.
+4. Proposed corrected workflow.
+5. Shop location implementation design.
+6. Order quantity implementation design.
+7. Pricing module design.
+8. Warehouse inventory design.
+9. Vehicle inventory design.
+10. Daily distribution workflow.
+11. Vehicle return and closing workflow.
+12. Database changes.
+13. API changes.
+14. Admin/Staff responsibility matrix.
+15. UI errors list.
+16. Security risks.
+17. Testing plan.
+18. Implementation phases.
+19. Cost implications.
+20. Owner approval requirements.
+
+Separate confirmed requirements from assumptions.
+
+Do not invent missing business facts.
+
+# FINAL MISSION
+
+Build VJ AGENCY as a reliable distribution management system.
+
+The final business workflow must be:
+
+SHOP REGISTRATION WITH LOCATION
+↓
+PRODUCT SELECTION
+↓
+TRAY / PIECE UNIT SELECTION
+↓
+QUANTITY ENTRY
+↓
+ORDER CONFIRMATION
+↓
+BILL GENERATION
+↓
+VEHICLE STOCK DEDUCTION
+↓
+CASH COLLECTION
+↓
+DAILY DISTRIBUTION
+↓
+VEHICLE RETURNS TO WAREHOUSE
+↓
+PHYSICAL STOCK RECONCILIATION
+↓
+CASH CLOSING
+↓
+ADMIN APPROVAL AND REPORTING
+
+Admin controls the business.
+
+Staff performs daily distribution operations.
+
+Warehouse stock and vehicle stock must remain separately tracked.
+
+Every sale, stock movement, cash movement, and closing must be auditable.
+
+The objective is a real working Distribution ERP, not just a collection of screens or a UI prototype.

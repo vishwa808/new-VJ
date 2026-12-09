@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">VJ Agency</string>
+    <string name="workspace_connect_cta">Connect Google Drive &amp; Sheets</string>
+    <string name="drive_backup_title">Google Drive Cloud Auto-Backup</string>
+    <string name="drive_backup_now">Backup to Drive Now</string>
+    <string name="drive_restore_confirm_title">Restore From Google Drive Backup?</string>
+    <string name="completed_order_history_title">Completed Order History</string>
+    <string name="retailer_map_use_current_location">Use Current Location</string>
+    <string name="retailer_map_tap_hint">Auto-pins your GPS location. Tap anywhere on map to adjust.</string>
+    <string name="completed_orders_export_csv">Export CSV</string>
+    <string name="completed_orders_csv_ready_title">CSV Report Ready to Share</string>
+    <string name="completed_orders_share_whatsapp">Share via WhatsApp</string>
+    <string name="completed_orders_share_email">Share via Email</string>
+    <string name="completed_orders_share_other">Share via Other Apps</string>
+    <string name="gps_privacy_disclosure_title">Foreground Location Privacy Notice</string>
+    <string name="gps_privacy_disclosure_body">VJ Agency accesses GPS location only while the app is open and you tap Use Current Location to pin a retailer shop address. Location is never collected in the background.</string>
+    <string name="legal_privacy_notice_button">Privacy &amp; Legal Notice</string>
+    <string name="legal_privacy_notice_title">Privacy, Data Safety &amp; Legal Notice</string>
+    <string name="delivery_challan_disclaimer">Delivery Challan / Estimate — Not a Statutory GST Tax Invoice</string>
+</resources>

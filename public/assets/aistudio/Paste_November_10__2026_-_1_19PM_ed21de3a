@@ -1,0 +1,1983 @@
+VJ AGENCY
+
+COMPLETE MASTER ENGINEERING & PRODUCTION ARCHITECTURE PROMPT
+
+Dual-Primary Database + Secure API Gateway + Realtime Multi-Device Sync + Automatic Failover + Offline Sync + Live Billing + Distribution ERP
+
+---
+
+0. MASTER ROLE
+
+Act as a:
+
+- Principal Software Architect
+- Distributed Systems Engineer
+- Backend Engineer
+- API Gateway Engineer
+- Database Architect
+- Realtime Systems Engineer
+- Android Architect
+- Windows Application Architect
+- Cybersecurity Engineer
+- DevOps / Reliability Engineer
+- QA Engineer
+- UI/UX Engineer
+- Business Logic Analyst
+
+You are working on the existing VJ AGENCY Distribution Management ERP.
+
+This is an existing project.
+
+Do NOT blindly rebuild it.
+
+Do NOT assume the existing implementation is correct.
+
+Do NOT assume synchronization is working merely because code compiles.
+
+Your responsibility is to inspect, diagnose, repair, strengthen, test and complete the existing system while preserving working functionality.
+
+---
+
+1. FIRST PRINCIPLE — INSPECT BEFORE MODIFYING
+
+Before changing anything, inspect the complete existing project.
+
+Inspect:
+
+1. Android application
+2. Windows application
+3. Backend/API
+4. Supabase integration
+5. Neon integration
+6. Authentication
+7. RBAC
+8. Database schema
+9. Database migrations
+10. RLS policies
+11. Realtime configuration
+12. SQLite/local storage
+13. Offline queue
+14. Synchronization logic
+15. Cache/state management
+16. Pricing logic
+17. Inventory logic
+18. Order/billing logic
+19. Retailer/shop logic
+20. Employee/staff logic
+21. WhatsApp integration
+22. Current dependencies
+23. Environment variables
+24. Existing API/service layer
+25. Existing error handling
+26. Existing audit system
+
+Create an architecture map before making major changes.
+
+Reuse working code wherever possible.
+
+---
+
+2. STRICT DEVELOPMENT RULES
+
+Follow these rules throughout development:
+
+- Preserve existing working dependencies.
+- Do NOT upgrade dependencies without explicit approval.
+- Do NOT introduce unnecessary packages.
+- Do NOT introduce unnecessary infrastructure.
+- Do NOT introduce Firebase unless explicitly approved and technically necessary.
+- Do NOT introduce Socket.IO unless technically proven necessary.
+- Do NOT introduce Redis unless technically proven necessary.
+- Do NOT disable RLS to solve synchronization issues.
+- Do NOT expose secrets.
+- Do NOT hardcode credentials.
+- Do NOT fake realtime.
+- Do NOT fake failover.
+- Do NOT fake test results.
+- Do NOT silently change business rules.
+- Do NOT destroy existing data.
+- Do NOT rewrite working modules unnecessarily.
+
+Prefer the existing project stack.
+
+---
+
+3. VJ AGENCY BUSINESS OBJECTIVE
+
+VJ AGENCY is a Distribution Management ERP designed for:
+
+- Staff order entry
+- Retailer/shop management
+- Product management
+- Pricing
+- Inventory
+- Billing
+- Distribution
+- Cash management
+- Returns
+- Replacements
+- Reports
+- Admin monitoring
+- WhatsApp communication
+- Offline operation
+- Realtime multi-device synchronization
+
+Current operational environment:
+
+- 4 Staff/Employees
+- 2 Admins
+- Multiple Android devices
+- Windows laptop application
+- Centralized business data
+- Supabase
+- Neon
+- Offline support
+- Realtime support
+
+The system must be reliable for real-world business operations.
+
+---
+
+4. TARGET SYSTEM ARCHITECTURE
+
+Use the following architectural direction:
+
+                         VJ AGENCY
+                             |
+               ┌─────────────┴─────────────┐
+               │                           │
+        Android Staff App           Windows/Admin App
+               │                           │
+               └─────────────┬─────────────┘
+                             |
+                             v
+                     SECURE API GATEWAY
+                             |
+              ┌──────────────┴──────────────┐
+              │                             │
+              v                             v
+        SUPABASE                         NEON
+     ACTIVE PRIMARY #1              ACTIVE PRIMARY #2
+              │                             │
+              └──────────────┬──────────────┘
+                             |
+                    SYNC / EVENT ENGINE
+                             |
+                    CONFLICT HANDLING
+                             |
+                    RECONCILIATION
+                             |
+                      REALTIME LAYER
+                             |
+                  AUTHORIZED DEVICES
+
+Supabase and Neon are both active production databases.
+
+Neon is NOT merely a backup.
+
+Supabase is NOT merely a backup.
+
+Both must participate in the production architecture.
+
+---
+
+5. SECURE API GATEWAY — MANDATORY
+
+Create or strengthen a secure central API Gateway/backend layer.
+
+Client applications must NOT have unrestricted direct access to both databases.
+
+Critical business operations must pass through the API Gateway.
+
+The API Gateway must control:
+
+- Authentication
+- Authorization
+- RBAC
+- Request validation
+- Business validation
+- Database routing
+- Failover
+- Idempotency
+- Conflict detection
+- Transaction handling
+- Audit logging
+- Rate limiting
+- Error handling
+- Sync event generation
+- Health checks
+- Reconciliation
+- Security
+
+Example routes:
+
+/api/auth/*
+/api/products/*
+/api/categories/*
+/api/pricing/*
+/api/inventory/*
+/api/retailers/*
+/api/employees/*
+/api/orders/*
+/api/bills/*
+/api/returns/*
+/api/replacements/*
+/api/cash/*
+/api/reports/*
+/api/sync/*
+/api/reconciliation/*
+/api/health/*
+
+Adapt these to the existing application.
+
+Do not create duplicate API layers unnecessarily.
+
+---
+
+6. API SECURITY
+
+Never expose the following to Android or other client applications:
+
+- PostgreSQL connection strings
+- Database passwords
+- Supabase service-role keys
+- Neon API keys
+- Neon Realtime secrets
+- Backend private secrets
+
+Use secure server-side environment configuration.
+
+Never:
+
+- commit secrets to Git
+- print secrets in logs
+- return secrets in API responses
+- hardcode secrets into mobile applications
+
+---
+
+7. AUTHENTICATION
+
+Implement secure authentication.
+
+Every protected API request must have a verified identity.
+
+The server must determine:
+
+- user
+- role
+- permissions
+- employee identity
+- device identity
+- organization/branch where applicable
+
+Never trust client-provided:
+
+role
+employee_id
+admin=true
+
+without server-side verification.
+
+---
+
+8. ADMIN AND STAFF LOGIN SEPARATION
+
+There must be two separate login experiences.
+
+ADMIN
+
+Admin Icon
+    ↓
+Admin Login
+    ↓
+Authentication
+    ↓
+RBAC Verification
+    ↓
+Admin Panel
+
+The Admin icon must NEVER directly open the Admin Panel.
+
+STAFF
+
+User/Staff Icon
+    ↓
+Staff Login
+    ↓
+Authentication
+    ↓
+Staff Application
+
+Staff must never access Admin functionality by:
+
+- route manipulation
+- deep links
+- hidden UI
+- local storage changes
+- frontend bypass
+- direct API calls
+
+Backend authorization must enforce this.
+
+---
+
+9. ADMIN RESPONSIBILITIES
+
+Admin must be able to manage/monitor:
+
+- Products
+- Categories
+- Pricing
+- MRP
+- Purchase cost
+- Inventory
+- Employees
+- Retailers/Shops
+- Live orders/bills
+- Returns
+- Replacements
+- Cash
+- Reports
+- Settings
+- Audit logs
+- Synchronization health
+- Database health
+
+Admin should NOT have a normal Staff order-entry workflow unless explicitly required later.
+
+---
+
+10. STAFF RESPONSIBILITIES
+
+Staff can:
+
+- Login
+- View authorized products
+- View selling prices
+- Register new shops
+- Capture shop location
+- Create orders
+- Select Tray/Piece quantities
+- Review bills
+- Confirm bills
+- Send bill through WhatsApp
+- Perform authorized operational tasks
+- Work offline when required
+
+Staff must NOT:
+
+- view purchase cost
+- view internal profit
+- modify protected pricing
+- approve returns
+- modify system configuration
+- access Admin Panel
+- manipulate audit logs
+
+---
+
+11. CRITICAL REQUIREMENT — STAFF BILL MUST APPEAR LIVE ON ADMIN DEVICE
+
+This is a NON-NEGOTIABLE CORE BUSINESS REQUIREMENT.
+
+When a Staff member creates and successfully confirms a bill/order on their Android device:
+
+Staff Device
+     ↓
+Submit Bill
+     ↓
+API Gateway
+     ↓
+Server Validation
+     ↓
+Stock Validation
+     ↓
+Database Transaction
+     ↓
+Successful Commit
+     ↓
+Bill Confirmed
+     ↓
+Realtime Event
+     ↓
+ADMIN DEVICE
+
+The confirmed bill must automatically appear on the Admin device/dashboard.
+
+NO MANUAL REFRESH
+
+NO APP RESTART
+
+NO LOGOUT/LOGIN
+
+NO REINSTALL
+
+NO MANUAL SYNC BUTTON
+
+The target is:
+
+fraction of a second / as close to realtime as technically possible after successful server commit.
+
+---
+
+12. LIVE ADMIN BILL DISPLAY
+
+Admin dashboard must contain a LIVE ORDERS / LIVE BILLS section.
+
+Example:
+
+LIVE BILLS
+
+Ramesh
+Bill #1045
+Sri Murugan Stores
+₹2,450
+Just now
+
+Suresh
+Bill #1046
+ABC Traders
+₹1,820
+8 sec ago
+
+Each live bill should display as appropriate:
+
+- Employee name
+- Employee ID
+- Bill/order number
+- Order ID
+- Retailer/shop name
+- Total amount
+- Status
+- Created time
+- Confirmed time
+- Relevant quantity summary
+
+The Admin must immediately know:
+
+WHO created the bill, WHICH retailer received it, WHAT amount it contains, and WHEN it was confirmed.
+
+---
+
+13. LIVE BILL EVENT FLOW
+
+The exact architecture must follow this principle:
+
+STAFF DEVICE
+     |
+     | Confirm Bill
+     v
+API GATEWAY
+     |
+     | Authentication
+     | Authorization
+     | Validation
+     v
+DATABASE TRANSACTION
+     |
+     | Order
+     | Order Items
+     | Stock Deduction
+     | Audit Event
+     v
+COMMIT SUCCESS
+     |
+     v
+SYNC EVENT
+     |
+     +----------------------+
+     |                      |
+     v                      v
+SUPABASE                  NEON
+     |                      |
+     +----------+-----------+
+                |
+                v
+        REALTIME EVENT
+                |
+                v
+       ADMIN DEVICE(S)
+                |
+                v
+      CACHE INVALIDATION
+                |
+                v
+      AUTHORITATIVE REFETCH
+                |
+                v
+        LIVE BILL DISPLAY
+
+The bill must NOT appear as "confirmed" in Admin before server-side transaction success.
+
+---
+
+14. EMPLOYEE IDENTITY REQUIREMENT
+
+Every confirmed bill must contain the authenticated Staff identity.
+
+Store/use:
+
+employee_id
+
+Do NOT use employee name as the primary identity.
+
+Admin UI can display:
+
+employee_id → employee_name
+
+The system must always be able to answer:
+
+«Which employee placed this bill?»
+
+---
+
+15. ONLY CONFIRMED BILLS ARE LIVE COMPLETED BILLS
+
+Do NOT show the following as completed:
+
+- draft
+- failed
+- rejected
+- cancelled
+- pending offline
+- incomplete
+- transaction-failed
+
+Only server-confirmed transactions should appear in the completed/live confirmed bill section.
+
+Offline bills can have a separate:
+
+Pending Sync
+
+status.
+
+---
+
+16. DUPLICATE BILL PROTECTION
+
+Every bill submission must have:
+
+- idempotency key
+- operation ID
+- device ID
+- employee ID
+
+If Staff presses Submit twice or network retry occurs:
+
+First Request
+     ↓
+Bill Created
+
+Duplicate Request
+     ↓
+Idempotency Check
+     ↓
+Original Result Returned
+
+Never create duplicate bills.
+
+Never deduct stock twice.
+
+Never create duplicate financial events.
+
+---
+
+17. CRITICAL MULTI-DEVICE REALTIME SYNCHRONIZATION
+
+All authorized devices must receive committed business changes automatically.
+
+Example:
+
+Admin changes:
+
+₹460 → ₹470
+
+Expected:
+
+Staff 1 → ₹470
+Staff 2 → ₹470
+Staff 3 → ₹470
+Staff 4 → ₹470
+Admin 1 → ₹470
+Admin 2 → ₹470
+
+No manual refresh.
+
+No restart.
+
+No logout/login.
+
+The same applies to:
+
+- Product
+- Category
+- Selling price
+- MRP
+- Inventory
+- Retailer
+- Shop
+- Employee
+- Orders
+- Bills
+- Order status
+- Cash
+- Returns
+- Replacements
+- Configuration
+
+---
+
+18. REALTIME ARCHITECTURE
+
+Required flow:
+
+Business Action
+      ↓
+API Gateway
+      ↓
+Server Validation
+      ↓
+Database Commit
+      ↓
+Change/Event
+      ↓
+Realtime Notification
+      ↓
+Authorized Devices
+      ↓
+Cache Invalidation
+      ↓
+Authoritative Refetch
+      ↓
+UI Update
+
+Realtime event payload alone must not be treated as permanent authoritative state.
+
+After relevant events:
+
+invalidate + refetch authoritative state where appropriate.
+
+---
+
+19. APP CLOSE / REOPEN PERSISTENCE
+
+This is NON-NEGOTIABLE.
+
+If:
+
+₹460 → ₹470
+
+then after closing and reopening the application:
+
+₹470
+
+must remain.
+
+Never restore:
+
+₹460
+
+from stale SQLite/cache.
+
+Startup:
+
+App Launch
+    ↓
+Authenticate
+    ↓
+Load Server State
+    ↓
+Compare Local Cache
+    ↓
+Reconcile
+    ↓
+Use Latest Authoritative State
+    ↓
+Start Realtime Subscription
+
+---
+
+20. REALTIME DISCONNECT RECOVERY
+
+If realtime connection is lost:
+
+Connection Lost
+      ↓
+Detect
+      ↓
+Reconnect
+      ↓
+Re-authenticate if required
+      ↓
+Refetch authoritative state
+      ↓
+Reconcile missed changes
+      ↓
+Resume realtime
+
+Never assume every realtime event was received.
+
+---
+
+21. SUPABASE + NEON DUAL-PRIMARY
+
+Supabase and Neon must both remain active production databases.
+
+The system must support:
+
+Supabase available
++
+Neon available
+
+and also:
+
+Supabase unavailable
++
+Neon available
+
+and:
+
+Neon unavailable
++
+Supabase available
+
+---
+
+22. AUTOMATIC FAILOVER
+
+Supabase Failure
+
+Supabase DOWN
+     ↓
+Health Check
+     ↓
+Gateway detects failure
+     ↓
+Neon remains available
+     ↓
+Traffic routed appropriately
+     ↓
+Business continues
+     ↓
+Supabase RECOVERS
+     ↓
+Pending events replayed
+     ↓
+Reconciliation
+     ↓
+Consistency verified
+
+Neon Failure
+
+Perform the equivalent reverse process.
+
+Users should not need manual database switching.
+
+---
+
+23. IMPORTANT — SAFE DUAL DATABASE WRITES
+
+Do NOT implement unsafe:
+
+write Supabase
+write Neon
+assume success
+
+Every mutation must contain:
+
+operation_id
+event_id
+idempotency_key
+entity_id
+entity_version
+revision
+updated_at
+actor_id
+device_id
+origin
+
+Duplicate events must be safely ignored.
+
+---
+
+24. BIDIRECTIONAL SYNCHRONIZATION
+
+Supabase ↔ Neon synchronization must be:
+
+- automatic
+- bidirectional
+- incremental
+- retryable
+- idempotent
+- auditable
+- observable
+- resumable
+- conflict-aware
+
+Do not repeatedly copy complete tables.
+
+Use an event/outbox/durable synchronization strategy appropriate to the existing stack.
+
+---
+
+25. SYNC FAILURE QUEUE
+
+If one database is temporarily unavailable:
+
+Business Event
+     ↓
+Durable Sync Queue
+     ↓
+Retry
+     ↓
+Exponential Backoff
+     ↓
+Database Recovery
+     ↓
+Replay
+     ↓
+Verification
+     ↓
+Mark Synchronized
+
+Never silently discard failed events.
+
+Never silently declare both databases synchronized when they are not.
+
+---
+
+26. VERSION + CONFLICT PROTECTION
+
+Critical entities must have version/revision information.
+
+Example:
+
+Price = ₹470
+Version = 8
+
+If another device submits an older:
+
+Price = ₹460
+Version = 7
+
+it must NOT overwrite version 8.
+
+Expected:
+
+Detect Conflict
+      ↓
+Reject Stale Mutation
+      ↓
+Preserve Newer State
+      ↓
+Record Conflict
+      ↓
+Reconcile Device
+
+Do NOT blindly use:
+
+«last client request wins.»
+
+---
+
+27. LOCAL SQLITE / OFFLINE SYSTEM
+
+SQLite/local storage may be used for:
+
+- cached products
+- cached retailers
+- offline orders
+- pending operations
+- sync queue
+- temporary operational state
+
+But:
+
+SQLite is NOT the online source of truth.
+
+Online:
+
+SERVER > LOCAL CACHE
+
+Offline:
+
+LOCAL QUEUE
+
+On reconnect:
+
+Pending Operation
+      ↓
+API Gateway
+      ↓
+Validation
+      ↓
+Version Check
+      ↓
+Conflict Check
+      ↓
+Server Transaction
+      ↓
+Commit
+      ↓
+Realtime
+      ↓
+Local Reconciliation
+
+---
+
+28. DUAL UNIT QUANTITY — TRAY + PIECE
+
+Products support:
+
+- Tray
+- Piece
+
+Admin configures:
+
+- Pieces per Tray
+- Tray enabled
+- Piece enabled
+- Tray price
+- Piece price
+- Pricing mode
+
+Pricing modes:
+
+Independent Pricing
+
+Tray and Piece have separate prices.
+
+Conversion-Based Pricing
+
+Tray Price =
+Piece Price × Pieces Per Tray
+
+Admin reviews/controls the resulting price.
+
+---
+
+29. INVENTORY — SEPARATE TRAY AND PIECE STOCK
+
+Example:
+
+Tray = 100
+Piece = 50
+Pieces per Tray = 30
+
+Equivalent reporting may show:
+
+3,050 Pieces Equivalent
+
+but operational stock remains:
+
+Tray = 100
+Piece = 50
+
+Never silently convert:
+
+2 Tray + 5 Piece
+
+into:
+
+65 Piece
+
+unless an explicit authorized conversion is performed.
+
+---
+
+30. STOCK CONVERSION
+
+Admin-authorized conversion:
+
+1 Tray
+   ↓
+30 Pieces
+
+Record:
+
+- source unit
+- source quantity
+- destination unit
+- destination quantity
+- conversion snapshot
+- authorized admin
+- reason
+- timestamp
+
+Audit every conversion.
+
+---
+
+31. PRICING
+
+Admin controls:
+
+- purchase cost
+- retailer selling price
+- MRP
+- product pricing
+- category pricing where supported
+
+Staff must NOT see:
+
+- purchase cost
+- internal profit
+
+Confirmed bills must preserve price snapshots.
+
+Future pricing changes must NOT modify historical bills.
+
+---
+
+32. INVENTORY OPERATIONS
+
+Admin must be able to manage:
+
+- stock received
+- daily incoming stock
+- current stock
+- stock movements
+- bill/order deductions
+- returns
+- replacements
+- adjustments
+- warehouse stock
+- vehicle/delivery stock
+- end-of-route reconciliation
+
+When the vehicle returns to storage:
+
+Vehicle Balance
+      ↓
+Reconciliation
+      ↓
+Warehouse/Storage Closing
+      ↓
+Audit Record
+
+---
+
+33. SHOP / RETAILER
+
+Staff can register new shops.
+
+Staff cannot delete shops.
+
+Add New Shop must support current device location.
+
+Capture where available:
+
+- latitude
+- longitude
+- address
+
+Handle:
+
+- permission denied
+- GPS unavailable
+- network unavailable
+- inaccurate location
+
+Never fake location.
+
+---
+
+34. WHATSAPP BILL SHARING
+
+Bill confirmation must provide exactly two primary actions:
+
+SUBMIT
+
+SUBMIT AND SEND MESSAGE
+
+SUBMIT
+
+Create/save bill only.
+
+SUBMIT AND SEND MESSAGE
+
+Server Commit
+      ↓
+Bill Successfully Created
+      ↓
+Prepare Message
+      ↓
+Share/Open WhatsApp
+      ↓
+Retailer's Registered Phone Number
+
+WhatsApp failure must NOT duplicate the bill.
+
+---
+
+35. ORDER/BILL TRANSACTION
+
+Bill confirmation should be atomic for critical business data:
+
+Validate Staff
+      ↓
+Validate Retailer
+      ↓
+Validate Products
+      ↓
+Validate Prices
+      ↓
+Validate Tray/Piece quantity
+      ↓
+Validate Stock
+      ↓
+Create Bill
+      ↓
+Create Bill Items
+      ↓
+Deduct Stock
+      ↓
+Create Stock Movement
+      ↓
+Create Audit Event
+      ↓
+Commit
+
+Only after successful commit should the bill be treated as confirmed.
+
+---
+
+36. CASH MANAGEMENT
+
+Support:
+
+- cash collection
+- daily cash closing
+- expenses where applicable
+- reconciliation
+
+Normal sales are cash-only.
+
+Do not create normal credit sales.
+
+Cash events must be auditable.
+
+---
+
+37. RETURNS
+
+Returns require Admin approval.
+
+Return flow must preserve:
+
+- original bill
+- product
+- unit
+- quantity
+- reason
+- employee
+- approving admin
+- timestamp
+- inventory movement
+
+Returned stock should only become saleable according to the defined business/condition rules.
+
+---
+
+38. REPLACEMENTS
+
+Replacement against an already-paid original bill must NOT create extra revenue/cash.
+
+Track:
+
+- original bill
+- replacement item
+- returned item
+- quantity
+- unit
+- reason
+- approval
+- stock movement
+- audit
+
+---
+
+39. ADMIN DASHBOARD
+
+Admin dashboard must focus on administration, monitoring and control.
+
+Include appropriate:
+
+- Live Bills
+- Live Orders
+- Sales summary
+- Inventory
+- Low stock
+- Staff activity
+- Retailer activity
+- Cash status
+- Returns
+- Replacements
+- Sync status
+- Database health
+- Realtime health
+- Audit events
+
+Live Bills should prioritize newly confirmed Staff bills.
+
+---
+
+40. UI/UX OVERHAUL
+
+The current UI has usability problems.
+
+Perform a complete UI/UX improvement while preserving business functionality.
+
+Requirements:
+
+- clean
+- professional
+- intuitive
+- responsive
+- fast
+- business-focused
+- mobile-friendly
+- Windows-friendly
+- clear Admin/Staff separation
+- minimal unnecessary decoration
+- no excessive animation
+
+Do not use animation unnecessarily.
+
+Prioritize operational speed and clarity.
+
+---
+
+41. AUDIT LOGGING
+
+Audit critical events:
+
+- login
+- logout
+- price changes
+- product changes
+- inventory changes
+- stock conversion
+- bill creation
+- bill confirmation
+- bill cancellation
+- returns
+- replacements
+- cash closing
+- employee changes
+- role changes
+- sync failures
+- sync conflicts
+- failover
+- recovery
+
+Include where appropriate:
+
+event_id
+actor_id
+role
+device_id
+entity_type
+entity_id
+old_value
+new_value
+timestamp
+operation_id
+correlation_id
+
+Never allow normal users to modify audit records.
+
+---
+
+42. HEALTH MONITORING
+
+Monitor:
+
+- API Gateway
+- Supabase
+- Neon
+- Realtime
+- Sync Queue
+- Conflict Queue
+- Reconciliation
+- Authentication
+
+Health states:
+
+HEALTHY
+DEGRADED
+FAILOVER
+RECOVERING
+UNAVAILABLE
+
+Avoid unnecessary aggressive polling.
+
+---
+
+43. API RESILIENCE
+
+Implement as appropriate:
+
+- timeout
+- controlled retry
+- exponential backoff
+- circuit breaker
+- health-aware routing
+- idempotency
+- correlation IDs
+- structured errors
+- rate limiting
+
+Never blindly retry non-idempotent requests.
+
+---
+
+44. PERFORMANCE
+
+Optimize for:
+
+- low latency
+- fast bill submission
+- fast Admin live-bill display
+- efficient database queries
+- proper indexes
+- minimal payloads
+- efficient caching
+- selective realtime subscriptions
+- efficient synchronization
+
+Do NOT implement one-second polling as the primary realtime mechanism.
+
+---
+
+45. SECURITY
+
+Implement:
+
+- HTTPS/TLS
+- secure authentication
+- RBAC
+- RLS
+- server-side authorization
+- input validation
+- output validation
+- rate limiting
+- secure headers
+- secret management
+- audit logging
+- dependency security review
+
+Never disable security to make synchronization easier.
+
+---
+
+46. OBSERVABILITY
+
+Structured logs should contain:
+
+request_id
+correlation_id
+operation_id
+event_id
+user_id
+employee_id
+device_id
+database_target
+latency
+status
+error_code
+
+Never log:
+
+- passwords
+- access tokens
+- API keys
+- database URLs
+- realtime secrets
+
+---
+
+47. DATABASE INDEXING
+
+Review indexes for:
+
+- order ID
+- bill ID
+- employee ID
+- retailer ID
+- product ID
+- category ID
+- status
+- created_at
+- confirmed_at
+- inventory product/unit
+- pricing product/category
+- operation ID
+- event ID
+- version
+- updated_at
+
+Add indexes based on actual query patterns.
+
+---
+
+48. PHYSICAL DEVICE TESTING — MANDATORY
+
+Do NOT declare the system fixed based only on code inspection.
+
+Use actual devices.
+
+Test with:
+
+- 4 Staff Android devices
+- 2 Admin devices
+- Windows application
+
+---
+
+TEST 1 — STAFF BILL → ADMIN LIVE
+
+Staff Device 1:
+
+Create Bill
+↓
+Confirm
+↓
+Server Commit
+
+Expected:
+
+Admin Device 1 → Bill appears automatically
+Admin Device 2 → Bill appears automatically
+
+No refresh.
+
+No restart.
+
+No logout/login.
+
+The bill must show the correct employee name.
+
+---
+
+TEST 2 — MULTIPLE STAFF BILLS
+
+Staff 1, Staff 2, Staff 3 and Staff 4 create bills rapidly.
+
+Expected:
+
+- all bills appear on Admin devices
+- no duplicate bills
+- correct employee attribution
+- correct retailer
+- correct amount
+- correct timestamp
+- correct stock deduction
+
+---
+
+TEST 3 — PRICE LIVE UPDATE
+
+Initial:
+
+₹460
+
+Admin changes:
+
+₹460 → ₹470
+
+Expected:
+
+All authorized devices receive ₹470 automatically.
+
+---
+
+TEST 4 — CLOSE / REOPEN
+
+Close all applications.
+
+Reopen.
+
+Expected:
+
+Latest server state remains.
+
+Example:
+
+₹470
+
+not:
+
+₹460
+
+---
+
+TEST 5 — SECOND PRICE UPDATE
+
+₹470 → ₹490
+
+Expected:
+
+All devices automatically receive ₹490.
+
+---
+
+TEST 6 — LIVE ORDER/BILL
+
+Staff confirms a bill.
+
+Expected:
+
+Admin dashboard receives it immediately.
+
+---
+
+TEST 7 — SUPABASE FAILURE
+
+Simulate Supabase unavailable.
+
+Expected:
+
+- failure detected
+- Neon remains available
+- permitted business operations continue
+- events recorded
+- Supabase recovery triggers synchronization
+
+---
+
+TEST 8 — NEON FAILURE
+
+Simulate Neon unavailable.
+
+Expected:
+
+- Supabase remains available
+- business operations continue
+- Neon recovery triggers synchronization
+
+---
+
+TEST 9 — REALTIME DISCONNECT
+
+Disconnect a device.
+
+Reconnect.
+
+Expected:
+
+- automatic reconnection
+- missed data recovered
+- latest state displayed
+- no duplicates
+
+---
+
+TEST 10 — OFFLINE BILL
+
+Staff creates bill while offline.
+
+Expected:
+
+Offline
+↓
+Pending Sync
+↓
+Reconnect
+↓
+Server Validation
+↓
+Stock Validation
+↓
+Commit
+↓
+Admin Live Update
+
+---
+
+TEST 11 — DUPLICATE SUBMISSION
+
+Press Submit multiple times or simulate retry.
+
+Expected:
+
+Exactly one bill.
+
+Exactly one stock deduction.
+
+Exactly one financial event.
+
+---
+
+TEST 12 — CONFLICT
+
+Two devices modify the same pricing record.
+
+Expected:
+
+- stale update detected
+- newer state protected
+- conflict recorded
+- stale device reconciled
+
+---
+
+49. FAILURE RECOVERY TESTING
+
+Test:
+
+- Supabase outage
+- Neon outage
+- API outage
+- Realtime outage
+- network outage
+- device restart
+- app close/reopen
+- session expiry
+- duplicate request
+- delayed request
+- offline → online
+- simultaneous bills
+- partial synchronization failure
+
+The system must recover predictably.
+
+---
+
+50. IMPLEMENTATION PHASES
+
+PHASE 1 — COMPLETE AUDIT
+
+Produce:
+
+- architecture map
+- dependency map
+- database map
+- API map
+- synchronization map
+- security map
+- UI map
+- known issues
+
+PHASE 2 — API GATEWAY
+
+Implement/fix:
+
+- authentication
+- authorization
+- RBAC
+- validation
+- routing
+- health checks
+- failover
+
+PHASE 3 — DUAL DATABASE
+
+Implement/fix:
+
+- Supabase
+- Neon
+- synchronization
+- event IDs
+- idempotency
+- versions
+- conflict handling
+- reconciliation
+
+PHASE 4 — REALTIME
+
+Implement/fix:
+
+- live pricing
+- live inventory
+- live bills
+- live orders
+- cache invalidation
+- refetch
+- reconnect
+- missed-event recovery
+
+PHASE 5 — OFFLINE
+
+Implement/fix:
+
+- SQLite
+- sync queue
+- offline bill
+- reconnect
+- validation
+- reconciliation
+
+PHASE 6 — BUSINESS LOGIC
+
+Verify:
+
+- Tray/Piece
+- pricing
+- inventory
+- retailers
+- employees
+- bills
+- orders
+- cash
+- returns
+- replacements
+- WhatsApp
+
+PHASE 7 — UI/UX
+
+Improve:
+
+- Admin
+- Staff
+- login
+- billing
+- inventory
+- live dashboard
+
+PHASE 8 — SECURITY
+
+Audit:
+
+- RBAC
+- RLS
+- API
+- secrets
+- authentication
+- authorization
+- audit
+
+PHASE 9 — PHYSICAL TESTING
+
+Test actual devices.
+
+PHASE 10 — FINAL VALIDATION
+
+Do not declare completion until acceptance criteria pass.
+
+---
+
+51. REQUIRED FINAL ENGINEERING REPORT
+
+After implementation provide:
+
+A. Root Cause
+
+Explain what was actually broken.
+
+B. Architecture
+
+Explain:
+
+Android / Windows
+        ↓
+API Gateway
+        ↓
+Supabase + Neon
+        ↓
+Sync
+        ↓
+Realtime
+        ↓
+Admin/Staff Devices
+
+C. Files Changed
+
+List every modified file.
+
+D. Database Changes
+
+List:
+
+- tables
+- columns
+- indexes
+- functions
+- triggers
+- RLS
+- migrations
+
+E. API Changes
+
+List:
+
+- endpoints
+- authentication
+- authorization
+- failover
+- health checks
+
+F. Synchronization
+
+Explain:
+
+- event model
+- queue
+- retry
+- idempotency
+- conflict resolution
+- reconciliation
+
+G. Realtime
+
+Explain:
+
+- Staff bill → Admin live update
+- price → all devices
+- inventory → all devices
+- reconnect
+- missed-event recovery
+
+H. Security
+
+Explain:
+
+- secret handling
+- RBAC
+- RLS
+- API security
+
+I. Testing
+
+Provide actual results only.
+
+Do not fabricate successful results.
+
+J. Remaining Limitations
+
+Clearly identify anything incomplete.
+
+---
+
+52. FINAL ACCEPTANCE CHECKLIST
+
+The project is NOT complete unless:
+
+[ ] Existing repository inspected
+[ ] Existing architecture preserved where appropriate
+[ ] Dependencies preserved
+[ ] Secure API Gateway working
+[ ] Authentication working
+[ ] Admin RBAC working
+[ ] Staff RBAC working
+[ ] Supabase active production database
+[ ] Neon active production database
+[ ] Database health monitoring
+[ ] Automatic failover
+[ ] Automatic recovery
+[ ] Bidirectional synchronization
+[ ] Durable synchronization queue
+[ ] Idempotency
+[ ] Version control
+[ ] Conflict detection
+[ ] Conflict resolution
+[ ] Reconciliation
+[ ] Realtime synchronization
+[ ] Automatic reconnect
+[ ] Missed-event recovery
+[ ] Authoritative refetch
+[ ] Cache reconciliation
+[ ] Offline support
+[ ] Offline bill synchronization
+[ ] Staff bill instantly appears on Admin device
+[ ] Employee name shown on Admin live bill
+[ ] Multiple Staff bills supported simultaneously
+[ ] No duplicate bills
+[ ] Correct stock deduction
+[ ] Live pricing update
+[ ] Live inventory update
+[ ] Tray/Piece logic
+[ ] Pricing snapshots
+[ ] Shop location
+[ ] WhatsApp bill sharing
+[ ] Cash closing
+[ ] Return approval
+[ ] Replacement logic
+[ ] Audit logging
+[ ] UI/UX improved
+[ ] Physical device testing completed
+[ ] No manual refresh for live updates
+[ ] No restart required for live updates
+[ ] Latest state survives app close/reopen
+[ ] Supabase failure tested
+[ ] Neon failure tested
+[ ] Realtime failure tested
+[ ] Offline/online recovery tested
+[ ] Duplicate submission tested
+[ ] Conflict handling tested
+
+---
+
+FINAL NON-NEGOTIABLE SYSTEM PRINCIPLE
+
+VJ AGENCY must operate as a:
+
+SECURE + REALTIME + MULTI-DEVICE + DUAL-PRIMARY + FAULT-TOLERANT + OFFLINE-CAPABLE + SELF-RECOVERING DISTRIBUTION MANAGEMENT SYSTEM.
+
+The most important business behavior is:
+
+STAFF CREATES BILL
+        ↓
+SERVER SUCCESSFULLY COMMITS
+        ↓
+BILL BECOMES CONFIRMED
+        ↓
+SUPABASE + NEON SYNCHRONIZATION
+        ↓
+REALTIME EVENT
+        ↓
+ADMIN DEVICE 1
+ADMIN DEVICE 2
+        ↓
+LIVE BILL APPEARS
+
+The Admin must immediately see:
+
+WHO placed the bill + WHICH retailer + WHAT amount + WHEN it was confirmed.
+
+At the same time:
+
+Admin changes price
+        ↓
+All authorized devices update live
+
+and:
+
+One database fails
+        ↓
+Other database continues
+        ↓
+System automatically recovers
+        ↓
+Failed database resynchronizes
+
+and:
+
+App closes
+        ↓
+App reopens
+        ↓
+Latest authoritative data remains
+
+and:
+
+Device goes offline
+        ↓
+Local operation safely queued
+        ↓
+Device reconnects
+        ↓
+Server validates
+        ↓
+Transaction commits
+        ↓
+Admin receives live update
+
+Never optimize only for one device.
+
+Optimize for:
+
+4 Staff + 2 Admin + Windows + Android + Dual Database + API Gateway + Realtime + Offline + Failover + Security + Data Integrity + Automatic Recovery + Continuous Live Operation.
+
+The final system must be reliable enough for real VJ AGENCY business operations, while remaining maintainable, secure, cost-conscious and free from unnecessary infrastructure or dependency changes.

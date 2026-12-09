@@ -1,0 +1,580 @@
+package com.example.data.sheets
+
+import com.example.data.model.DailyClosingEntity
+import com.example.data.model.OrderEntity
+import com.example.data.model.OrderItemEntity
+import com.example.data.stock.ProductStockFlowItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class SheetsHttpResponse(
+    val statusCode: Int,
+    val body: String
+)
+
+interface GoogleSheetsTransport {
+    suspend fun execute(
+        method: String,
+        url: String,
+        accessToken: String,
+        jsonBody: String? = null
+    ): SheetsHttpResponse
+}
+
+class OkHttpGoogleSheetsTransport(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+) : GoogleSheetsTransport {
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun execute(
+        method: String,
+        url: String,
+        accessToken: String,
+        jsonBody: String?
+    ): SheetsHttpResponse = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .header("Accept", "application/json")
+
+        when (method.uppercase(Locale.US)) {
+            "GET" -> builder.get()
+            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+            "PUT" -> builder.put((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+            else -> builder.method(method, jsonBody?.toRequestBody(jsonMediaType))
+        }
+
+        client.newCall(builder.build()).execute().use { resp ->
+            SheetsHttpResponse(
+                statusCode = resp.code,
+                body = resp.body?.string().orEmpty()
+            )
+        }
+    }
+}
+
+class GoogleSheetsApiException(
+    val statusCode: Int,
+    override val message: String
+) : Exception(message)
+
+class GoogleSheetsApiClient(
+    private val transport: GoogleSheetsTransport = OkHttpGoogleSheetsTransport()
+) {
+    companion object {
+        private const val BASE_URL = "https://sheets.googleapis.com/v4/spreadsheets"
+
+        fun formatTimestamp(epochMs: Long): String {
+            return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(epochMs))
+        }
+
+        fun formatItemsSummary(items: List<OrderItemEntity>): String {
+            if (items.isEmpty()) return "Arokya Order"
+            return items.joinToString("; ") { item ->
+                val variantPart = item.variantName?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                "${item.productName}$variantPart x${item.quantity} ${item.unit}"
+            }
+        }
+
+        fun formatOrderRow(
+            order: OrderEntity,
+            items: List<OrderItemEntity>,
+            route: String,
+            updatedAtMs: Long = System.currentTimeMillis()
+        ): List<Any> {
+            return listOf(
+                order.id,
+                formatTimestamp(order.createdAt),
+                order.shopId,
+                order.shopName,
+                order.staffId,
+                order.staffName,
+                route.ifBlank { "Assigned Beat" },
+                formatItemsSummary(items),
+                String.format(Locale.US, "%.2f", order.totalAmount),
+                String.format(Locale.US, "%.2f", order.cashReceived),
+                order.paymentMode,
+                order.status,
+                order.deliveryStatus,
+                formatTimestamp(updatedAtMs)
+            )
+        }
+
+        fun parseRowRangeNumber(updatedRange: String): Int {
+            val match = Regex("![A-Z]+(\\d+)").find(updatedRange)
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+        }
+
+        fun parseSheetOrderRows(jsonBody: String): List<SheetOrderRow> {
+            val root = JSONObject(jsonBody)
+            val values = root.optJSONArray("values") ?: return emptyList()
+            val rows = mutableListOf<SheetOrderRow>()
+            for (i in 0 until values.length()) {
+                val arr = values.optJSONArray(i) ?: continue
+                val orderId = arr.optString(0, "").trim()
+                if (orderId.isEmpty() || orderId.equals("Order ID", ignoreCase = true)) continue
+                rows.add(
+                    SheetOrderRow(
+                        rowNumber = i + 2,
+                        orderId = orderId,
+                        orderDateTime = arr.optString(1, ""),
+                        shopId = arr.optString(2, ""),
+                        shopName = arr.optString(3, ""),
+                        staffId = arr.optString(4, ""),
+                        staffName = arr.optString(5, ""),
+                        route = arr.optString(6, ""),
+                        itemsSummary = arr.optString(7, ""),
+                        totalAmount = arr.optString(8, "0").replace(",", "").toDoubleOrNull() ?: 0.0,
+                        cashCollected = arr.optString(9, "0").replace(",", "").toDoubleOrNull() ?: 0.0,
+                        paymentMode = arr.optString(10, "CASH").ifBlank { "CASH" },
+                        orderStatus = arr.optString(11, "CONFIRMED").ifBlank { "CONFIRMED" },
+                        deliveryStatus = arr.optString(12, "DELIVERED").ifBlank { "DELIVERED" },
+                        lastUpdated = arr.optString(13, "")
+                    )
+                )
+            }
+            return rows
+        }
+
+        private fun encodeRange(range: String): String {
+            return URLEncoder.encode(range, "UTF-8").replace("+", "%20")
+        }
+    }
+
+    suspend fun createAgencySpreadsheet(
+        accessToken: String,
+        title: String = GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE,
+        connectedEmail: String = ""
+    ): Result<GoogleSheetsWorkbookConfig> = runCatching {
+        val createPayload = JSONObject().apply {
+            put("properties", JSONObject().apply {
+                put("title", title)
+                put("locale", "en_IN")
+            })
+            put("sheets", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("properties", JSONObject().apply {
+                        put("title", GoogleSheetsConfig.ORDERS_TAB)
+                        put("gridProperties", JSONObject().apply {
+                            put("frozenRowCount", 1)
+                        })
+                    })
+                })
+                put(JSONObject().apply {
+                    put("properties", JSONObject().apply {
+                        put("title", GoogleSheetsConfig.ORDER_ITEMS_TAB)
+                        put("gridProperties", JSONObject().apply {
+                            put("frozenRowCount", 1)
+                        })
+                    })
+                })
+            })
+        }.toString()
+
+        val createResp = transport.execute("POST", BASE_URL, accessToken, createPayload)
+        if (createResp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(
+                createResp.statusCode,
+                extractErrorMessage(createResp)
+            )
+        }
+        val createdJson = JSONObject(createResp.body)
+        val spreadsheetId = createdJson.getString("spreadsheetId")
+        val spreadsheetUrl = createdJson.optString(
+            "spreadsheetUrl",
+            "https://docs.google.com/spreadsheets/d/$spreadsheetId"
+        )
+        val resolvedTitle = createdJson.optJSONObject("properties")?.optString("title", title) ?: title
+
+        // Write header rows to Orders and Order_Items using batchUpdate
+        val headersPayload = JSONObject().apply {
+            put("valueInputOption", "RAW")
+            put("data", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.ORDERS_TAB}!A1:N1")
+                    put("values", JSONArray().put(JSONArray(GoogleSheetsConfig.ORDERS_HEADERS)))
+                })
+                put(JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.ORDER_ITEMS_TAB}!A1:G1")
+                    put("values", JSONArray().put(JSONArray(GoogleSheetsConfig.ORDER_ITEMS_HEADERS)))
+                })
+            })
+        }.toString()
+
+        val headerResp = transport.execute(
+            "POST",
+            "$BASE_URL/$spreadsheetId/values:batchUpdate",
+            accessToken,
+            headersPayload
+        )
+        if (headerResp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(
+                headerResp.statusCode,
+                extractErrorMessage(headerResp)
+            )
+        }
+
+        GoogleSheetsWorkbookConfig(
+            spreadsheetId = spreadsheetId,
+            spreadsheetTitle = resolvedTitle,
+            spreadsheetUrl = spreadsheetUrl,
+            connectedEmail = connectedEmail,
+            syncedOrderCount = 0,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun findOrderRowNumber(
+        accessToken: String,
+        spreadsheetId: String,
+        orderId: String
+    ): Result<Int?> = runCatching {
+        val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A2:A")
+        val resp = transport.execute("GET", "$BASE_URL/$spreadsheetId/values/$range", accessToken)
+        if (resp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+        }
+        val root = JSONObject(resp.body)
+        val values = root.optJSONArray("values") ?: return@runCatching null
+        for (i in 0 until values.length()) {
+            val row = values.optJSONArray(i) ?: continue
+            val cellId = row.optString(0, "").trim()
+            if (cellId == orderId) {
+                return@runCatching i + 2
+            }
+        }
+        null
+    }
+
+    suspend fun appendOrUpsertOrderToSheet(
+        accessToken: String,
+        spreadsheetId: String,
+        order: OrderEntity,
+        items: List<OrderItemEntity>,
+        route: String
+    ): Result<Int> = runCatching {
+        val existingRow = findOrderRowNumber(accessToken, spreadsheetId, order.id).getOrNull()
+        val rowValues = JSONArray(formatOrderRow(order, items, route))
+
+        if (existingRow != null && existingRow >= 2) {
+            val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A$existingRow:N$existingRow")
+            val body = JSONObject().apply {
+                put("range", "${GoogleSheetsConfig.ORDERS_TAB}!A$existingRow:N$existingRow")
+                put("majorDimension", "ROWS")
+                put("values", JSONArray().put(rowValues))
+            }.toString()
+            val putResp = transport.execute(
+                "PUT",
+                "$BASE_URL/$spreadsheetId/values/$range?valueInputOption=USER_ENTERED",
+                accessToken,
+                body
+            )
+            if (putResp.statusCode !in 200..299) {
+                throw GoogleSheetsApiException(putResp.statusCode, extractErrorMessage(putResp))
+            }
+            existingRow
+        } else {
+            val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A:N")
+            val appendBody = JSONObject().apply {
+                put("majorDimension", "ROWS")
+                put("values", JSONArray().put(rowValues))
+            }.toString()
+            val appendResp = transport.execute(
+                "POST",
+                "$BASE_URL/$spreadsheetId/values/$range:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+                accessToken,
+                appendBody
+            )
+            if (appendResp.statusCode !in 200..299) {
+                throw GoogleSheetsApiException(appendResp.statusCode, extractErrorMessage(appendResp))
+            }
+            val updatedRange = JSONObject(appendResp.body)
+                .optJSONObject("updates")
+                ?.optString("updatedRange", "")
+                .orEmpty()
+            val rowNumber = parseRowRangeNumber(updatedRange).let { if (it >= 2) it else 2 }
+
+            // Also append itemized rows to Order_Items tab
+            if (items.isNotEmpty()) {
+                val itemsRange = encodeRange("${GoogleSheetsConfig.ORDER_ITEMS_TAB}!A:G")
+                val itemRows = JSONArray()
+                items.forEach { itm ->
+                    val productLabel = itm.variantName?.takeIf { v -> v.isNotBlank() }
+                        ?.let { v -> "${itm.productName} ($v)" } ?: itm.productName
+                    itemRows.put(
+                        JSONArray(
+                            listOf(
+                                order.id,
+                                itm.productId,
+                                productLabel,
+                                itm.sku,
+                                itm.quantity,
+                                itm.unit,
+                                String.format(Locale.US, "%.2f", itm.lineTotal)
+                            )
+                        )
+                    )
+                }
+                val itemsBody = JSONObject().apply {
+                    put("majorDimension", "ROWS")
+                    put("values", itemRows)
+                }.toString()
+                transport.execute(
+                    "POST",
+                    "$BASE_URL/$spreadsheetId/values/$itemsRange:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+                    accessToken,
+                    itemsBody
+                )
+            }
+            rowNumber
+        }
+    }
+
+    suspend fun updateOrderStatusInSheet(
+        accessToken: String,
+        spreadsheetId: String,
+        orderId: String,
+        status: String,
+        deliveryStatus: String,
+        cashReceived: Double
+    ): Result<Int> = runCatching {
+        val rowNum = findOrderRowNumber(accessToken, spreadsheetId, orderId).getOrThrow()
+            ?: throw IllegalStateException("Order $orderId not found in Google Sheet yet")
+        val nowStr = formatTimestamp(System.currentTimeMillis())
+
+        val payload = JSONObject().apply {
+            put("valueInputOption", "USER_ENTERED")
+            put("data", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.ORDERS_TAB}!J$rowNum")
+                    put("values", JSONArray().put(JSONArray().put(String.format(Locale.US, "%.2f", cashReceived))))
+                })
+                put(JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.ORDERS_TAB}!L$rowNum:N$rowNum")
+                    put(
+                        "values",
+                        JSONArray().put(
+                            JSONArray().apply {
+                                put(status)
+                                put(deliveryStatus)
+                                put(nowStr)
+                            }
+                        )
+                    )
+                })
+            })
+        }.toString()
+
+        val resp = transport.execute(
+            "POST",
+            "$BASE_URL/$spreadsheetId/values:batchUpdate",
+            accessToken,
+            payload
+        )
+        if (resp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+        }
+        rowNum
+    }
+
+    suspend fun fetchOrdersFromSheet(
+        accessToken: String,
+        spreadsheetId: String
+    ): Result<List<SheetOrderRow>> = runCatching {
+        val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A2:N")
+        val resp = transport.execute("GET", "$BASE_URL/$spreadsheetId/values/$range", accessToken)
+        if (resp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+        }
+        parseSheetOrderRows(resp.body)
+    }
+
+    suspend fun ensureSummaryTabsExist(
+        accessToken: String,
+        spreadsheetId: String
+    ): Result<Unit> = runCatching {
+        val metaResp = transport.execute(
+            "GET",
+            "$BASE_URL/$spreadsheetId?fields=sheets.properties.title",
+            accessToken
+        )
+        if (metaResp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(metaResp.statusCode, extractErrorMessage(metaResp))
+        }
+        val existingTitles = mutableSetOf<String>()
+        val sheetsArr = JSONObject(metaResp.body).optJSONArray("sheets")
+        if (sheetsArr != null) {
+            for (i in 0 until sheetsArr.length()) {
+                val title = sheetsArr.optJSONObject(i)
+                    ?.optJSONObject("properties")
+                    ?.optString("title", "")
+                    .orEmpty()
+                if (title.isNotBlank()) existingTitles.add(title)
+            }
+        }
+
+        val missingTabs = listOf(
+            GoogleSheetsConfig.STOCK_SUMMARY_TAB,
+            GoogleSheetsConfig.CASH_CLOSING_TAB
+        ).filter { it !in existingTitles }
+
+        if (missingTabs.isNotEmpty()) {
+            val requests = JSONArray()
+            missingTabs.forEach { tabTitle ->
+                requests.put(
+                    JSONObject().apply {
+                        put("addSheet", JSONObject().apply {
+                            put("properties", JSONObject().apply {
+                                put("title", tabTitle)
+                                put("gridProperties", JSONObject().apply {
+                                    put("frozenRowCount", 1)
+                                })
+                            })
+                        })
+                    }
+                )
+            }
+            val addBody = JSONObject().apply { put("requests", requests) }.toString()
+            val addResp = transport.execute(
+                "POST",
+                "$BASE_URL/$spreadsheetId:batchUpdate",
+                accessToken,
+                addBody
+            )
+            if (addResp.statusCode !in 200..299) {
+                throw GoogleSheetsApiException(addResp.statusCode, extractErrorMessage(addResp))
+            }
+        }
+    }
+
+    suspend fun syncOperationalSummaryTabs(
+        accessToken: String,
+        spreadsheetId: String,
+        stockFlows: List<ProductStockFlowItem>,
+        closings: List<DailyClosingEntity>
+    ): Result<Unit> = runCatching {
+        ensureSummaryTabsExist(accessToken, spreadsheetId).getOrThrow()
+
+        val dataRanges = JSONArray()
+        if (stockFlows.isNotEmpty()) {
+            val stockValues = JSONArray().apply {
+                put(JSONArray(GoogleSheetsConfig.STOCK_SUMMARY_HEADERS))
+                stockFlows.forEach { item ->
+                    put(
+                        JSONArray(
+                            listOf(
+                                item.productId,
+                                item.sku,
+                                item.name,
+                                item.currentCrates,
+                                item.currentUnits,
+                                item.transitCrates,
+                                item.inwardAddedCrates,
+                                item.orderDeductedCrates,
+                                if (item.isLowStock) "LOW STOCK" else "OK",
+                                item.latestBatchNumber.orEmpty()
+                            )
+                        )
+                    )
+                }
+            }
+            dataRanges.put(
+                JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.STOCK_SUMMARY_TAB}!A1:J${stockFlows.size + 1}")
+                    put("values", stockValues)
+                }
+            )
+        }
+
+        if (closings.isNotEmpty()) {
+            val closingValues = JSONArray().apply {
+                put(JSONArray(GoogleSheetsConfig.CASH_CLOSING_HEADERS))
+                closings.sortedByDescending { it.closedAt }.forEach { closing ->
+                    put(
+                        JSONArray(
+                            listOf(
+                                closing.id,
+                                closing.dateStr,
+                                closing.staffId,
+                                closing.staffName,
+                                closing.totalOrders,
+                                String.format(Locale.US, "%.2f", closing.totalExpectedCash),
+                                String.format(Locale.US, "%.2f", closing.actualCountedCash),
+                                String.format(Locale.US, "%.2f", closing.variance),
+                                if (closing.isLocked) "LOCKED" else "OPEN"
+                            )
+                        )
+                    )
+                }
+            }
+            dataRanges.put(
+                JSONObject().apply {
+                    put("range", "${GoogleSheetsConfig.CASH_CLOSING_TAB}!A1:I${closings.size + 1}")
+                    put("values", closingValues)
+                }
+            )
+        }
+
+        if (dataRanges.length() > 0) {
+            val batchPayload = JSONObject().apply {
+                put("valueInputOption", "USER_ENTERED")
+                put("data", dataRanges)
+            }.toString()
+            val resp = transport.execute(
+                "POST",
+                "$BASE_URL/$spreadsheetId/values:batchUpdate",
+                accessToken,
+                batchPayload
+            )
+            if (resp.statusCode !in 200..299) {
+                throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+            }
+        }
+    }
+
+    /**
+     * Lightweight metadata-only ping verifying that the configured Google Sheet is reachable
+     * with the current OAuth2 access token without downloading spreadsheet rows.
+     */
+    suspend fun verifySpreadsheetReachable(
+        accessToken: String,
+        spreadsheetId: String
+    ): Result<String> = runCatching {
+        val pingUrl = "$BASE_URL/$spreadsheetId?fields=spreadsheetId,properties.title"
+        val resp = transport.execute("GET", pingUrl, accessToken)
+        if (resp.statusCode !in 200..299) {
+            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+        }
+        val json = JSONObject(resp.body)
+        val title = json.optJSONObject("properties")?.optString("title", "").orEmpty()
+        title.ifBlank { "Google Sheet Connected" }
+    }
+
+    private fun extractErrorMessage(resp: SheetsHttpResponse): String {
+        return try {
+            val json = JSONObject(resp.body)
+            val errObj = json.optJSONObject("error")
+            val msg = errObj?.optString("message", "").orEmpty()
+            if (msg.isNotBlank()) "Sheets API (${resp.statusCode}): $msg"
+            else "Sheets API HTTP ${resp.statusCode}"
+        } catch (_: Exception) {
+            "Sheets API HTTP ${resp.statusCode}: ${resp.body.take(120)}"
+        }
+    }
+}

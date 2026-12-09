@@ -1,0 +1,450 @@
+{
+  "entities": {
+    "Order": {
+      "title": "Order",
+      "description": "Multi-device synchronized customer and retailer orders",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "description": "Unique order identifier" },
+        "shopId": { "type": "string", "description": "Target retail store ID" },
+        "shopName": { "type": "string", "description": "Target retail store name" },
+        "staffId": { "type": "string", "description": "Staff ID who booked delivery" },
+        "staffName": { "type": "string", "description": "Staff name who booked delivery" },
+        "employeeId": { "type": "string", "description": "Tagged logged-in employee ID" },
+        "employeeName": { "type": "string", "description": "Tagged logged-in employee name" },
+        "route": { "type": "string", "description": "Assigned delivery route beat for route-level isolation" },
+        "totalAmount": { "type": "number", "description": "Total order amount in rupees" },
+        "totalRetailerMargin": { "type": "number", "description": "Estimated retailer profit margin" },
+        "paymentMode": { "type": "string", "description": "Payment mode CASH or UPI" },
+        "cashReceived": { "type": "number", "description": "Cash collected from retailer" },
+        "balanceAmount": { "type": "number", "description": "Remaining pending/unpaid balance amount" },
+        "paidStatus": { "type": "string", "enum": ["PAID", "PARTIAL", "PENDING"], "description": "Settlement payment status" },
+        "deliveryStatus": { "type": "string", "description": "Delivery status" },
+        "status": { "type": "string", "description": "Order confirmation status" },
+        "isLocked": { "type": "boolean", "description": "Whether the confirmed order is locked" },
+        "idempotencyKey": { "type": "string", "description": "Idempotency key preventing duplicate syncs" },
+        "items": { "type": "array", "description": "Line items included in the order" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when order was confirmed" },
+        "createdAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last status update" },
+        "updatedAtLong": { "type": "number", "description": "Client epoch millis of last status update" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of submitting user" }
+      },
+      "required": ["orderId", "shopId", "totalAmount"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Real-time milk and dairy product stock and pricing catalog",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "description": "Unique product SKU ID" },
+        "name": { "type": "string", "description": "Commercial product name" },
+        "sku": { "type": "string", "description": "Product SKU code" },
+        "category": { "type": "string", "description": "Product category" },
+        "unit": { "type": "string", "description": "Unit packaging description" },
+        "packSize": { "type": "string", "description": "Individual product pack/quantity size e.g. 500ML, 200G, 180ML" },
+        "trayCount": { "type": "number", "description": "Product-specific number of pieces/pouches/cups per tray" },
+        "sellingPrice": { "type": "number", "description": "VJ selling rate per tray" },
+        "mrp": { "type": "number", "description": "Maximum retail price" },
+        "purchaseCost": { "type": "number", "description": "VJ procurement cost from Hatsun" },
+        "stockQty": { "type": "number", "description": "Live crate stock quantity" },
+        "variants": { "type": "array", "description": "Optional product pack/size variants" },
+        "lastBatchNumber": { "type": "string", "description": "Latest supplier inward batch number" },
+        "lastInwardInvoice": { "type": "string", "description": "Latest supplier inward invoice number" },
+        "lastOrderDeductionId": { "type": "string", "description": "Latest order ID that deducted stock" },
+        "appliedMutationKeys": { "type": "array", "description": "Idempotency keys already applied in transactions" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last price, category, or stock update" },
+        "updatedAtMillis": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of updating user" }
+      },
+      "required": ["productId", "name", "sellingPrice", "stockQty"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Real-time cash collection records and retailer settlements",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "description": "Unique payment record ID" },
+        "orderId": { "type": "string", "description": "Associated order ID" },
+        "shopId": { "type": "string", "description": "Target shop ID" },
+        "shopName": { "type": "string", "description": "Target shop name" },
+        "staffId": { "type": "string", "description": "Staff ID collecting cash" },
+        "employeeId": { "type": "string", "description": "Tagged logged-in employee ID" },
+        "employeeName": { "type": "string", "description": "Tagged logged-in employee name" },
+        "paymentMode": { "type": "string", "description": "Payment mode CASH or UPI" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "amountCollected": { "type": "number", "description": "Total cash received" },
+        "changeReturned": { "type": "number", "description": "Change returned to retailer" },
+        "collectedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of collection" },
+        "collectedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of collecting user" }
+      },
+      "required": ["paymentId", "orderId", "amountCollected"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Registered retail shops and beat route mapping",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "description": "Unique shop identifier" },
+        "name": { "type": "string", "description": "Shop commercial trade name" },
+        "ownerName": { "type": "string", "description": "Owner name" },
+        "phone": { "type": "string", "description": "Primary 10-digit phone" },
+        "address": { "type": "string", "description": "Store physical location (including OpenStreetMap GPS pin)" },
+        "route": { "type": "string", "description": "Beat route line" },
+        "registeredByStaffId": { "type": "string", "description": "Staff ID who registered the shop" },
+        "registeredByStaffName": { "type": "string", "description": "Staff name who registered the shop" },
+        "employeeId": { "type": "string", "description": "Tagged employee ID who last updated the shop" },
+        "employeeName": { "type": "string", "description": "Tagged employee name who last updated the shop" },
+        "lastDeliveryStatus": { "type": "string", "enum": ["PENDING", "COMPLETED"], "description": "Latest delivery status for shop" },
+        "lastVisitedByEmployeeId": { "type": "string", "description": "Employee ID who last visited/delivered to this shop" },
+        "lastVisitedByEmployeeName": { "type": "string", "description": "Employee name who last visited/delivered to this shop" },
+        "lastVisitedAt": { "type": "number", "description": "Epoch millis of latest delivery visit" },
+        "outstandingBalance": { "type": "number", "description": "Outstanding credit balance" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of shop registration" },
+        "createdAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last modification" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of registering user" }
+      },
+      "required": ["shopId", "name", "phone"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Daily route and agency operational expenses used in daily cash closing summaries",
+      "type": "object",
+      "properties": {
+        "expenseId": { "type": "string", "description": "Unique expense record ID" },
+        "dateStr": { "type": "string", "description": "Expense date formatted yyyy-MM-dd" },
+        "title": { "type": "string", "description": "Short expense description" },
+        "category": { "type": "string", "description": "Expense category" },
+        "amount": { "type": "number", "description": "Expense amount in rupees" },
+        "staffId": { "type": "string", "description": "Staff or Admin ID logging the expense" },
+        "staffName": { "type": "string", "description": "Name of staff or admin" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "BANK"] },
+        "notes": { "type": "string", "description": "Optional expense remarks" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of expense submission" },
+        "createdAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of submitter" }
+      },
+      "required": ["expenseId", "dateStr", "title", "category", "amount", "staffId", "staffName", "paymentMode", "createdAt"]
+    },
+    "DailyClosing": {
+      "title": "DailyClosing",
+      "description": "Locked daily cash register closing snapshots synced across devices",
+      "type": "object",
+      "properties": {
+        "closingId": { "type": "string", "description": "Unique closing ID" },
+        "dateStr": { "type": "string", "description": "Closing date formatted yyyy-MM-dd" },
+        "staffId": { "type": "string", "description": "Staff ID closing the register" },
+        "staffName": { "type": "string", "description": "Staff name" },
+        "employeeId": { "type": "string", "description": "Tagged logged-in employee ID" },
+        "employeeName": { "type": "string", "description": "Tagged logged-in employee name" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "totalOrders": { "type": "number", "description": "Total orders covered" },
+        "totalExpectedCash": { "type": "number", "description": "Expected sales cash" },
+        "actualCountedCash": { "type": "number", "description": "Physical counted cash" },
+        "count500": { "type": "number", "description": "Count of ₹500 notes" },
+        "count200": { "type": "number", "description": "Count of ₹200 notes" },
+        "count100": { "type": "number", "description": "Count of ₹100 notes" },
+        "count50": { "type": "number", "description": "Count of ₹50 notes" },
+        "count20": { "type": "number", "description": "Count of ₹20 notes" },
+        "count10": { "type": "number", "description": "Count of ₹10 notes" },
+        "countCoins": { "type": "number", "description": "Coins total value in rupees" },
+        "variance": { "type": "number", "description": "Cash variance (counted - expected)" },
+        "notes": { "type": "string", "description": "Handover notes" },
+        "isLocked": { "type": "boolean", "description": "Whether the closing is sealed" },
+        "handoverStatus": { "type": "string", "enum": ["PENDING_ADMIN_HANDOVER", "VERIFIED_LOCKED"], "description": "Two-step cash handover verification status" },
+        "verifiedByAdminId": { "type": "string", "description": "Admin ID who verified cash handover" },
+        "verifiedByAdminName": { "type": "string", "description": "Admin name who verified cash handover" },
+        "verifiedAt": { "type": "number", "description": "Epoch millis when Admin verified cash handover" },
+        "closedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when closed" },
+        "closedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of submitter" }
+      },
+      "required": ["closingId", "dateStr", "staffId", "staffName", "totalOrders", "totalExpectedCash", "actualCountedCash", "variance", "isLocked", "closedAt"]
+    },
+    "SupplierInwardPurchase": {
+      "title": "SupplierInwardPurchase",
+      "description": "Supplier inward stock receipts with product batch numbers and crate quantities",
+      "type": "object",
+      "properties": {
+        "purchaseId": { "type": "string", "description": "Unique inward purchase receipt ID" },
+        "invoiceNumber": { "type": "string", "description": "Supplier tax invoice or challan number" },
+        "supplierId": { "type": "string", "description": "Supplier ID" },
+        "supplierName": { "type": "string", "description": "Supplier name" },
+        "invoiceDate": { "type": "string", "description": "Delivery date yyyy-MM-dd" },
+        "batchSummary": { "type": "string", "description": "Comma-separated batch numbers" },
+        "totalCratesOrUnits": { "type": "number", "description": "Total crates or units inwarded" },
+        "totalPurchaseCost": { "type": "number", "description": "Total purchase cost in rupees" },
+        "receivedByAdminId": { "type": "string", "description": "Admin user ID receiving stock" },
+        "receivedByAdminName": { "type": "string", "description": "Admin name receiving stock" },
+        "status": { "type": "string", "enum": ["RECEIVED_AND_STOCKED", "VERIFIED"] },
+        "notes": { "type": "string", "description": "Vehicle and cold chain remarks" },
+        "items": { "type": "array", "description": "Line items received" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of inward receipt" },
+        "createdAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of submitting admin" }
+      },
+      "required": ["purchaseId", "invoiceNumber", "supplierId", "supplierName", "invoiceDate", "batchSummary", "totalCratesOrUnits", "totalPurchaseCost", "receivedByAdminId", "receivedByAdminName", "status", "items", "createdAt"]
+    },
+    "AgencyConfig": {
+      "title": "AgencyConfig",
+      "description": "Shared agency integration metadata for Google Sheets, Drive backups, and Admin bootstrap registry",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "description": "Configuration key" },
+        "spreadsheetId": { "type": "string", "description": "Google Sheets spreadsheet ID" },
+        "spreadsheetTitle": { "type": "string", "description": "Google Sheets workbook title" },
+        "spreadsheetUrl": { "type": "string", "description": "Direct HTTPS link to Google Sheet" },
+        "connectedEmail": { "type": "string", "description": "Google account email managing the Sheet" },
+        "syncedOrderCount": { "type": "number", "description": "Total orders mirrored to Sheet" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of config update" },
+        "updatedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of admin" }
+      },
+      "required": ["configId", "spreadsheetId", "spreadsheetTitle", "spreadsheetUrl", "updatedAt"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "Admin-managed delivery staff routing profile synchronized across devices",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "description": "Unique employee ID e.g. USR-STAFF-01" },
+        "name": { "type": "string", "description": "Full employee name" },
+        "phone": { "type": "string", "description": "Registered mobile number" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "deviceId": { "type": "string", "description": "Assigned van/device identifier" },
+        "googleEmail": { "type": "string", "description": "Admin-registered lowercase worker Gmail address" },
+        "isActive": { "type": "boolean", "description": "Whether staff profile is currently active" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last profile update" },
+        "updatedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of admin managing this record" }
+      },
+      "required": ["staffId", "name", "phone", "route", "role", "deviceId", "isActive", "updatedAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "O(1) lowercase Gmail lookup authorizing a specific Admin or Delivery Employee for live cloud sync",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Lowercase registered Google/Gmail address matching document ID" },
+        "staffId": { "type": "string", "description": "Linked employee or admin user ID" },
+        "displayName": { "type": "string", "description": "Employee or admin display name" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "route": { "type": "string", "description": "Assigned delivery beat or HQ" },
+        "isActive": { "type": "boolean", "description": "True when live cloud sync is authorized" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of authorization update" },
+        "updatedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of admin who granted authorization" }
+      },
+      "required": ["email", "staffId", "displayName", "role", "route", "isActive", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Role-based user profile stored in /users with name, email, phone, role ('admin'|'employee'), and active status for instant access control",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Document ID (lowercase email or staffId)" },
+        "staffId": { "type": "string", "description": "Associated internal staff or admin ID" },
+        "name": { "type": "string", "description": "Full user display name" },
+        "email": { "type": "string", "description": "Lowercase email address" },
+        "phone": { "type": "string", "description": "Contact phone number" },
+        "role": { "type": "string", "enum": ["admin", "employee"], "description": "User role: admin or employee" },
+        "active": { "type": "boolean", "description": "When false, immediately blocks employee access across all collections and devices" },
+        "route": { "type": "string", "description": "Assigned delivery beat route" },
+        "deviceId": { "type": "string", "description": "Assigned device/van ID" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last profile or active-status change" },
+        "updatedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of admin who updated the profile" }
+      },
+      "required": ["name", "email", "phone", "role", "active", "updatedAt"]
+    },
+    "CashCollection": {
+      "title": "CashCollection",
+      "description": "Standalone retailer cash and UPI collections recorded by delivery staff and synced across devices",
+      "type": "object",
+      "properties": {
+        "collectionId": { "type": "string", "description": "Unique collection document ID" },
+        "receiptNumber": { "type": "string", "description": "Receipt number" },
+        "shopId": { "type": "string", "description": "Target retail shop ID" },
+        "shopName": { "type": "string", "description": "Target retail shop name" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "staffId": { "type": "string", "description": "Staff ID recording the collection" },
+        "staffName": { "type": "string", "description": "Staff name recording the collection" },
+        "amountCollected": { "type": "number", "description": "Amount collected in rupees" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "BANK"], "description": "Payment mode" },
+        "collectedFromPerson": { "type": "string", "description": "Shop person paying" },
+        "notes": { "type": "string", "description": "Collection remarks" },
+        "count500": { "type": "number" },
+        "count200": { "type": "number" },
+        "count100": { "type": "number" },
+        "count50": { "type": "number" },
+        "count20": { "type": "number" },
+        "count10": { "type": "number" },
+        "countCoins": { "type": "number" },
+        "collectionDate": { "type": "string", "description": "Date formatted yyyy-MM-dd" },
+        "collectedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of collection" },
+        "collectedAtLong": { "type": "number", "description": "Client epoch millis fallback" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of submitter" }
+      },
+      "required": ["collectionId", "shopId", "staffId", "amountCollected", "paymentMode", "collectionDate", "collectedAt"]
+    },
+    "VanDispatch": {
+      "title": "VanDispatch",
+      "description": "Morning van crate dispatches from Admin warehouse to route delivery staff",
+      "type": "object",
+      "properties": {
+        "dispatchId": { "type": "string", "description": "Unique dispatch ID" },
+        "dispatchDate": { "type": "string", "description": "Dispatch date yyyy-MM-dd" },
+        "staffId": { "type": "string", "description": "Assigned delivery staff ID" },
+        "staffName": { "type": "string", "description": "Assigned delivery staff name" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "totalTrays": { "type": "number", "description": "Total trays loaded" },
+        "totalPieces": { "type": "number", "description": "Total loose pieces loaded" },
+        "dispatchedByAdminId": { "type": "string", "description": "Admin ID executing dispatch" },
+        "dispatchedByAdminName": { "type": "string", "description": "Admin name executing dispatch" },
+        "status": { "type": "string", "enum": ["ACTIVE_ROUTE", "RETURNED_CLOSED"] },
+        "notes": { "type": "string", "description": "Dispatch remarks" },
+        "items": { "type": "array", "description": "Dispatched product line items" },
+        "dispatchedAt": { "type": "string", "format": "date-time" },
+        "timestampLong": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "ownerUid": { "type": "string" }
+      },
+      "required": ["dispatchId", "dispatchDate", "staffId", "staffName", "totalTrays", "totalPieces", "dispatchedByAdminId", "dispatchedByAdminName", "status", "items", "dispatchedAt"]
+    },
+    "VanInventoryEntry": {
+      "title": "VanInventoryEntry",
+      "description": "Live per-staff, per-product van crate & piece stock synced between Admin dispatch and Employee delivery deduction",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "description": "Composite ID staffId__productId" },
+        "staffId": { "type": "string", "description": "Delivery staff ID" },
+        "productId": { "type": "string", "description": "Product SKU ID" },
+        "productName": { "type": "string", "description": "Product name" },
+        "route": { "type": "string", "description": "Assigned delivery route beat" },
+        "trayStock": { "type": "number", "description": "Remaining trays in van" },
+        "pieceStock": { "type": "number", "description": "Remaining pieces in van" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtLong": { "type": "number" },
+        "ownerUid": { "type": "string" }
+      },
+      "required": ["entryId", "staffId", "productId", "productName", "trayStock", "pieceStock", "updatedAt"]
+    },
+    "ReturnReplacement": {
+      "title": "ReturnReplacement",
+      "description": "Damage return / zero-cash replacement requests synced from Employee to Admin and decision back to Employee",
+      "type": "object",
+      "properties": {
+        "replacementId": { "type": "string", "description": "Unique replacement ID" },
+        "originalOrderId": { "type": "string", "description": "Original order ID" },
+        "shopId": { "type": "string", "description": "Target shop ID" },
+        "shopName": { "type": "string", "description": "Target shop name" },
+        "productId": { "type": "string", "description": "Product ID" },
+        "productName": { "type": "string", "description": "Product name" },
+        "quantity": { "type": "number", "description": "Replacement quantity" },
+        "reason": { "type": "string", "description": "Damage or cold chain reason" },
+        "status": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED"] },
+        "requestedByStaffId": { "type": "string", "description": "Staff ID requesting replacement" },
+        "requestedByStaffName": { "type": "string", "description": "Staff name requesting replacement" },
+        "route": { "type": "string", "description": "Staff delivery route beat" },
+        "approvedByAdmin": { "type": "string", "description": "Admin name approving or rejecting" },
+        "additionalCashGenerated": { "type": "number", "description": "Strictly 0.0" },
+        "stockAdjusted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtLong": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "ownerUid": { "type": "string" }
+      },
+      "required": ["replacementId", "shopId", "productId", "productName", "quantity", "status", "requestedByStaffId", "additionalCashGenerated", "stockAdjusted", "createdAt"]
+    },
+    "ArokyaCategory": {
+      "title": "ArokyaCategory",
+      "description": "Admin-managed dairy product categories synced to all Employee ordering devices",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string", "description": "Unique category ID" },
+        "name": { "type": "string", "description": "Category display name" },
+        "startingPrice": { "type": "number" },
+        "priceRange": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "description": { "type": "string" },
+        "productCount": { "type": "number" },
+        "displayOrder": { "type": "number" },
+        "isAvailable": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMillis": { "type": "number" },
+        "ownerUid": { "type": "string" }
+      },
+      "required": ["categoryId", "name", "startingPrice", "productCount", "displayOrder", "isAvailable", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Role-based user profiles (admin and employee) with real-time active access control"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Confirmed multi-device orders"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Live product stock and selling prices"
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Retailer cash collection records"
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Retail shop directory"
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Daily operational and route expenses"
+    },
+    "/daily_closings/{closingId}": {
+      "schema": { "$ref": "#/entities/DailyClosing" },
+      "description": "Sealed daily cash closing registers with currency denomination breakdowns"
+    },
+    "/supplier_inward_purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/SupplierInwardPurchase" },
+      "description": "Factory inward stock receipts"
+    },
+    "/agency_config/{configId}": {
+      "schema": { "$ref": "#/entities/AgencyConfig" },
+      "description": "Agency workspace configuration and admin registry"
+    },
+    "/staff_directory/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "Admin-managed delivery executive directory and Gmail bindings"
+    },
+    "/authorized_emails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Per-email live sync authorization lookup keyed by lowercase Gmail"
+    },
+    "/cash_collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/CashCollection" },
+      "description": "Standalone retailer cash & UPI collection receipts"
+    },
+    "/van_dispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/VanDispatch" },
+      "description": "Admin-to-Employee morning van stock dispatch manifests"
+    },
+    "/van_inventory/{entryId}": {
+      "schema": { "$ref": "#/entities/VanInventoryEntry" },
+      "description": "Live van crate & piece inventory per delivery employee and product"
+    },
+    "/return_replacements/{replacementId}": {
+      "schema": { "$ref": "#/entities/ReturnReplacement" },
+      "description": "Return and zero-cash replacement workflow between Employees and Admin"
+    },
+    "/arokya_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/ArokyaCategory" },
+      "description": "Shared dairy product categories managed by Admin"
+    }
+  }
+}

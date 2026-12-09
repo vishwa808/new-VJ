@@ -1,0 +1,2020 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ExitToApp
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.AssignmentTurnedIn
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.ShoppingBasket
+import androidx.compose.material.icons.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.layout.heightIn
+import com.example.data.firestore.BackgroundOutboxSyncWorker
+import com.example.data.model.OrderEntity
+import com.example.data.model.UserRole
+import com.example.data.service.CloudHeartbeatPeriodicWorker
+import com.example.data.service.CloudHeartbeatRegistry
+import com.example.data.service.CloudHeartbeatService
+import com.example.data.service.CloudServiceProbeStatus
+import com.example.data.service.LiveSyncForegroundService
+import com.example.data.service.LiveSyncHealthStatus
+import com.example.data.service.LiveSyncStatusRegistry
+import com.example.data.service.LiveSyncTelemetryState
+import com.example.data.sheets.GoogleSheetsOAuthHelper
+import com.example.data.sheets.SheetsAuthResult
+import com.example.ui.AgencyViewModel
+import com.example.ui.UiMessage
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+import com.example.ui.components.RequestReplacementDialog
+import androidx.credentials.CredentialManager
+import com.example.ui.DatabaseStatusViewModel
+import com.example.ui.components.AgencyTabletNavigationRail
+import com.example.ui.components.AppleSubScreenHeader
+import com.example.ui.components.CloudLiveSyncPromptBanner
+import com.example.ui.components.CompactTopBarSyncDot
+import com.example.ui.components.DailyCashClosingSummaryView
+import com.example.ui.components.LiveInboundEmployeeOrderBanner
+import com.example.ui.components.LiveStockAlertBanner
+import com.example.ui.components.StockAlertDialog
+import com.example.ui.components.SyncStatusModalSheet
+import com.example.ui.components.resolveHeaderRedundancyStatuses
+import com.example.ui.auth.FirebaseAuthRoleResolver
+import com.example.util.AdaptiveLayoutSpec
+import com.example.util.GoogleSignInHelper
+import com.example.util.LocalAdaptiveLayoutSpec
+import com.example.ui.navigation.AppRoute
+import com.example.ui.navigation.AuthenticationManager
+import com.example.ui.navigation.RouteAccessResult
+import com.example.ui.screens.AdminDashboardScreen
+import com.example.ui.screens.AdminFleetLiveMonitorScreen
+import com.example.ui.screens.AdminHubScreen
+import com.example.ui.screens.AdminInventoryScreen
+import com.example.ui.screens.AdminStaffManagementScreen
+import com.example.ui.screens.AdminVanDispatchScreen
+import com.example.ui.screens.CashCollectionScreen
+import com.example.ui.screens.CompletedOrderHistoryScreen
+import com.example.ui.screens.CustomerOrdersScreen
+import com.example.ui.screens.DailyClosingScreen
+import com.example.ui.screens.DailySalesDashboardScreen
+import com.example.ui.screens.InwardPurchaseScreen
+import com.example.ui.screens.LiveOrdersScreen
+import com.example.ui.screens.OrderManagementScreen
+import com.example.ui.screens.ProductCatalogScreen
+import com.example.ui.screens.RetailerEnquiryScreen
+import com.example.ui.screens.RoleSelectionScreen
+import com.example.ui.screens.ShopLocationAndTravelTrackerScreen
+import com.example.ui.screens.ShopManagementScreen
+import com.example.ui.screens.StaffProfileScreen
+import com.example.ui.screens.SyncHealthScreen
+import com.example.util.AppSoundEffectManager
+import com.example.ui.theme.AlertAmber
+import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.CrimsonError
+import com.example.ui.theme.ForestGreen
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryMuted
+import com.example.ui.theme.SoftSage
+import com.example.ui.theme.WarmOffWhite
+
+import com.example.util.configureAppCheck
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        AppSoundEffectManager.initialize(this)
+        setContent {
+            MyApplicationTheme {
+                AgencyApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgencyApp(
+    viewModel: AgencyViewModel = viewModel(),
+    databaseStatusViewModel: DatabaseStatusViewModel = viewModel()
+) {
+    val activeAdminSession by viewModel.activeAdminSession.collectAsStateWithLifecycle()
+    val activeStaffSession by viewModel.activeStaffSession.collectAsStateWithLifecycle()
+    val outboxEvents by viewModel.outboxEvents.collectAsStateWithLifecycle()
+    val syncInProgress by viewModel.syncInProgress.collectAsStateWithLifecycle()
+    val isSheetSyncing by viewModel.isSheetSyncing.collectAsStateWithLifecycle()
+    val dbClusterStatus by databaseStatusViewModel.uiState.collectAsStateWithLifecycle()
+    val isFirestoreConnected by viewModel.isFirestoreConnected.collectAsStateWithLifecycle()
+    val firestorePingLatency by viewModel.firestorePingLatency.collectAsStateWithLifecycle()
+    val googleSheetsState by viewModel.googleSheetsState.collectAsStateWithLifecycle()
+    val googleDriveState by viewModel.googleDriveState.collectAsStateWithLifecycle()
+    val cartItems by viewModel.cartItems.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    val stockAlertState by viewModel.stockAlertState.collectAsStateWithLifecycle()
+    val cashClosingSummaryState by viewModel.cashClosingSummaryState.collectAsStateWithLifecycle()
+    val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
+    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
+    val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
+    val newInboundOrderAlert by viewModel.newInboundOrderAlert.collectAsStateWithLifecycle()
+    val adminLiveOrderAlertState by viewModel.adminLiveOrderAlertState.collectAsStateWithLifecycle()
+    val heartbeatSnapshot by CloudHeartbeatRegistry.snapshot.collectAsStateWithLifecycle()
+    val liveSyncTelemetry by LiveSyncStatusRegistry.SyncStatusStateFlow.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    fun launchGoogleCloudSignIn() {
+        viewModel.setCloudSignInInProgress(true)
+        GoogleSignInHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                viewModel.onFirebaseCloudAuthenticated(showFeedback = true)
+            },
+            onAuthError = { err ->
+                viewModel.setCloudSignInInProgress(false)
+                viewModel.showSecurityAlert(err)
+            },
+            onAuthCancelled = {
+                viewModel.setCloudSignInInProgress(false)
+            },
+            scope = coroutineScope
+        )
+    }
+
+    fun switchGoogleCloudAccount() {
+        viewModel.setCloudSignInInProgress(true)
+        GoogleSignInHelper.signOut(
+            credentialManager = credentialManager,
+            scope = coroutineScope,
+            onSignOutComplete = {
+                viewModel.refreshFirebaseCloudAuthState()
+                launchGoogleCloudSignIn()
+            }
+        )
+    }
+
+    val sheetsConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            when (val extracted = GoogleSheetsOAuthHelper.extractTokenFromActivityResult(context, result.data)) {
+                is SheetsAuthResult.Authorized -> {
+                    val email = try {
+                        if (FirebaseApp.getApps(context).isNotEmpty()) {
+                            Firebase.auth.currentUser?.email.orEmpty()
+                        } else ""
+                    } catch (_: Exception) { "" }
+                    viewModel.connectGoogleSheetsWithToken(extracted.accessToken, email)
+                }
+                is SheetsAuthResult.Error -> {
+                    viewModel.showSecurityAlert(extracted.message)
+                }
+                is SheetsAuthResult.NeedsConsent -> Unit
+            }
+        } else {
+            viewModel.showSecurityAlert("Google Drive & Sheets authorization was cancelled.")
+        }
+    }
+
+    fun launchGoogleSheetsConnect() {
+        coroutineScope.launch {
+            when (val res = GoogleSheetsOAuthHelper.requestWorkspaceAccessToken(context)) {
+                is SheetsAuthResult.Authorized -> {
+                    val email = try {
+                        if (FirebaseApp.getApps(context).isNotEmpty()) {
+                            Firebase.auth.currentUser?.email.orEmpty()
+                        } else ""
+                    } catch (_: Exception) { "" }
+                    viewModel.connectGoogleSheetsWithToken(res.accessToken, email)
+                }
+                is SheetsAuthResult.NeedsConsent -> {
+                    runCatching {
+                        sheetsConsentLauncher.launch(
+                            IntentSenderRequest.Builder(res.pendingIntent).build()
+                        )
+                    }.onFailure { err ->
+                        viewModel.showSecurityAlert("Unable to open Google Drive & Sheets consent: ${err.localizedMessage}")
+                    }
+                }
+                is SheetsAuthResult.Error -> {
+                    viewModel.showSecurityAlert(res.message)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        databaseStatusViewModel.refreshConnections()
+        CloudHeartbeatPeriodicWorker.schedule(context)
+        GoogleSignInHelper.attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
+                viewModel.ensureAllCloudServersOnline(reason = "AUTO_SIGN_IN", forcePing = true)
+                CloudHeartbeatService.triggerImmediateBeat(context, reason = "AUTO_SIGN_IN")
+            },
+            onUnauthenticated = { viewModel.refreshFirebaseCloudAuthState() },
+            scope = coroutineScope
+        )
+    }
+
+    // Lifecycle-managed CloudHeartbeatService + Always-Online Foreground Resume Hook:
+    // Starts the periodic background heartbeat Service while app is active, triggers immediate
+    // multi-cloud verification on resume, and hands off cleanly to WorkManager on backgrounding.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    LiveSyncForegroundService.start(context, reason = "APP_START")
+                    CloudHeartbeatService.start(context, reason = "APP_START")
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    databaseStatusViewModel.refreshConnections()
+                    LiveSyncForegroundService.start(context, reason = "RESUME")
+                    CloudHeartbeatService.triggerImmediateBeat(context, reason = "RESUME")
+                    val alreadySignedIn = try {
+                        FirebaseApp.getApps(context).isNotEmpty() && Firebase.auth.currentUser != null
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (alreadySignedIn) {
+                        viewModel.ensureAllCloudServersOnline(reason = "RESUME", forcePing = true)
+                    } else {
+                        GoogleSignInHelper.attemptAutoSignIn(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = {
+                                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
+                                viewModel.ensureAllCloudServersOnline(reason = "RESUME_SIGN_IN", forcePing = true)
+                                LiveSyncForegroundService.triggerForceReconnectAndFlush(context, reason = "RESUME_SIGN_IN")
+                                CloudHeartbeatService.triggerImmediateBeat(context, reason = "RESUME_SIGN_IN")
+                            },
+                            onUnauthenticated = { viewModel.refreshFirebaseCloudAuthState() },
+                            scope = coroutineScope
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    // Only stop legacy 45s service; LiveSyncForegroundService stays running 24/7 in background
+                    CloudHeartbeatService.stop(context)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            CloudHeartbeatService.stop(context)
+        }
+    }
+
+    // Propagate background heartbeat telemetry into DatabaseStatusViewModel whenever a beat finishes
+    LaunchedEffect(heartbeatSnapshot.beatCount) {
+        if (heartbeatSnapshot.beatCount > 0L) {
+            val fbOnline = heartbeatSnapshot.firebase.status == CloudServiceProbeStatus.ONLINE || isFirestoreConnected
+            val latency = heartbeatSnapshot.firebase.latencyMs ?: firestorePingLatency
+            databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+        }
+    }
+
+    LaunchedEffect(liveSyncTelemetry.heartbeatCount, liveSyncTelemetry.status) {
+        if (liveSyncTelemetry.heartbeatCount > 0L) {
+            val fbOnline = liveSyncTelemetry.status == LiveSyncHealthStatus.LIVE_SYNCED || isFirestoreConnected
+            val latency = liveSyncTelemetry.lastPingLatencyMs.takeIf { it > 0L } ?: firestorePingLatency
+            databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+        }
+    }
+
+    // Keep top status bar role-aware: Admin sees direct Workspace state, Delivery Staff sees Admin-Synced bridge
+    LaunchedEffect(activeAdminSession, activeStaffSession) {
+        val isAdminRole = activeAdminSession != null || activeStaffSession == null
+        databaseStatusViewModel.updateSessionRole(isAdmin = isAdminRole)
+    }
+
+    LaunchedEffect(isFirestoreConnected, firestorePingLatency) {
+        databaseStatusViewModel.updateFirestoreStatus(isFirestoreConnected, firestorePingLatency)
+    }
+
+    LaunchedEffect(googleSheetsState) {
+        databaseStatusViewModel.updateGoogleSheetsState(googleSheetsState)
+    }
+
+    LaunchedEffect(googleDriveState) {
+        databaseStatusViewModel.updateGoogleDriveState(googleDriveState)
+    }
+
+    val pendingSyncCount = remember(outboxEvents) {
+        outboxEvents.count { it.status == "PENDING" || it.status == "RETRY" }
+    }
+    val isOutboxSyncingNow = syncInProgress || isSheetSyncing
+    val headerRedundancyStatuses = remember(dbClusterStatus, isOutboxSyncingNow) {
+        resolveHeaderRedundancyStatuses(
+            clusterState = dbClusterStatus,
+            isOutboxSyncing = isOutboxSyncingNow
+        )
+    }
+
+    // Active route state (defaults to RoleSelectionScreen at /login/user)
+    var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.StaffLogin) }
+    var lastWorkspaceIsAdmin by remember { mutableStateOf(false) }
+
+    // Saved redirect targets for post-login seamless recovery
+    var pendingAdminRedirectRoute by remember { mutableStateOf<AppRoute?>(null) }
+    var pendingStaffRedirectRoute by remember { mutableStateOf<AppRoute?>(null) }
+
+    var activeReplacementOrder by remember { mutableStateOf<OrderEntity?>(null) }
+    var showStockAlertDialog by remember { mutableStateOf(false) }
+    var showSyncStatusSheet by remember { mutableStateOf(false) }
+    var showAdminProfileDialog by remember { mutableStateOf(false) }
+    var dailySalesRouteFilter by remember { mutableStateOf("All Lines") }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiMessage) {
+        uiMessage?.let { msg ->
+            when (msg) {
+                is UiMessage.Success -> snackbarHostState.showSnackbar("✅ " + msg.message)
+                is UiMessage.Error -> snackbarHostState.showSnackbar("❌ " + msg.message)
+                is UiMessage.Info -> snackbarHostState.showSnackbar("ℹ️ " + msg.message)
+            }
+            viewModel.clearUiMessage()
+        }
+    }
+
+    val authManager = viewModel.authenticationManager
+
+    // Core Navigation Dispatcher with Route Protection via AuthenticationManager:
+    // Intercepts access to /admin and /staff routes.
+    // Unauthorized access to /admin routes redirects to /login/admin.
+    // Unauthorized access to /staff routes redirects to /login/user.
+    fun navigateTo(targetRoute: AppRoute) {
+        AppSoundEffectManager.playClick()
+        when (val accessResult = authManager.interceptRoute(targetRoute)) {
+            is RouteAccessResult.Allowed -> {
+                if (accessResult.route.path.startsWith("/admin")) {
+                    lastWorkspaceIsAdmin = true
+                } else if (accessResult.route.path.startsWith("/staff")) {
+                    lastWorkspaceIsAdmin = false
+                }
+                currentRoute = accessResult.route
+            }
+            is RouteAccessResult.Redirect -> {
+                if (accessResult.redirectTo == AppRoute.AdminLogin) {
+                    pendingAdminRedirectRoute = targetRoute
+                    viewModel.showSecurityAlert(accessResult.reason)
+                    currentRoute = AppRoute.AdminLogin
+                } else if (accessResult.redirectTo == AppRoute.StaffLogin) {
+                    pendingStaffRedirectRoute = targetRoute
+                    viewModel.showSecurityAlert(accessResult.reason)
+                    currentRoute = AppRoute.StaffLogin
+                }
+            }
+        }
+    }
+
+    // Firebase Authentication Role Observer: conditionally navigates Admin users to
+    // AdminDashboard and Delivery Employees to StaffOrders when role resolution completes.
+    LaunchedEffect(
+        firebaseAuthRoleState.role,
+        firebaseAuthRoleState.uid,
+        activeAdminSession,
+        activeStaffSession
+    ) {
+        val target = FirebaseAuthRoleResolver.resolveConditionalRouteForRole(
+            currentRoute = currentRoute,
+            authRoleState = firebaseAuthRoleState,
+            activeAdminSession = activeAdminSession,
+            activeStaffSession = activeStaffSession
+        )
+        if (target != null && target != currentRoute) {
+            navigateTo(target)
+        }
+    }
+
+    // Reactive Route Guard: Protects active screen against session expiration or logout
+    LaunchedEffect(currentRoute, activeAdminSession, activeStaffSession) {
+        when (val guardCheck = authManager.interceptRoute(currentRoute)) {
+            is RouteAccessResult.Allowed -> {
+                if (guardCheck.route.path.startsWith("/admin")) {
+                    lastWorkspaceIsAdmin = true
+                } else if (guardCheck.route.path.startsWith("/staff")) {
+                    lastWorkspaceIsAdmin = false
+                }
+            }
+            is RouteAccessResult.Redirect -> {
+                if (guardCheck.redirectTo == AppRoute.AdminLogin) {
+                    pendingAdminRedirectRoute = currentRoute
+                    viewModel.showSecurityAlert(guardCheck.reason)
+                    currentRoute = AppRoute.AdminLogin
+                } else if (guardCheck.redirectTo == AppRoute.StaffLogin) {
+                    pendingStaffRedirectRoute = currentRoute
+                    viewModel.showSecurityAlert(guardCheck.reason)
+                    currentRoute = AppRoute.StaffLogin
+                }
+            }
+        }
+    }
+
+    // BackHandler: Keep Admin and Employee workspaces strictly isolated on Back navigation
+    BackHandler(
+        enabled = currentRoute != AppRoute.StaffLogin &&
+            currentRoute != AppRoute.AdminLogin &&
+            currentRoute != AppRoute.StaffOrders &&
+            currentRoute != AppRoute.AdminDashboard
+    ) {
+        when (currentRoute) {
+            AppRoute.AdminInventory,
+            AppRoute.AdminStaffManagement,
+            AppRoute.AdminInwardHub,
+            AppRoute.AdminInwardPurchase,
+            AppRoute.AdminVanDispatch,
+            AppRoute.AdminFleetMonitor,
+            AppRoute.AdminLiveOrders,
+            AppRoute.AdminCashClosingSummary -> navigateTo(AppRoute.AdminDashboard)
+
+            AppRoute.StaffRetailers,
+            AppRoute.StaffRetailerEnquiry,
+            AppRoute.StaffCatalog,
+            AppRoute.StaffCashCollection,
+            AppRoute.StaffClosing,
+            AppRoute.StaffProfile,
+            AppRoute.StaffMapsTracker -> navigateTo(AppRoute.StaffOrders)
+
+            AppRoute.SyncHealth,
+            AppRoute.DailySalesDashboard,
+            AppRoute.CompletedOrderHistory,
+            AppRoute.CustomerOrders -> {
+                if (lastWorkspaceIsAdmin && activeAdminSession != null) {
+                    navigateTo(AppRoute.AdminDashboard)
+                } else {
+                    navigateTo(AppRoute.StaffOrders)
+                }
+            }
+            else -> {
+                if (lastWorkspaceIsAdmin && activeAdminSession != null) {
+                    navigateTo(AppRoute.AdminDashboard)
+                } else {
+                    navigateTo(AppRoute.StaffOrders)
+                }
+            }
+        }
+    }
+
+    when (currentRoute) {
+        AppRoute.StaffLogin -> {
+            RoleSelectionScreen(
+                viewModel = viewModel,
+                initialRole = UserRole.STAFF,
+                onActivateCloudSignIn = { launchGoogleCloudSignIn() },
+                onSwitchGoogleAccount = { switchGoogleCloudAccount() },
+                onLoginSuccess = { role ->
+                    lastWorkspaceIsAdmin = (role == UserRole.ADMIN)
+                    val target = if (role == UserRole.ADMIN) {
+                        pendingAdminRedirectRoute ?: AppRoute.AdminDashboard
+                    } else {
+                        pendingStaffRedirectRoute ?: AppRoute.StaffOrders
+                    }
+                    pendingStaffRedirectRoute = null
+                    pendingAdminRedirectRoute = null
+                    navigateTo(target)
+                },
+                onBackToHome = {
+                    if (activeStaffSession != null) navigateTo(AppRoute.StaffOrders)
+                    else if (activeAdminSession != null) navigateTo(AppRoute.AdminDashboard)
+                }
+            )
+        }
+        AppRoute.AdminLogin -> {
+            RoleSelectionScreen(
+                viewModel = viewModel,
+                initialRole = UserRole.ADMIN,
+                onActivateCloudSignIn = { launchGoogleCloudSignIn() },
+                onSwitchGoogleAccount = { switchGoogleCloudAccount() },
+                onLoginSuccess = { role ->
+                    lastWorkspaceIsAdmin = (role == UserRole.ADMIN)
+                    val target = if (role == UserRole.ADMIN) {
+                        pendingAdminRedirectRoute ?: AppRoute.AdminDashboard
+                    } else {
+                        pendingStaffRedirectRoute ?: AppRoute.StaffOrders
+                    }
+                    pendingAdminRedirectRoute = null
+                    pendingStaffRedirectRoute = null
+                    navigateTo(target)
+                },
+                onBackToHome = {
+                    if (activeAdminSession != null) navigateTo(AppRoute.AdminDashboard)
+                    else if (activeStaffSession != null) navigateTo(AppRoute.StaffOrders)
+                }
+            )
+        }
+        else -> {
+            val isInAdminWorkspace = currentRoute.path.startsWith("/admin") ||
+                (lastWorkspaceIsAdmin && !currentRoute.path.startsWith("/staff") && activeAdminSession != null)
+
+            if (isInAdminWorkspace) {
+                AdminMainScaffold(
+                    viewModel = viewModel,
+                    databaseStatusViewModel = databaseStatusViewModel,
+                    currentRoute = currentRoute,
+                    activeAdminSession = activeAdminSession,
+                    adminLiveOrderAlertState = adminLiveOrderAlertState,
+                    newInboundOrderAlert = newInboundOrderAlert,
+                    stockAlertState = stockAlertState,
+                    cashClosingSummaryState = cashClosingSummaryState,
+                    headerRedundancyStatuses = headerRedundancyStatuses,
+                    liveSyncTelemetry = liveSyncTelemetry,
+                    pendingSyncCount = pendingSyncCount,
+                    isOutboxSyncingNow = isOutboxSyncingNow,
+                    isFirebaseCloudSignedIn = isFirebaseCloudSignedIn,
+                    isCloudSignInInProgress = isCloudSignInInProgress,
+                    dailySalesRouteFilter = dailySalesRouteFilter,
+                    onDailySalesRouteFilterChange = { dailySalesRouteFilter = it },
+                    snackbarHostState = snackbarHostState,
+                    onNavigate = { navigateTo(it) },
+                    onLaunchGoogleCloudSignIn = { launchGoogleCloudSignIn() },
+                    onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
+                    onOpenSyncSheet = { showSyncStatusSheet = true },
+                    onOpenStockAlerts = { showStockAlertDialog = true },
+                    onOpenAdminProfile = { showAdminProfileDialog = true },
+                    onLogoutAdmin = {
+                        viewModel.logoutAdmin()
+                        lastWorkspaceIsAdmin = false
+                        pendingAdminRedirectRoute = null
+                        navigateTo(AppRoute.AdminLogin)
+                    }
+                )
+            } else {
+                EmployeeMainScaffold(
+                    viewModel = viewModel,
+                    databaseStatusViewModel = databaseStatusViewModel,
+                    currentRoute = currentRoute,
+                    activeStaffSession = activeStaffSession,
+                    cartItems = cartItems,
+                    headerRedundancyStatuses = headerRedundancyStatuses,
+                    liveSyncTelemetry = liveSyncTelemetry,
+                    pendingSyncCount = pendingSyncCount,
+                    isOutboxSyncingNow = isOutboxSyncingNow,
+                    isFirebaseCloudSignedIn = isFirebaseCloudSignedIn,
+                    isCloudSignInInProgress = isCloudSignInInProgress,
+                    dailySalesRouteFilter = dailySalesRouteFilter,
+                    snackbarHostState = snackbarHostState,
+                    onNavigate = { navigateTo(it) },
+                    onLaunchGoogleCloudSignIn = { launchGoogleCloudSignIn() },
+                    onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
+                    onOpenSyncSheet = { showSyncStatusSheet = true },
+                    onRequestReplacementForOrder = { activeReplacementOrder = it },
+                    onLogoutStaff = {
+                        viewModel.logoutStaff()
+                        lastWorkspaceIsAdmin = false
+                        pendingStaffRedirectRoute = null
+                        navigateTo(AppRoute.StaffLogin)
+                    }
+                )
+            }
+
+            if (showSyncStatusSheet) {
+                SyncStatusModalSheet(
+                    statuses = headerRedundancyStatuses,
+                    heartbeatSnapshot = heartbeatSnapshot,
+                    liveSyncState = liveSyncTelemetry,
+                    pendingSyncCount = pendingSyncCount,
+                    isOutboxSyncing = isOutboxSyncingNow,
+                    lowStockAlertCount = stockAlertState.totalAlertCount,
+                    onSyncNow = {
+                        AppSoundEffectManager.playClick()
+                        LiveSyncForegroundService.triggerForceReconnectAndFlush(context, "MANUAL_SYNC_NOW")
+                        BackgroundOutboxSyncWorker.enqueueConnectedFlush(context)
+                        viewModel.triggerCloudSync()
+                    },
+                    onOpenStockAlerts = { showStockAlertDialog = true },
+                    onOpenFullSyncHealth = { navigateTo(AppRoute.SyncHealth) },
+                    onDismiss = { showSyncStatusSheet = false }
+                )
+            }
+
+            if (showStockAlertDialog) {
+                StockAlertDialog(
+                    stockAlertState = stockAlertState,
+                    isAdmin = activeAdminSession != null && isInAdminWorkspace,
+                    onUpdateThreshold = { newThreshold -> viewModel.updateLowStockThreshold(newThreshold) },
+                    onNavigateToInventory = { navigateTo(AppRoute.AdminInventory) },
+                    onNavigateToInward = { navigateTo(AppRoute.AdminInwardPurchase) },
+                    onDismiss = { showStockAlertDialog = false }
+                )
+            }
+
+            if (showAdminProfileDialog) {
+                val adminUser = activeAdminSession
+                AlertDialog(
+                    onDismissRequest = { showAdminProfileDialog = false },
+                    containerColor = PureWhite,
+                    shape = RoundedCornerShape(16.dp),
+                    title = {
+                        Text(
+                            text = adminUser?.name ?: "VJ Admin",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = PrimaryInk
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Role: Executive Administrator",
+                                fontSize = 13.sp,
+                                color = ForestGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Admin ID: ${adminUser?.id ?: "USR-ADMIN-01"}",
+                                fontSize = 13.sp,
+                                color = SecondaryMuted
+                            )
+                            Text(
+                                text = "Console: ${adminUser?.deviceId ?: "VJ-ADMIN-01"}",
+                                fontSize = 13.sp,
+                                color = SecondaryMuted
+                            )
+                            Text(
+                                text = "Phone: ${adminUser?.phone ?: "—"}",
+                                fontSize = 13.sp,
+                                color = SecondaryMuted
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showAdminProfileDialog = false }) {
+                            Text("Close", color = ForestGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                showAdminProfileDialog = false
+                                viewModel.logoutAdmin()
+                                lastWorkspaceIsAdmin = false
+                                pendingAdminRedirectRoute = null
+                                navigateTo(AppRoute.AdminLogin)
+                            }
+                        ) {
+                            Text("Logout", color = CrimsonError, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                )
+            }
+
+            activeReplacementOrder?.let { order ->
+                RequestReplacementDialog(
+                    order = order,
+                    viewModel = viewModel,
+                    onDismiss = { activeReplacementOrder = null }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Strictly separated Employee Workspace Scaffold.
+ * Bottom navigation contains ONLY the 5 Employee tabs: Orders, Retailers, Cash, Map, Closing.
+ * Never renders any Admin tabs or Admin controls.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EmployeeMainScaffold(
+    viewModel: AgencyViewModel,
+    databaseStatusViewModel: DatabaseStatusViewModel,
+    currentRoute: AppRoute,
+    activeStaffSession: com.example.data.model.UserEntity?,
+    cartItems: List<com.example.data.repository.CartItem>,
+    headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
+    liveSyncTelemetry: LiveSyncTelemetryState,
+    pendingSyncCount: Int,
+    isOutboxSyncingNow: Boolean,
+    isFirebaseCloudSignedIn: Boolean,
+    isCloudSignInInProgress: Boolean,
+    dailySalesRouteFilter: String,
+    snackbarHostState: SnackbarHostState,
+    onNavigate: (AppRoute) -> Unit,
+    onLaunchGoogleCloudSignIn: () -> Unit,
+    onLaunchGoogleSheetsConnect: () -> Unit,
+    onOpenSyncSheet: () -> Unit,
+    onRequestReplacementForOrder: (OrderEntity) -> Unit,
+    onLogoutStaff: () -> Unit
+) {
+    val context = LocalContext.current
+    var showProfileMenu by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
+        CompositionLocalProvider(LocalAdaptiveLayoutSpec provides adaptiveSpec) {
+            Scaffold(
+                containerColor = WarmOffWhite,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    TopAppBar(
+                        expandedHeight = 56.dp,
+                        windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout),
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Surface(
+                                    color = PureWhite,
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        text = "VJ",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp,
+                                        color = ForestGreen,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = activeStaffSession?.name?.takeIf { it.isNotBlank() }?.let { "VJ • $it" } ?: "VJ Agency",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("topbar_single_line_title")
+                                )
+                            }
+                        },
+                        actions = {
+                            CompactTopBarSyncDot(
+                                statuses = headerRedundancyStatuses,
+                                pendingSyncCount = pendingSyncCount,
+                                lowStockAlertCount = 0,
+                                liveSyncState = liveSyncTelemetry,
+                                onClick = {
+                                    AppSoundEffectManager.playClick()
+                                    onOpenSyncSheet()
+                                }
+                            )
+
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        AppSoundEffectManager.playClick()
+                                        showProfileMenu = true
+                                    },
+                                    modifier = Modifier.testTag("topbar_more_actions_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AccountCircle,
+                                        contentDescription = "Employee Profile & Logout",
+                                        tint = PureWhite
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showProfileMenu,
+                                    onDismissRequest = { showProfileMenu = false },
+                                    containerColor = PureWhite
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "View Profile (${activeStaffSession?.name ?: "Staff"})",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = PrimaryInk
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.StaffProfile)
+                                        },
+                                        modifier = Modifier.testTag("topbar_user_profile_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onOpenSyncSheet()
+                                        },
+                                        modifier = Modifier.testTag("topbar_sync_sheet_menu_item")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.History, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.CompletedOrderHistory)
+                                        },
+                                        modifier = Modifier.testTag("topbar_completed_orders_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.CustomerOrders)
+                                        },
+                                        modifier = Modifier.testTag("topbar_customer_orders_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("7-Day Route Sales", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.DailySalesDashboard)
+                                        },
+                                        modifier = Modifier.testTag("topbar_daily_sales_btn")
+                                    )
+                                    HorizontalDivider(color = HairlineBorder)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Logout",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = CrimsonError
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ExitToApp,
+                                                contentDescription = null,
+                                                tint = CrimsonError
+                                            )
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onLogoutStaff()
+                                        },
+                                        modifier = Modifier.testTag("employee_logout_btn")
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = ForestGreen,
+                            titleContentColor = PureWhite
+                        ),
+                        modifier = Modifier.testTag("mobile_compact_top_bar")
+                    )
+                },
+                bottomBar = {
+                    if (!adaptiveSpec.useNavigationRail) {
+                        EmployeeBottomNavBar(
+                            currentRoute = currentRoute,
+                            cartItemCount = cartItems.sumOf { it.quantity },
+                            onNavigate = onNavigate
+                        )
+                    }
+                },
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("employee_main_scaffold")
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (adaptiveSpec.useNavigationRail) {
+                        AgencyTabletNavigationRail(
+                            isInAdminMode = false,
+                            currentRoute = currentRoute,
+                            unreadAdminOrderAlertCount = 0,
+                            lowStockAlertCount = 0,
+                            cartItemCount = cartItems.sumOf { it.quantity },
+                            onNavigate = onNavigate
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .then(
+                                    if (adaptiveSpec.isTablet) {
+                                        Modifier.widthIn(max = adaptiveSpec.contentMaxWidth).fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    }
+                                )
+                        ) {
+                            CloudLiveSyncPromptBanner(
+                                isCloudSignedIn = isFirebaseCloudSignedIn,
+                                isSigningIn = isCloudSignInInProgress,
+                                isAdminSession = false,
+                                onActivateGoogleSignIn = onLaunchGoogleCloudSignIn
+                            )
+
+                            OfflineQueueStrip(
+                                pendingSyncCount = pendingSyncCount,
+                                isOutboxSyncingNow = isOutboxSyncingNow,
+                                onSyncNow = {
+                                    AppSoundEffectManager.playClick()
+                                    BackgroundOutboxSyncWorker.enqueueConnectedFlush(context)
+                                    viewModel.triggerCloudSync()
+                                }
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                when (currentRoute) {
+                                    AppRoute.StaffOrders -> {
+                                        OrderManagementScreen(
+                                            viewModel = viewModel,
+                                            onRequestReplacementForOrder = onRequestReplacementForOrder,
+                                            onNavigateToMapsTracker = { onNavigate(AppRoute.StaffMapsTracker) }
+                                        )
+                                    }
+                                    AppRoute.StaffRetailers -> {
+                                        ShopManagementScreen(
+                                            viewModel = viewModel,
+                                            onShopSelectedForOrder = { onNavigate(AppRoute.StaffOrders) },
+                                            onNavigateToRetailerEnquiry = { onNavigate(AppRoute.StaffRetailerEnquiry) }
+                                        )
+                                    }
+                                    AppRoute.StaffRetailerEnquiry -> {
+                                        RetailerEnquiryScreen(
+                                            viewModel = viewModel,
+                                            onRequestReplacementForOrder = onRequestReplacementForOrder
+                                        )
+                                    }
+                                    AppRoute.StaffCatalog -> {
+                                        ProductCatalogScreen(viewModel = viewModel)
+                                    }
+                                    AppRoute.StaffCashCollection -> {
+                                        CashCollectionScreen(
+                                            viewModel = viewModel,
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    AppRoute.StaffClosing -> {
+                                        DailyClosingScreen(
+                                            viewModel = viewModel,
+                                            onConnectGoogleSheets = onLaunchGoogleSheetsConnect
+                                        )
+                                    }
+                                    AppRoute.StaffProfile -> {
+                                        StaffProfileScreen(
+                                            viewModel = viewModel,
+                                            onLogout = onLogoutStaff
+                                        )
+                                    }
+                                    AppRoute.StaffMapsTracker -> {
+                                        ShopLocationAndTravelTrackerScreen(
+                                            viewModel = viewModel,
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    AppRoute.SyncHealth -> {
+                                        SyncHealthScreen(
+                                            viewModel = viewModel,
+                                            databaseStatusViewModel = databaseStatusViewModel,
+                                            onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    AppRoute.DailySalesDashboard -> {
+                                        DailySalesDashboardScreen(
+                                            viewModel = viewModel,
+                                            initialAdminRoute = dailySalesRouteFilter,
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    AppRoute.CompletedOrderHistory -> {
+                                        CompletedOrderHistoryScreen(
+                                            viewModel = viewModel,
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    AppRoute.CustomerOrders -> {
+                                        CustomerOrdersScreen(
+                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                        )
+                                    }
+                                    else -> {
+                                        OrderManagementScreen(
+                                            viewModel = viewModel,
+                                            onRequestReplacementForOrder = onRequestReplacementForOrder,
+                                            onNavigateToMapsTracker = { onNavigate(AppRoute.StaffMapsTracker) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Strictly separated Admin Workspace Scaffold.
+ * Bottom navigation contains ONLY the 5 Admin tabs: Home, Live, Staff, Inward, Route.
+ * Never renders any Employee order-taking tabs or cross-workspace redirects.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdminMainScaffold(
+    viewModel: AgencyViewModel,
+    databaseStatusViewModel: DatabaseStatusViewModel,
+    currentRoute: AppRoute,
+    activeAdminSession: com.example.data.model.UserEntity?,
+    adminLiveOrderAlertState: com.example.ui.auth.AdminLiveOrderAlertState,
+    newInboundOrderAlert: OrderEntity?,
+    stockAlertState: com.example.data.stock.StockMonitoringState,
+    cashClosingSummaryState: com.example.data.firestore.CashClosingSummaryUiState,
+    headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
+    liveSyncTelemetry: LiveSyncTelemetryState,
+    pendingSyncCount: Int,
+    isOutboxSyncingNow: Boolean,
+    isFirebaseCloudSignedIn: Boolean,
+    isCloudSignInInProgress: Boolean,
+    dailySalesRouteFilter: String,
+    onDailySalesRouteFilterChange: (String) -> Unit,
+    snackbarHostState: SnackbarHostState,
+    onNavigate: (AppRoute) -> Unit,
+    onLaunchGoogleCloudSignIn: () -> Unit,
+    onLaunchGoogleSheetsConnect: () -> Unit,
+    onOpenSyncSheet: () -> Unit,
+    onOpenStockAlerts: () -> Unit,
+    onOpenAdminProfile: () -> Unit,
+    onLogoutAdmin: () -> Unit
+) {
+    val context = LocalContext.current
+    var showProfileMenu by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
+        CompositionLocalProvider(LocalAdaptiveLayoutSpec provides adaptiveSpec) {
+            Scaffold(
+                containerColor = WarmOffWhite,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    TopAppBar(
+                        expandedHeight = 56.dp,
+                        windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout),
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Surface(
+                                    color = PureWhite,
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        text = "VJ",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp,
+                                        color = ForestGreen,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "VJ Admin",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("topbar_single_line_title")
+                                )
+                            }
+                        },
+                        actions = {
+                            CompactTopBarSyncDot(
+                                statuses = headerRedundancyStatuses,
+                                pendingSyncCount = pendingSyncCount,
+                                lowStockAlertCount = stockAlertState.totalAlertCount,
+                                liveSyncState = liveSyncTelemetry,
+                                onClick = {
+                                    AppSoundEffectManager.playClick()
+                                    onOpenSyncSheet()
+                                }
+                            )
+
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        AppSoundEffectManager.playClick()
+                                        showProfileMenu = true
+                                    },
+                                    modifier = Modifier.testTag("topbar_more_actions_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AccountCircle,
+                                        contentDescription = "Admin Profile & Logout",
+                                        tint = PureWhite
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showProfileMenu,
+                                    onDismissRequest = { showProfileMenu = false },
+                                    containerColor = PureWhite
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Admin Profile (${activeAdminSession?.name ?: "Admin"})",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = PrimaryInk
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onOpenAdminProfile()
+                                        },
+                                        modifier = Modifier.testTag("topbar_admin_profile_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (stockAlertState.totalAlertCount > 0) "Low-Stock Alerts (${stockAlertState.totalAlertCount})" else "Low-Stock Alerts",
+                                                fontWeight = FontWeight.Medium,
+                                                color = PrimaryInk
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Inventory2,
+                                                contentDescription = null,
+                                                tint = if (stockAlertState.totalAlertCount > 0) CrimsonError else ForestGreen
+                                            )
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onOpenStockAlerts()
+                                        },
+                                        modifier = Modifier.testTag("topbar_stock_alerts_menu_item")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onOpenSyncSheet()
+                                        },
+                                        modifier = Modifier.testTag("topbar_sync_sheet_menu_item")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.History, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.CompletedOrderHistory)
+                                        },
+                                        modifier = Modifier.testTag("topbar_completed_orders_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onNavigate(AppRoute.CustomerOrders)
+                                        },
+                                        modifier = Modifier.testTag("topbar_customer_orders_btn")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("7-Day Daily Sales Dashboard", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = ForestGreen)
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onDailySalesRouteFilterChange("All Lines")
+                                            onNavigate(AppRoute.DailySalesDashboard)
+                                        },
+                                        modifier = Modifier.testTag("topbar_daily_sales_btn")
+                                    )
+                                    HorizontalDivider(color = HairlineBorder)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Logout Admin",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = CrimsonError
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ExitToApp,
+                                                contentDescription = null,
+                                                tint = CrimsonError
+                                            )
+                                        },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            onLogoutAdmin()
+                                        },
+                                        modifier = Modifier.testTag("admin_logout_btn")
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = ForestGreen,
+                            titleContentColor = PureWhite
+                        ),
+                        modifier = Modifier.testTag("mobile_compact_top_bar")
+                    )
+                },
+                bottomBar = {
+                    if (!adaptiveSpec.useNavigationRail) {
+                        AdminBottomNavBar(
+                            currentRoute = currentRoute,
+                            unreadAdminOrderAlertCount = adminLiveOrderAlertState.unreadAlertCount,
+                            lowStockAlertCount = stockAlertState.totalAlertCount,
+                            onNavigate = onNavigate
+                        )
+                    }
+                },
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("admin_main_scaffold")
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (adaptiveSpec.useNavigationRail) {
+                        AgencyTabletNavigationRail(
+                            isInAdminMode = true,
+                            currentRoute = currentRoute,
+                            unreadAdminOrderAlertCount = adminLiveOrderAlertState.unreadAlertCount,
+                            lowStockAlertCount = stockAlertState.totalAlertCount,
+                            cartItemCount = 0,
+                            onNavigate = onNavigate
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .then(
+                                    if (adaptiveSpec.isTablet) {
+                                        Modifier.widthIn(max = adaptiveSpec.contentMaxWidth).fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    }
+                                )
+                        ) {
+                            CloudLiveSyncPromptBanner(
+                                isCloudSignedIn = isFirebaseCloudSignedIn,
+                                isSigningIn = isCloudSignInInProgress,
+                                isAdminSession = true,
+                                onActivateGoogleSignIn = onLaunchGoogleCloudSignIn
+                            )
+
+                            OfflineQueueStrip(
+                                pendingSyncCount = pendingSyncCount,
+                                isOutboxSyncingNow = isOutboxSyncingNow,
+                                onSyncNow = {
+                                    AppSoundEffectManager.playClick()
+                                    BackgroundOutboxSyncWorker.enqueueConnectedFlush(context)
+                                    viewModel.triggerCloudSync()
+                                }
+                            )
+
+                            LiveInboundEmployeeOrderBanner(
+                                order = adminLiveOrderAlertState.activeAlertOrder ?: newInboundOrderAlert,
+                                unreadCount = adminLiveOrderAlertState.unreadAlertCount.coerceAtLeast(1),
+                                onViewOrder = {
+                                    AppSoundEffectManager.playClick()
+                                    viewModel.clearNewInboundOrderAlert()
+                                    onNavigate(AppRoute.AdminLiveOrders)
+                                },
+                                onDismiss = { viewModel.clearNewInboundOrderAlert() }
+                            )
+
+                            LiveStockAlertBanner(
+                                alertItem = stockAlertState.newlyTriggeredAlert,
+                                totalAlertCount = stockAlertState.totalAlertCount,
+                                onViewAlerts = onOpenStockAlerts,
+                                onDismiss = { viewModel.dismissStockAlertBanner() }
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                when (currentRoute) {
+                                    AppRoute.AdminDashboard -> {
+                                        if (activeAdminSession != null) {
+                                            AdminDashboardScreen(
+                                                viewModel = viewModel,
+                                                onNavigateToInward = { onNavigate(AppRoute.AdminInwardPurchase) },
+                                                onNavigateToRetailers = { onNavigate(AppRoute.AdminInwardHub) },
+                                                onNavigateToReports = { onNavigate(AppRoute.AdminInwardHub) },
+                                                onNavigateToVanDispatch = { onNavigate(AppRoute.AdminVanDispatch) },
+                                                onNavigateToFleetMonitor = { onNavigate(AppRoute.AdminFleetMonitor) },
+                                                onNavigateToInventory = { onNavigate(AppRoute.AdminInventory) },
+                                                onNavigateToStaffManagement = { onNavigate(AppRoute.AdminStaffManagement) },
+                                                onNavigateToLiveOrders = { onNavigate(AppRoute.AdminLiveOrders) },
+                                                onNavigateToSyncHealth = { onNavigate(AppRoute.SyncHealth) },
+                                                onNavigateToCashClosingSummary = { onNavigate(AppRoute.AdminCashClosingSummary) },
+                                                onNavigateToDailySales = { routeFilter ->
+                                                    onDailySalesRouteFilterChange(routeFilter)
+                                                    onNavigate(AppRoute.DailySalesDashboard)
+                                                },
+                                                onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                                databaseStatusViewModel = databaseStatusViewModel
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminCashClosingSummary -> {
+                                        if (activeAdminSession != null) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(WarmOffWhite)
+                                            ) {
+                                                AppleSubScreenHeader(
+                                                    title = "Daily Cash Closing Summary",
+                                                    onBack = { onNavigate(AppRoute.AdminDashboard) },
+                                                    backButtonTestTag = "admin_cash_summary_back_btn"
+                                                )
+                                                DailyCashClosingSummaryView(
+                                                    uiState = cashClosingSummaryState,
+                                                    onRefresh = { viewModel.refreshDailyCashClosingSummary() },
+                                                    onAddExpense = { dateStr, title, category, amount, mode, expNotes ->
+                                                        viewModel.addDailyRouteExpense(dateStr, title, category, amount, mode, expNotes)
+                                                    },
+                                                    onGoogleSignedIn = { viewModel.restartFirestoreSummaryAfterAuth() },
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                    AppRoute.AdminLiveOrders -> {
+                                        if (activeAdminSession != null) {
+                                            LiveOrdersScreen(
+                                                viewModel = viewModel,
+                                                onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminInventory -> {
+                                        if (activeAdminSession != null) {
+                                            AdminInventoryScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminStaffManagement -> {
+                                        if (activeAdminSession != null) {
+                                            AdminStaffManagementScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminVanDispatch -> {
+                                        if (activeAdminSession != null) {
+                                            AdminVanDispatchScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminFleetMonitor -> {
+                                        if (activeAdminSession != null) {
+                                            AdminFleetLiveMonitorScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminInwardHub -> {
+                                        if (activeAdminSession != null) {
+                                            AdminHubScreen(
+                                                viewModel = viewModel,
+                                                onNavigateToInwardPurchase = { onNavigate(AppRoute.AdminInwardPurchase) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.AdminInwardPurchase -> {
+                                        if (activeAdminSession != null) {
+                                            InwardPurchaseScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminInwardHub) }
+                                            )
+                                        }
+                                    }
+                                    AppRoute.SyncHealth -> {
+                                        SyncHealthScreen(
+                                            viewModel = viewModel,
+                                            databaseStatusViewModel = databaseStatusViewModel,
+                                            onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                            onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                        )
+                                    }
+                                    AppRoute.DailySalesDashboard -> {
+                                        DailySalesDashboardScreen(
+                                            viewModel = viewModel,
+                                            initialAdminRoute = dailySalesRouteFilter,
+                                            onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                        )
+                                    }
+                                    AppRoute.CompletedOrderHistory -> {
+                                        CompletedOrderHistoryScreen(
+                                            viewModel = viewModel,
+                                            onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                        )
+                                    }
+                                    AppRoute.CustomerOrders -> {
+                                        CustomerOrdersScreen(
+                                            onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                        )
+                                    }
+                                    else -> {
+                                        if (activeAdminSession != null) {
+                                            AdminDashboardScreen(
+                                                viewModel = viewModel,
+                                                onNavigateToInward = { onNavigate(AppRoute.AdminInwardPurchase) },
+                                                onNavigateToRetailers = { onNavigate(AppRoute.AdminInwardHub) },
+                                                onNavigateToReports = { onNavigate(AppRoute.AdminInwardHub) },
+                                                onNavigateToVanDispatch = { onNavigate(AppRoute.AdminVanDispatch) },
+                                                onNavigateToFleetMonitor = { onNavigate(AppRoute.AdminFleetMonitor) },
+                                                onNavigateToInventory = { onNavigate(AppRoute.AdminInventory) },
+                                                onNavigateToStaffManagement = { onNavigate(AppRoute.AdminStaffManagement) },
+                                                onNavigateToLiveOrders = { onNavigate(AppRoute.AdminLiveOrders) },
+                                                onNavigateToSyncHealth = { onNavigate(AppRoute.SyncHealth) },
+                                                onNavigateToCashClosingSummary = { onNavigate(AppRoute.AdminCashClosingSummary) },
+                                                onNavigateToDailySales = { routeFilter ->
+                                                    onDailySalesRouteFilterChange(routeFilter)
+                                                    onNavigate(AppRoute.DailySalesDashboard)
+                                                },
+                                                onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                                databaseStatusViewModel = databaseStatusViewModel
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmployeeBottomNavBar(
+    currentRoute: AppRoute,
+    cartItemCount: Int,
+    onNavigate: (AppRoute) -> Unit
+) {
+    val navColors = NavigationBarItemDefaults.colors(
+        indicatorColor = Color.Transparent,
+        selectedIconColor = ForestGreen,
+        selectedTextColor = ForestGreen,
+        unselectedIconColor = SecondaryMuted,
+        unselectedTextColor = SecondaryMuted
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+        NavigationBar(
+            containerColor = PureWhite,
+            tonalElevation = 0.dp,
+            windowInsets = WindowInsets.navigationBars,
+            modifier = Modifier.testTag("employee_bottom_navigation_bar")
+        ) {
+            val isOrders = currentRoute == AppRoute.StaffOrders
+            NavigationBarItem(
+                selected = isOrders,
+                onClick = { onNavigate(AppRoute.StaffOrders) },
+                icon = {
+                    if (cartItemCount > 0) {
+                        BadgedBox(badge = {
+                            Badge(containerColor = ForestGreen) {
+                                Text("$cartItemCount", color = PureWhite, fontSize = 9.sp)
+                            }
+                        }) {
+                            Icon(
+                                Icons.Outlined.ShoppingBasket,
+                                contentDescription = "Orders",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            Icons.Outlined.ShoppingBasket,
+                            contentDescription = "Orders",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = "Orders",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isOrders) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("nav_orders")
+            )
+
+            val isRetailers = currentRoute == AppRoute.StaffRetailers || currentRoute == AppRoute.StaffRetailerEnquiry
+            NavigationBarItem(
+                selected = isRetailers,
+                onClick = { onNavigate(AppRoute.StaffRetailers) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.Storefront,
+                        contentDescription = "Retailers",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Retailers",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isRetailers) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("nav_retailers")
+            )
+
+            val isCash = currentRoute == AppRoute.StaffCashCollection
+            NavigationBarItem(
+                selected = isCash,
+                onClick = { onNavigate(AppRoute.StaffCashCollection) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.AccountBalanceWallet,
+                        contentDescription = "Cash",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Cash",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isCash) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("nav_cash_collection")
+            )
+
+            val isMap = currentRoute == AppRoute.StaffMapsTracker
+            NavigationBarItem(
+                selected = isMap,
+                onClick = { onNavigate(AppRoute.StaffMapsTracker) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.Map,
+                        contentDescription = "Map",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Map",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isMap) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("nav_maps_tracker")
+            )
+
+            val isClosing = currentRoute == AppRoute.StaffClosing
+            NavigationBarItem(
+                selected = isClosing,
+                onClick = { onNavigate(AppRoute.StaffClosing) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.AssignmentTurnedIn,
+                        contentDescription = "Closing",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Closing",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isClosing) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("nav_closing")
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminBottomNavBar(
+    currentRoute: AppRoute,
+    unreadAdminOrderAlertCount: Int,
+    lowStockAlertCount: Int,
+    onNavigate: (AppRoute) -> Unit
+) {
+    val navColors = NavigationBarItemDefaults.colors(
+        indicatorColor = Color.Transparent,
+        selectedIconColor = ForestGreen,
+        selectedTextColor = ForestGreen,
+        unselectedIconColor = SecondaryMuted,
+        unselectedTextColor = SecondaryMuted
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+        NavigationBar(
+            containerColor = PureWhite,
+            tonalElevation = 0.dp,
+            windowInsets = WindowInsets.navigationBars,
+            modifier = Modifier.testTag("admin_bottom_navigation_bar")
+        ) {
+            val isHome = currentRoute == AppRoute.AdminDashboard
+            NavigationBarItem(
+                selected = isHome,
+                onClick = { onNavigate(AppRoute.AdminDashboard) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.Home,
+                        contentDescription = "Home",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Home",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isHome) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("admin_nav_dashboard")
+            )
+
+            val isLive = currentRoute == AppRoute.AdminFleetMonitor || currentRoute == AppRoute.AdminLiveOrders
+            NavigationBarItem(
+                selected = isLive,
+                onClick = { onNavigate(AppRoute.AdminFleetMonitor) },
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (unreadAdminOrderAlertCount > 0) {
+                                Badge(containerColor = ForestGreen) {
+                                    Text(
+                                        text = "$unreadAdminOrderAlertCount",
+                                        color = PureWhite,
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Outlined.ShowChart,
+                            contentDescription = "Live",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = "Live",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("admin_nav_live_monitor")
+            )
+
+            val isStaff = currentRoute == AppRoute.AdminStaffManagement
+            NavigationBarItem(
+                selected = isStaff,
+                onClick = { onNavigate(AppRoute.AdminStaffManagement) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.Group,
+                        contentDescription = "Staff",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Staff",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isStaff) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("admin_nav_staff")
+            )
+
+            val isInward = currentRoute == AppRoute.AdminInwardHub || currentRoute == AppRoute.AdminInwardPurchase
+            NavigationBarItem(
+                selected = isInward,
+                onClick = { onNavigate(AppRoute.AdminInwardHub) },
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (lowStockAlertCount > 0) {
+                                Badge(
+                                    containerColor = AlertAmber,
+                                    modifier = Modifier.testTag("admin_nav_low_stock_badge")
+                                ) {
+                                    Text(
+                                        text = "$lowStockAlertCount",
+                                        color = PureWhite,
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Inventory2,
+                            contentDescription = "Inward",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = "Inward",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isInward) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("admin_nav_hub")
+            )
+
+            val isRoute = currentRoute == AppRoute.AdminVanDispatch
+            NavigationBarItem(
+                selected = isRoute,
+                onClick = { onNavigate(AppRoute.AdminVanDispatch) },
+                icon = {
+                    Icon(
+                        Icons.Outlined.Route,
+                        contentDescription = "Route",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Route",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isRoute) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = navColors,
+                modifier = Modifier.testTag("admin_nav_route")
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineQueueStrip(
+    pendingSyncCount: Int,
+    isOutboxSyncingNow: Boolean,
+    onSyncNow: () -> Unit
+) {
+    if (pendingSyncCount <= 0) return
+
+    Surface(
+        color = AlertAmberBg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("offline_queue_sync_strip")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudSync,
+                        contentDescription = null,
+                        tint = AlertAmber,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isOutboxSyncingNow) {
+                            "Syncing $pendingSyncCount queued record${if (pendingSyncCount > 1) "s" else ""}..."
+                        } else {
+                            "$pendingSyncCount record${if (pendingSyncCount > 1) "s" else ""} queued offline • Auto-Sync Armed"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AlertAmber
+                    )
+                }
+                TextButton(
+                    onClick = onSyncNow,
+                    enabled = !isOutboxSyncingNow,
+                    colors = ButtonDefaults.textButtonColors(contentColor = ForestGreen),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_offline_queue_sync_now")
+                ) {
+                    Text(
+                        text = if (isOutboxSyncingNow) "Syncing..." else "Sync Now",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+        }
+    }
+}

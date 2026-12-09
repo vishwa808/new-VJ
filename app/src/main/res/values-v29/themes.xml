@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Prevent OEM Force Dark (MIUI, OneUI, ColorOS, FuntouchOS) from auto-inverting light cards/text -->
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF8FAFC</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

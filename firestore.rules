@@ -1,0 +1,885 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 5 &&
+             request.auth.token.email_verified == true;
+    }
+
+    function requesterEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(emailKey) {
+      return emailKey is string &&
+             emailKey.size() >= 5 &&
+             emailKey.size() <= 128 &&
+             emailKey.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidUserProfileDocId(docId) {
+      return isValidEmailDocId(docId) || isValidId(docId);
+    }
+
+    function isBootstrappedAdmin() {
+      return hasVerifiedEmail() &&
+             requesterEmailLower() == 'capvishwavs360d@gmail.com';
+    }
+
+    function isExplicitlyDeactivatedInUsers() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(requesterEmailLower())) &&
+             get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.active == false;
+    }
+
+    function isUsersCollectionAdmin() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(requesterEmailLower())) &&
+             get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.role == 'admin' &&
+             get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.active == true;
+    }
+
+    function isRegisteredAdmin() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())) &&
+             get(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())).data.role == 'ADMIN' &&
+             get(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())).data.isActive == true;
+    }
+
+    function isWorkspaceAdminEmail() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/agency_config/google_sheets) &&
+             ('connectedEmail' in get(/databases/$(database)/documents/agency_config/google_sheets).data) &&
+             get(/databases/$(database)/documents/agency_config/google_sheets).data.connectedEmail is string &&
+             get(/databases/$(database)/documents/agency_config/google_sheets).data.connectedEmail.lower() == requesterEmailLower();
+    }
+
+    function isAgencyAdmin() {
+      return isBootstrappedAdmin() || isRegisteredAdmin() || isUsersCollectionAdmin() || isWorkspaceAdminEmail();
+    }
+
+    function isActiveAuthorizedEmployee() {
+      return hasVerifiedEmail() &&
+             !isExplicitlyDeactivatedInUsers() &&
+             (
+               (exists(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())) &&
+                get(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())).data.isActive == true) ||
+               (exists(/databases/$(database)/documents/users/$(requesterEmailLower())) &&
+                get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.role == 'employee' &&
+                get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.active == true)
+             );
+    }
+
+    function employeeStaffId() {
+      return exists(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower()))
+        ? get(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())).data.staffId
+        : get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.staffId;
+    }
+
+    function employeeRoute() {
+      return exists(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower()))
+        ? get(/databases/$(database)/documents/authorized_emails/$(requesterEmailLower())).data.route
+        : get(/databases/$(database)/documents/users/$(requesterEmailLower())).data.route;
+    }
+
+    function isAdminRegistryInitialized() {
+      return exists(/databases/$(database)/documents/agency_config/admin_registry);
+    }
+
+    function canManageStaffDirectory() {
+      return isAgencyAdmin() || (hasVerifiedEmail() && !isAdminRegistryInitialized());
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll(['orderId', 'shopId', 'totalAmount']) &&
+             data.keys().hasOnly([
+               'orderId', 'shopId', 'shopName', 'staffId', 'staffName',
+               'employeeId', 'employeeName', 'route',
+               'status', 'totalAmount', 'totalRetailerMargin', 'paymentMode',
+               'cashReceived', 'balanceAmount', 'paidStatus',
+               'deliveryStatus', 'isLocked', 'idempotencyKey',
+               'createdAt', 'createdAtLong', 'updatedAt', 'updatedAtLong',
+               'ownerUid', 'items'
+             ]) &&
+             data.orderId is string && data.orderId == orderId && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+             data.shopId is string && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+             (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 200)) &&
+             (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 128)) &&
+             (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 120)) &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128)) &&
+             (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 60)) &&
+             data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 50000000 &&
+             (!('totalRetailerMargin' in data) || (data.totalRetailerMargin is number && data.totalRetailerMargin >= 0)) &&
+             (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode.size() <= 40)) &&
+             (!('cashReceived' in data) || (data.cashReceived is number && data.cashReceived >= 0)) &&
+             (!('balanceAmount' in data) || (data.balanceAmount is number && data.balanceAmount >= 0)) &&
+             (!('paidStatus' in data) || (data.paidStatus is string && data.paidStatus in ['PAID', 'PARTIAL', 'PENDING'])) &&
+             (!('deliveryStatus' in data) || (data.deliveryStatus is string && data.deliveryStatus.size() <= 60)) &&
+             (!('isLocked' in data) || data.isLocked is bool) &&
+             (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 160)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('createdAtLong' in data) || data.createdAtLong is number) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin()))) &&
+             (!('items' in data) || (data.items is list && data.items.size() <= 150));
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll(['productId', 'name', 'sellingPrice', 'stockQty']) &&
+             data.keys().hasOnly([
+               'productId', 'name', 'sku', 'category', 'unit',
+               'packSize', 'trayCount',
+               'sellingPrice', 'mrp', 'purchaseCost', 'stockQty',
+               'variants', 'lastBatchNumber', 'lastInwardInvoice',
+               'lastOrderDeductionId', 'appliedMutationKeys',
+               'updatedAt', 'updatedAtMillis', 'ownerUid'
+             ]) &&
+             data.productId is string && data.productId == productId && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+             (!('sku' in data) || (data.sku is string && data.sku.size() <= 100)) &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 120)) &&
+             (!('unit' in data) || (data.unit is string && data.unit.size() <= 120)) &&
+             (!('packSize' in data) || (data.packSize is string && data.packSize.size() <= 60)) &&
+             (!('trayCount' in data) || (data.trayCount is number && data.trayCount >= 1 && data.trayCount <= 10000)) &&
+             data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 1000000 &&
+             (!('mrp' in data) || (data.mrp is number && data.mrp >= 0)) &&
+             (!('purchaseCost' in data) || (data.purchaseCost is number && data.purchaseCost >= 0)) &&
+             data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000 &&
+             (!('variants' in data) || (data.variants is list && data.variants.size() <= 100)) &&
+             (!('lastBatchNumber' in data) || (data.lastBatchNumber is string && data.lastBatchNumber.size() <= 400)) &&
+             (!('lastInwardInvoice' in data) || (data.lastInwardInvoice is string && data.lastInwardInvoice.size() <= 128)) &&
+             (!('lastOrderDeductionId' in data) || (data.lastOrderDeductionId is string && data.lastOrderDeductionId.size() <= 128)) &&
+             (!('appliedMutationKeys' in data) || (data.appliedMutationKeys is list && data.appliedMutationKeys.size() <= 50)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('updatedAtMillis' in data) || data.updatedAtMillis is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128));
+    }
+
+    function isValidPayment(data, paymentId) {
+      return data.keys().hasAll(['paymentId', 'orderId', 'amountCollected']) &&
+             data.keys().hasOnly([
+               'paymentId', 'orderId', 'shopId', 'shopName', 'staffId',
+               'employeeId', 'employeeName', 'paymentMode', 'route',
+               'amountCollected', 'changeReturned', 'collectedAt', 'collectedAtLong', 'ownerUid'
+             ]) &&
+             data.paymentId is string && data.paymentId == paymentId && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
+             data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+             (!('shopId' in data) || (data.shopId is string && data.shopId.size() <= 128)) &&
+             (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 200)) &&
+             (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 128)) &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128)) &&
+             (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+             (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode.size() <= 40)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.amountCollected is number && data.amountCollected >= 0 && data.amountCollected <= 50000000 &&
+             (!('changeReturned' in data) || (data.changeReturned is number && data.changeReturned >= 0)) &&
+             (!('collectedAt' in data) || (data.collectedAt is timestamp && data.collectedAt <= request.time)) &&
+             (!('collectedAtLong' in data) || data.collectedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin())));
+    }
+
+    function isValidShop(data, shopId) {
+      return data.keys().hasAll(['shopId', 'name', 'phone']) &&
+             data.keys().hasOnly([
+               'shopId', 'name', 'ownerName', 'phone', 'address', 'route',
+               'creditLimit', 'outstandingBalance', 'status',
+               'registeredByStaffId', 'registeredByStaffName',
+               'employeeId', 'employeeName',
+               'lastDeliveryStatus', 'lastVisitedByEmployeeId', 'lastVisitedByEmployeeName', 'lastVisitedAt',
+               'latitude', 'longitude', 'createdAt', 'createdAtLong', 'updatedAt', 'ownerUid'
+             ]) &&
+             data.shopId is string && data.shopId == shopId && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+             (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+             data.phone is string && data.phone.size() <= 32 &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0)) &&
+             (!('outstandingBalance' in data) || (data.outstandingBalance is number && data.outstandingBalance >= 0)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 40)) &&
+             (!('registeredByStaffId' in data) || (data.registeredByStaffId is string && data.registeredByStaffId.size() <= 128)) &&
+             (!('registeredByStaffName' in data) || (data.registeredByStaffName is string && data.registeredByStaffName.size() <= 120)) &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128)) &&
+             (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+             (!('lastDeliveryStatus' in data) || (data.lastDeliveryStatus is string && data.lastDeliveryStatus in ['PENDING', 'COMPLETED'])) &&
+             (!('lastVisitedByEmployeeId' in data) || (data.lastVisitedByEmployeeId is string && data.lastVisitedByEmployeeId.size() <= 128)) &&
+             (!('lastVisitedByEmployeeName' in data) || (data.lastVisitedByEmployeeName is string && data.lastVisitedByEmployeeName.size() <= 120)) &&
+             (!('lastVisitedAt' in data) || (data.lastVisitedAt is number && data.lastVisitedAt >= 0)) &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('createdAtLong' in data) || data.createdAtLong is number) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin())));
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['expenseId', 'dateStr', 'title', 'category', 'amount', 'staffId', 'staffName', 'paymentMode', 'createdAt']) &&
+             data.keys().hasOnly([
+               'expenseId', 'dateStr', 'title', 'category', 'amount', 'staffId', 'staffName',
+               'employeeId', 'employeeName', 'route', 'paymentMode', 'notes',
+               'createdAt', 'createdAtLong', 'ownerUid'
+             ]) &&
+             data.expenseId is string && data.expenseId.size() >= 1 && data.expenseId.size() <= 128 &&
+             data.dateStr is string && data.dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120 &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128)) &&
+             (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.paymentMode is string && data.paymentMode in ['CASH', 'UPI', 'BANK'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('createdAtLong' in data) || data.createdAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin()))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidDailyClosing(data) {
+      return data.keys().hasAll(['closingId', 'dateStr', 'staffId', 'staffName', 'totalOrders', 'totalExpectedCash', 'actualCountedCash', 'variance', 'isLocked', 'closedAt']) &&
+             data.keys().hasOnly([
+               'closingId', 'dateStr', 'staffId', 'staffName',
+               'employeeId', 'employeeName', 'route', 'totalOrders',
+               'totalExpectedCash', 'actualCountedCash', 'variance', 'notes',
+               'count500', 'count200', 'count100', 'count50', 'count20', 'count10', 'countCoins',
+               'isLocked', 'closedAt', 'closedAtLong', 'ownerUid',
+               'handoverStatus', 'verifiedByAdminId', 'verifiedByAdminName', 'verifiedAt'
+             ]) &&
+             data.closingId is string && data.closingId.size() >= 1 && data.closingId.size() <= 128 &&
+             data.dateStr is string && data.dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120 &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128)) &&
+             (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.totalOrders is number && data.totalOrders >= 0 &&
+             data.totalExpectedCash is number && data.totalExpectedCash >= 0 &&
+             data.actualCountedCash is number && data.actualCountedCash >= 0 &&
+             (!('count500' in data) || (data.count500 is number && data.count500 >= 0 && data.count500 <= 100000)) &&
+             (!('count200' in data) || (data.count200 is number && data.count200 >= 0 && data.count200 <= 100000)) &&
+             (!('count100' in data) || (data.count100 is number && data.count100 >= 0 && data.count100 <= 100000)) &&
+             (!('count50' in data) || (data.count50 is number && data.count50 >= 0 && data.count50 <= 100000)) &&
+             (!('count20' in data) || (data.count20 is number && data.count20 >= 0 && data.count20 <= 100000)) &&
+             (!('count10' in data) || (data.count10 is number && data.count10 >= 0 && data.count10 <= 100000)) &&
+             (!('countCoins' in data) || (data.countCoins is number && data.countCoins >= 0 && data.countCoins <= 1000000)) &&
+             data.variance is number &&
+             data.isLocked is bool &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('closedAtLong' in data) || data.closedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin()))) &&
+             (!('handoverStatus' in data) || (data.handoverStatus is string && data.handoverStatus in ['PENDING_ADMIN_HANDOVER', 'VERIFIED_LOCKED'])) &&
+             (!('verifiedByAdminId' in data) || (data.verifiedByAdminId is string && data.verifiedByAdminId.size() <= 128)) &&
+             (!('verifiedByAdminName' in data) || (data.verifiedByAdminName is string && data.verifiedByAdminName.size() <= 120)) &&
+             (!('verifiedAt' in data) || (data.verifiedAt is number && data.verifiedAt >= 0)) &&
+             data.closedAt is timestamp && data.closedAt <= request.time;
+    }
+
+    function isValidSupplierInwardPurchase(data) {
+      return data.keys().hasAll(['purchaseId', 'invoiceNumber', 'supplierId', 'supplierName', 'invoiceDate', 'batchSummary', 'totalCratesOrUnits', 'totalPurchaseCost', 'receivedByAdminId', 'receivedByAdminName', 'status', 'items', 'createdAt']) &&
+             data.keys().hasOnly(['purchaseId', 'invoiceNumber', 'supplierId', 'supplierName', 'invoiceDate', 'batchSummary', 'totalCratesOrUnits', 'totalPurchaseCost', 'receivedByAdminId', 'receivedByAdminName', 'status', 'notes', 'items', 'createdAt', 'createdAtLong', 'ownerUid']) &&
+             data.purchaseId is string && data.purchaseId.size() >= 1 && data.purchaseId.size() <= 128 &&
+             data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 128 &&
+             data.supplierId is string && data.supplierId.size() >= 1 && data.supplierId.size() <= 128 &&
+             data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 150 &&
+             data.invoiceDate is string && data.invoiceDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.batchSummary is string && data.batchSummary.size() >= 1 && data.batchSummary.size() <= 400 &&
+             data.totalCratesOrUnits is number && data.totalCratesOrUnits >= 1 && data.totalCratesOrUnits <= 100000 &&
+             data.totalPurchaseCost is number && data.totalPurchaseCost >= 0 && data.totalPurchaseCost <= 50000000 &&
+             data.receivedByAdminId is string && data.receivedByAdminId.size() >= 1 && data.receivedByAdminId.size() <= 128 &&
+             data.receivedByAdminName is string && data.receivedByAdminName.size() >= 1 && data.receivedByAdminName.size() <= 120 &&
+             data.status is string && data.status in ['RECEIVED_AND_STOCKED', 'VERIFIED'] &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 100 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             (!('createdAtLong' in data) || data.createdAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAgencyConfig(data) {
+      return data.keys().hasAll(['configId', 'spreadsheetId', 'spreadsheetTitle', 'spreadsheetUrl', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'configId', 'spreadsheetId', 'spreadsheetTitle', 'spreadsheetUrl',
+               'connectedEmail', 'syncedOrderCount',
+               'driveFolderId', 'driveFolderName', 'driveFolderUrl',
+               'lastDriveBackupAt', 'lastDriveBackupFile', 'lastDriveBackupChecksum',
+               'lastDriveRecordCount', 'autoBackupEnabled', 'appVersion',
+               'updatedAt', 'updatedAtLong', 'ownerUid'
+             ]) &&
+             data.configId is string && data.configId.size() >= 1 && data.configId.size() <= 128 &&
+             data.spreadsheetId is string && data.spreadsheetId.size() >= 1 && data.spreadsheetId.size() <= 256 &&
+             data.spreadsheetTitle is string && data.spreadsheetTitle.size() >= 1 && data.spreadsheetTitle.size() <= 200 &&
+             data.spreadsheetUrl is string && data.spreadsheetUrl.size() >= 1 && data.spreadsheetUrl.size() <= 512 &&
+             (!('connectedEmail' in data) || (data.connectedEmail is string && data.connectedEmail.size() <= 200)) &&
+             (!('syncedOrderCount' in data) || (data.syncedOrderCount is number && data.syncedOrderCount >= 0)) &&
+             (!('driveFolderId' in data) || (data.driveFolderId is string && data.driveFolderId.size() <= 256)) &&
+             (!('driveFolderName' in data) || (data.driveFolderName is string && data.driveFolderName.size() <= 200)) &&
+             (!('driveFolderUrl' in data) || (data.driveFolderUrl is string && data.driveFolderUrl.size() <= 512)) &&
+             (!('lastDriveBackupAt' in data) || (data.lastDriveBackupAt is number && data.lastDriveBackupAt >= 0)) &&
+             (!('lastDriveBackupFile' in data) || (data.lastDriveBackupFile is string && data.lastDriveBackupFile.size() <= 200)) &&
+             (!('lastDriveBackupChecksum' in data) || (data.lastDriveBackupChecksum is string && data.lastDriveBackupChecksum.size() <= 128)) &&
+             (!('lastDriveRecordCount' in data) || (data.lastDriveRecordCount is number && data.lastDriveRecordCount >= 0)) &&
+             (!('autoBackupEnabled' in data) || data.autoBackupEnabled is bool) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminRegistry(data) {
+      return data.keys().hasAll(['configId', 'primaryAdminEmail', 'updatedAt']) &&
+             data.keys().hasOnly(['configId', 'primaryAdminEmail', 'primaryAdminName', 'updatedAt', 'updatedAtLong', 'ownerUid']) &&
+             data.configId == 'admin_registry' &&
+             isValidEmailDocId(data.primaryAdminEmail) &&
+             (!('primaryAdminName' in data) || (data.primaryAdminName is string && data.primaryAdminName.size() <= 120)) &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStaffDirectory(data, staffId) {
+      return data.keys().hasAll(['staffId', 'name', 'phone', 'route', 'role', 'deviceId', 'isActive', 'updatedAt']) &&
+             data.keys().hasOnly(['staffId', 'name', 'phone', 'route', 'role', 'deviceId', 'googleEmail', 'isActive', 'updatedAt', 'updatedAtLong', 'ownerUid']) &&
+             data.staffId is string && data.staffId == staffId && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 32 &&
+             data.route is string && data.route.size() >= 1 && data.route.size() <= 160 &&
+             data.role is string && data.role in ['ADMIN', 'STAFF'] &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64 &&
+             (!('googleEmail' in data) || (data.googleEmail is string && (data.googleEmail == '' || isValidEmailDocId(data.googleEmail)))) &&
+             data.isActive is bool &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuthorizedEmail(data, emailKey) {
+      return data.keys().hasAll(['email', 'staffId', 'displayName', 'role', 'route', 'isActive', 'updatedAt']) &&
+             data.keys().hasOnly(['email', 'staffId', 'displayName', 'role', 'route', 'isActive', 'updatedAt', 'updatedAtLong', 'ownerUid']) &&
+             data.email is string && data.email == emailKey && isValidEmailDocId(data.email) &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             data.role is string && data.role in ['ADMIN', 'STAFF'] &&
+             data.route is string && data.route.size() >= 1 && data.route.size() <= 160 &&
+             data.isActive is bool &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['name', 'email', 'phone', 'role', 'active', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'staffId', 'name', 'email', 'phone', 'role', 'active',
+               'route', 'deviceId', 'updatedAt', 'updatedAtLong', 'ownerUid'
+             ]) &&
+             (!('userId' in data) || (data.userId is string && data.userId == userId)) &&
+             (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 128)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.email is string && (data.email == '' || isValidEmailDocId(data.email)) &&
+             data.phone is string && data.phone.size() <= 32 &&
+             data.role is string && data.role in ['admin', 'employee'] &&
+             data.active is bool &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 64)) &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCashCollection(data, collectionId) {
+      return data.keys().hasAll(['collectionId', 'shopId', 'staffId', 'amountCollected', 'paymentMode', 'collectionDate', 'collectedAt']) &&
+             data.keys().hasOnly([
+               'collectionId', 'receiptNumber', 'shopId', 'shopName', 'route',
+               'staffId', 'staffName', 'amountCollected', 'paymentMode',
+               'collectedFromPerson', 'notes',
+               'count500', 'count200', 'count100', 'count50', 'count20', 'count10', 'countCoins',
+               'collectionDate', 'collectedAt', 'collectedAtLong', 'ownerUid'
+             ]) &&
+             data.collectionId is string && data.collectionId == collectionId && data.collectionId.size() >= 1 && data.collectionId.size() <= 128 &&
+             (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 128)) &&
+             data.shopId is string && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+             (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 200)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 120)) &&
+             data.amountCollected is number && data.amountCollected >= 0 && data.amountCollected <= 50000000 &&
+             data.paymentMode is string && data.paymentMode in ['CASH', 'UPI', 'BANK'] &&
+             (!('collectedFromPerson' in data) || (data.collectedFromPerson is string && data.collectedFromPerson.size() <= 120)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('count500' in data) || (data.count500 is number && data.count500 >= 0 && data.count500 <= 100000)) &&
+             (!('count200' in data) || (data.count200 is number && data.count200 >= 0 && data.count200 <= 100000)) &&
+             (!('count100' in data) || (data.count100 is number && data.count100 >= 0 && data.count100 <= 100000)) &&
+             (!('count50' in data) || (data.count50 is number && data.count50 >= 0 && data.count50 <= 100000)) &&
+             (!('count20' in data) || (data.count20 is number && data.count20 >= 0 && data.count20 <= 100000)) &&
+             (!('count10' in data) || (data.count10 is number && data.count10 >= 0 && data.count10 <= 100000)) &&
+             (!('countCoins' in data) || (data.countCoins is number && data.countCoins >= 0 && data.countCoins <= 1000000)) &&
+             data.collectionDate is string && data.collectionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.collectedAt is timestamp && data.collectedAt <= request.time &&
+             (!('collectedAtLong' in data) || data.collectedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128));
+    }
+
+    function isValidVanDispatch(data, dispatchId) {
+      return data.keys().hasAll(['dispatchId', 'dispatchDate', 'staffId', 'staffName', 'totalTrays', 'totalPieces', 'dispatchedByAdminId', 'dispatchedByAdminName', 'status', 'items', 'dispatchedAt']) &&
+             data.keys().hasOnly([
+               'dispatchId', 'dispatchDate', 'staffId', 'staffName', 'route',
+               'totalTrays', 'totalPieces', 'dispatchedByAdminId', 'dispatchedByAdminName',
+               'status', 'notes', 'items', 'dispatchedAt', 'timestampLong', 'updatedAt', 'ownerUid'
+             ]) &&
+             data.dispatchId is string && data.dispatchId == dispatchId && data.dispatchId.size() >= 1 && data.dispatchId.size() <= 128 &&
+             data.dispatchDate is string && data.dispatchDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120 &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.totalTrays is number && data.totalTrays >= 0 && data.totalTrays <= 100000 &&
+             data.totalPieces is number && data.totalPieces >= 0 && data.totalPieces <= 1000000 &&
+             data.dispatchedByAdminId is string && data.dispatchedByAdminId.size() >= 1 && data.dispatchedByAdminId.size() <= 128 &&
+             data.dispatchedByAdminName is string && data.dispatchedByAdminName.size() >= 1 && data.dispatchedByAdminName.size() <= 120 &&
+             data.status is string && data.status in ['ACTIVE_ROUTE', 'RETURNED_CLOSED'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 150 &&
+             data.dispatchedAt is timestamp && data.dispatchedAt <= request.time &&
+             (!('timestampLong' in data) || data.timestampLong is number) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid));
+    }
+
+    function isValidVanInventory(data, entryId) {
+      return data.keys().hasAll(['entryId', 'staffId', 'productId', 'productName', 'trayStock', 'pieceStock', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'entryId', 'staffId', 'productId', 'productName', 'route',
+               'trayStock', 'pieceStock', 'updatedAt', 'updatedAtLong', 'ownerUid'
+             ]) &&
+             data.entryId is string && data.entryId == entryId && data.entryId.size() >= 1 && data.entryId.size() <= 256 &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 200 &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             data.trayStock is number && data.trayStock >= 0 && data.trayStock <= 1000000 &&
+             data.pieceStock is number && data.pieceStock >= 0 && data.pieceStock <= 10000000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128));
+    }
+
+    function isValidReturnReplacement(data, replacementId) {
+      return data.keys().hasAll(['replacementId', 'shopId', 'productId', 'productName', 'quantity', 'status', 'requestedByStaffId', 'additionalCashGenerated', 'stockAdjusted', 'createdAt']) &&
+             data.keys().hasOnly([
+               'replacementId', 'originalOrderId', 'shopId', 'shopName', 'productId', 'productName',
+               'quantity', 'reason', 'status', 'requestedByStaffId', 'requestedByStaffName', 'route',
+               'approvedByAdmin', 'additionalCashGenerated', 'stockAdjusted',
+               'createdAt', 'createdAtLong', 'updatedAt', 'ownerUid'
+             ]) &&
+             data.replacementId is string && data.replacementId == replacementId && data.replacementId.size() >= 1 && data.replacementId.size() <= 128 &&
+             (!('originalOrderId' in data) || (data.originalOrderId is string && data.originalOrderId.size() <= 128)) &&
+             data.shopId is string && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+             (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 200)) &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 200 &&
+             data.quantity is number && data.quantity >= 1 && data.quantity <= 100000 &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 400)) &&
+             data.status is string && data.status in ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] &&
+             data.requestedByStaffId is string && data.requestedByStaffId.size() >= 1 && data.requestedByStaffId.size() <= 128 &&
+             (!('requestedByStaffName' in data) || (data.requestedByStaffName is string && data.requestedByStaffName.size() <= 120)) &&
+             (!('route' in data) || (data.route is string && data.route.size() <= 160)) &&
+             (!('approvedByAdmin' in data) || (data.approvedByAdmin is string && data.approvedByAdmin.size() <= 120)) &&
+             data.additionalCashGenerated is number && data.additionalCashGenerated == 0 &&
+             data.stockAdjusted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (!('createdAtLong' in data) || data.createdAtLong is number) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128));
+    }
+
+    function isValidArokyaCategory(data, categoryId) {
+      return data.keys().hasAll(['categoryId', 'name', 'startingPrice', 'productCount', 'displayOrder', 'isAvailable', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'categoryId', 'name', 'startingPrice', 'priceRange', 'imageUrl',
+               'description', 'productCount', 'displayOrder', 'isAvailable',
+               'updatedAt', 'updatedAtMillis', 'ownerUid'
+             ]) &&
+             data.categoryId is string && data.categoryId == categoryId && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.startingPrice is number && data.startingPrice >= 0 && data.startingPrice <= 1000000 &&
+             (!('priceRange' in data) || (data.priceRange is string && data.priceRange.size() <= 120)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 512)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+             data.productCount is number && data.productCount >= 0 && data.productCount <= 10000 &&
+             data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000 &&
+             data.isAvailable is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('updatedAtMillis' in data) || data.updatedAtMillis is number) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid));
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        resource.data.route == employeeRoute()));
+      allow create: if isValidId(orderId) && isValidOrder(request.resource.data, orderId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow update: if isValidId(orderId) && isValidOrder(request.resource.data, orderId) &&
+                       request.resource.data.orderId == resource.data.orderId &&
+                       (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(orderId);
+    }
+
+    match /products/{productId} {
+      allow read: if isAuthenticated();
+      allow create: if isAgencyAdmin() && isValidId(productId) && isValidProduct(request.resource.data, productId);
+      allow update: if isValidId(productId) && isValidProduct(request.resource.data, productId) &&
+                       request.resource.data.productId == resource.data.productId &&
+                       (
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'stockQty', 'variants', 'lastOrderDeductionId',
+                             'updatedAt', 'updatedAtMillis', 'ownerUid'
+                           ]) &&
+                           isActiveAuthorizedEmployee()
+                         ) ||
+                         isAgencyAdmin()
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(productId);
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        resource.data.route == employeeRoute()));
+      allow create: if isValidId(paymentId) && isValidPayment(request.resource.data, paymentId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow update: if isValidId(paymentId) && isValidPayment(request.resource.data, paymentId) &&
+                       request.resource.data.paymentId == resource.data.paymentId &&
+                       request.resource.data.orderId == resource.data.orderId &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(paymentId);
+    }
+
+    match /shops/{shopId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       resource.data.route == employeeRoute());
+      allow create: if isValidId(shopId) && isValidShop(request.resource.data, shopId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.route == employeeRoute() &&
+                           (!('registeredByStaffId' in request.resource.data) ||
+                             request.resource.data.registeredByStaffId == employeeStaffId())
+                         )
+                       );
+      allow update: if isValidId(shopId) && isValidShop(request.resource.data, shopId) &&
+                       request.resource.data.shopId == resource.data.shopId &&
+                       (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.route == employeeRoute() &&
+                           request.resource.data.route == employeeRoute()
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(shopId);
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        resource.data.route == employeeRoute()));
+      allow create: if isValidId(expenseId) && isValidExpense(request.resource.data) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow update: if isValidId(expenseId) && isValidExpense(request.resource.data) &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.expenseId == resource.data.expenseId &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow delete: if isValidId(expenseId) && (
+                       isAgencyAdmin() ||
+                       (
+                         isActiveAuthorizedEmployee() &&
+                         resource.data.staffId == employeeStaffId() &&
+                         ('ownerUid' in resource.data) &&
+                         resource.data.ownerUid == request.auth.uid
+                       )
+                     );
+    }
+
+    match /daily_closings/{closingId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        resource.data.route == employeeRoute()));
+      allow create: if isValidId(closingId) && isValidDailyClosing(request.resource.data) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute()) &&
+                           (!('handoverStatus' in request.resource.data) || request.resource.data.handoverStatus == 'PENDING_ADMIN_HANDOVER')
+                         )
+                       );
+      allow update: if isValidId(closingId) && isValidDailyClosing(request.resource.data) &&
+                       request.resource.data.closedAt == resource.data.closedAt &&
+                       request.resource.data.closingId == resource.data.closingId &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute()) &&
+                           (!('handoverStatus' in request.resource.data) ||
+                             ('handoverStatus' in resource.data && request.resource.data.handoverStatus == resource.data.handoverStatus))
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(closingId);
+    }
+
+    match /supplier_inward_purchases/{purchaseId} {
+      allow read: if isAgencyAdmin();
+      allow create: if isAgencyAdmin() && isValidId(purchaseId) && isValidSupplierInwardPurchase(request.resource.data);
+      allow update: if isAgencyAdmin() && isValidId(purchaseId) && isValidSupplierInwardPurchase(request.resource.data) &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.purchaseId == resource.data.purchaseId;
+      allow delete: if isAgencyAdmin() && isValidId(purchaseId);
+    }
+
+    match /agency_config/{configId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && isValidId(configId) && (
+        (configId == 'admin_registry' && isValidAdminRegistry(request.resource.data) && canManageStaffDirectory()) ||
+        (configId != 'admin_registry' && isAgencyAdmin() && isValidAgencyConfig(request.resource.data))
+      );
+      allow delete: if false;
+    }
+
+    match /staff_directory/{staffId} {
+      allow get: if isAuthenticated() && isValidId(staffId) && (
+        isAgencyAdmin() ||
+        (hasVerifiedEmail() && resource.data.googleEmail == requesterEmailLower())
+      );
+      allow list: if isAuthenticated() && (
+        isAgencyAdmin() ||
+        (hasVerifiedEmail() && resource.data.googleEmail == requesterEmailLower())
+      );
+      allow create, update: if isAuthenticated() &&
+                               isValidId(staffId) &&
+                               isValidStaffDirectory(request.resource.data, staffId) &&
+                               canManageStaffDirectory();
+      allow delete: if isAuthenticated() &&
+                       isValidId(staffId) &&
+                       canManageStaffDirectory();
+    }
+
+    match /authorized_emails/{emailKey} {
+      allow get: if isAuthenticated() && isValidEmailDocId(emailKey) && (
+        isAgencyAdmin() ||
+        (hasVerifiedEmail() && emailKey == requesterEmailLower())
+      );
+      allow list: if isAgencyAdmin();
+      allow create, update: if isAuthenticated() &&
+                               isValidEmailDocId(emailKey) &&
+                               isValidAuthorizedEmail(request.resource.data, emailKey) &&
+                               canManageStaffDirectory();
+      allow delete: if isAuthenticated() &&
+                       isValidEmailDocId(emailKey) &&
+                       canManageStaffDirectory();
+    }
+
+    match /users/{userId} {
+      allow get: if isAuthenticated() && isValidUserProfileDocId(userId) && (
+        isAgencyAdmin() ||
+        (hasVerifiedEmail() && (
+          userId == requesterEmailLower() ||
+          (resource != null && resource.data.email == requesterEmailLower())
+        ))
+      );
+      allow list: if isAuthenticated() && (
+        isAgencyAdmin() ||
+        (hasVerifiedEmail() && resource.data.email == requesterEmailLower())
+      );
+      allow create, update: if isAuthenticated() &&
+                               isValidUserProfileDocId(userId) &&
+                               isValidUserProfile(request.resource.data, userId) &&
+                               canManageStaffDirectory();
+      allow delete: if isAuthenticated() &&
+                       isValidUserProfileDocId(userId) &&
+                       canManageStaffDirectory();
+    }
+
+    match /cash_collections/{collectionId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        resource.data.route == employeeRoute()));
+      allow create: if isValidId(collectionId) && isValidCashCollection(request.resource.data, collectionId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid) &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow update: if isValidId(collectionId) && isValidCashCollection(request.resource.data, collectionId) &&
+                       request.resource.data.collectionId == resource.data.collectionId &&
+                       request.resource.data.collectedAt == resource.data.collectedAt &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid) &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(collectionId);
+    }
+
+    match /van_dispatches/{dispatchId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        (('route' in resource.data) && resource.data.route == employeeRoute())));
+      allow create: if isAgencyAdmin() && isValidId(dispatchId) && isValidVanDispatch(request.resource.data, dispatchId);
+      allow update: if isAgencyAdmin() && isValidId(dispatchId) && isValidVanDispatch(request.resource.data, dispatchId) &&
+                       request.resource.data.dispatchId == resource.data.dispatchId &&
+                       request.resource.data.dispatchedAt == resource.data.dispatchedAt;
+      allow delete: if isAgencyAdmin() && isValidId(dispatchId);
+    }
+
+    match /van_inventory/{entryId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.staffId == employeeStaffId() ||
+                        (('route' in resource.data) && resource.data.route == employeeRoute())));
+      allow create: if isValidId(entryId) && isValidVanInventory(request.resource.data, entryId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.staffId == employeeStaffId() &&
+                           (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
+                         )
+                       );
+      allow update: if isValidId(entryId) && isValidVanInventory(request.resource.data, entryId) &&
+                       request.resource.data.entryId == resource.data.entryId &&
+                       request.resource.data.staffId == resource.data.staffId &&
+                       request.resource.data.productId == resource.data.productId &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           resource.data.staffId == employeeStaffId() &&
+                           (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
+                         )
+                       );
+      allow delete: if isAgencyAdmin() && isValidId(entryId);
+    }
+
+    match /return_replacements/{replacementId} {
+      allow read: if isAgencyAdmin() ||
+                     (isActiveAuthorizedEmployee() &&
+                       (resource.data.requestedByStaffId == employeeStaffId() ||
+                        (('route' in resource.data) && resource.data.route == employeeRoute())));
+      allow create: if isValidId(replacementId) && isValidReturnReplacement(request.resource.data, replacementId) &&
+                       (
+                         isAgencyAdmin() ||
+                         (
+                           isActiveAuthorizedEmployee() &&
+                           request.resource.data.requestedByStaffId == employeeStaffId() &&
+                           request.resource.data.status == 'PENDING_APPROVAL' &&
+                           request.resource.data.stockAdjusted == false &&
+                           (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid) &&
+                           (!('route' in request.resource.data) || request.resource.data.route == employeeRoute())
+                         )
+                       );
+      allow update: if isAgencyAdmin() && isValidId(replacementId) &&
+                       isValidReturnReplacement(request.resource.data, replacementId) &&
+                       request.resource.data.replacementId == resource.data.replacementId &&
+                       request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isAgencyAdmin() && isValidId(replacementId);
+    }
+
+    match /arokya_categories/{categoryId} {
+      allow read: if isAuthenticated();
+      allow create: if isAgencyAdmin() && isValidId(categoryId) && isValidArokyaCategory(request.resource.data, categoryId);
+      allow update: if isAgencyAdmin() && isValidId(categoryId) && isValidArokyaCategory(request.resource.data, categoryId) &&
+                       request.resource.data.categoryId == resource.data.categoryId;
+      allow delete: if isAgencyAdmin() && isValidId(categoryId);
+    }
+  }
+}
