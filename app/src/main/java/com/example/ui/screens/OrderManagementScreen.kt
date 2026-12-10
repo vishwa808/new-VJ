@@ -158,6 +158,7 @@ fun OrderManagementScreen(
     val variants by viewModel.variants.collectAsStateWithLifecycle()
     val variantsByProduct = remember(variants) { variants.groupBy { it.productId } }
     val cartItems by viewModel.cartItems.collectAsStateWithLifecycle()
+    val billingTier by viewModel.billingTier.collectAsStateWithLifecycle()
     val selectedShop by viewModel.selectedShopForOrder.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val roomCategories by viewModel.categories.collectAsStateWithLifecycle()
@@ -198,7 +199,12 @@ fun OrderManagementScreen(
     }
 
     val categories = remember(roomCategories, products) {
-        (listOf("All") + roomCategories.map { it.name } + products.flatMap { it.categoryList }).distinct()
+        (listOf("All", "Milk", "Curd", "Buttermilk", "Paneer") +
+            roomCategories.map { it.name } +
+            products.flatMap { it.categoryList })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 
     val distinctBeats = remember(shops, currentUser) {
@@ -446,7 +452,10 @@ fun OrderManagementScreen(
                         onApplyGroceryPreset = { viewModel.applyGroceryPreset() },
                         hasPriorOrdersForShop = selectedShop?.let { s -> orders.any { it.shopId == s.id } } == true,
                         onApplyRepeatYesterdayPreset = { selectedShop?.let { viewModel.repeatLastOrderForShop(it) } },
-                        onQuickTrayIncrement = { product, trays, variant -> viewModel.applyQuickTrayIncrement(product, trays, variant) }
+                        onQuickTrayIncrement = { product, trays, variant -> viewModel.applyQuickTrayIncrement(product, trays, variant) },
+                        onQuickPieceIncrement = { product, pieces, variant -> viewModel.applyQuickPieceIncrement(product, pieces, variant) },
+                        billingTier = billingTier,
+                        onBillingTierChange = { viewModel.setBillingTier(it) }
                     )
                 }
             }
@@ -904,7 +913,10 @@ private fun ProductOrderingView(
     onApplyGroceryPreset: () -> Unit = {},
     hasPriorOrdersForShop: Boolean = false,
     onApplyRepeatYesterdayPreset: () -> Unit = {},
-    onQuickTrayIncrement: (ProductEntity, Int, ProductVariantEntity?) -> Unit = { _, _, _ -> }
+    onQuickTrayIncrement: (ProductEntity, Int, ProductVariantEntity?) -> Unit = { _, _, _ -> },
+    onQuickPieceIncrement: (ProductEntity, Int, ProductVariantEntity?) -> Unit = { _, _, _ -> },
+    billingTier: com.example.data.repository.BillingTier = com.example.data.repository.BillingTier.RETAILER,
+    onBillingTierChange: (com.example.data.repository.BillingTier) -> Unit = {}
 ) {
     var productForQuantityDialog by remember { mutableStateOf<ProductEntity?>(null) }
     var cartItemForDialog by remember { mutableStateOf<CartItem?>(null) }
@@ -1233,7 +1245,102 @@ private fun ProductOrderingView(
             }
         }
 
-        // Category Filter Chips
+        // Billing Rate Tier Switcher (Retailer Rate vs MRP Customer Rate)
+        item {
+            AppleCard(
+                borderColor = if (billingTier == com.example.data.repository.BillingTier.CUSTOMER_MRP) AlertAmber else ForestGreen,
+                contentPadding = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("billing_tier_switcher_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Billing Rate Tier",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = PrimaryInk
+                        )
+                        Text(
+                            text = if (billingTier == com.example.data.repository.BillingTier.RETAILER) {
+                                "Shop wholesale rate (Default for Retailers)"
+                            } else {
+                                "Direct Customer MRP billing rate active"
+                            },
+                            fontSize = 11.sp,
+                            color = SecondaryMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    AppleStatusPill(
+                        text = billingTier.customerTypeLabel.uppercase(),
+                        containerColor = if (billingTier == com.example.data.repository.BillingTier.CUSTOMER_MRP) AlertAmberBg else SoftSage,
+                        contentColor = if (billingTier == com.example.data.repository.BillingTier.CUSTOMER_MRP) AlertAmber else ForestGreen
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isRetailerSelected = billingTier == com.example.data.repository.BillingTier.RETAILER
+                    Button(
+                        onClick = { onBillingTierChange(com.example.data.repository.BillingTier.RETAILER) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRetailerSelected) ForestGreen else WarmOffWhite,
+                            contentColor = if (isRetailerSelected) PureWhite else PrimaryInk
+                        ),
+                        border = if (isRetailerSelected) null else BorderStroke(1.dp, HairlineBorder),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("billing_tier_retailer_btn")
+                    ) {
+                        Text(
+                            text = "Retailer Rate",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = { onBillingTierChange(com.example.data.repository.BillingTier.CUSTOMER_MRP) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (!isRetailerSelected) AlertAmber else WarmOffWhite,
+                            contentColor = if (!isRetailerSelected) PureWhite else PrimaryInk
+                        ),
+                        border = if (!isRetailerSelected) null else BorderStroke(1.dp, HairlineBorder),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("billing_tier_customer_mrp_btn")
+                    ) {
+                        Text(
+                            text = "MRP (Customer)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Category Filter Chips (All, Milk, Curd, Buttermilk, Paneer)
         item {
             Row(
                 modifier = Modifier
@@ -1258,7 +1365,8 @@ private fun ProductOrderingView(
                             labelColor = PrimaryInk,
                             selectedContainerColor = ForestGreen,
                             selectedLabelColor = PureWhite
-                        )
+                        ),
+                        modifier = Modifier.testTag("category_chip_${cat.lowercase().replace(" ", "_")}")
                     )
                 }
             }
@@ -1281,7 +1389,7 @@ private fun ProductOrderingView(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Spot Cash Only",
+                    text = "${billingTier.displayLabel} · Spot Cash",
                     fontSize = 12.sp,
                     color = SecondaryMuted,
                     fontWeight = FontWeight.Medium,
@@ -1329,6 +1437,7 @@ private fun ProductOrderingView(
                         productCartItems = productCartItems,
                         inCart = inCart,
                         currentQty = currentQty,
+                        billingTier = billingTier,
                         onCardClick = {
                             AppSoundEffectManager.playClick()
                             cartItemForDialog = null
@@ -1341,6 +1450,15 @@ private fun ProductOrderingView(
                                 productForQuantityDialog = product
                             } else {
                                 onQuickTrayIncrement(product, 1, prodVariants.firstOrNull())
+                            }
+                        },
+                        onQuickPieceClick = {
+                            if (prodVariants.size > 1) {
+                                AppSoundEffectManager.playClick()
+                                cartItemForDialog = null
+                                productForQuantityDialog = product
+                            } else {
+                                onQuickPieceIncrement(product, 1, prodVariants.firstOrNull())
                             }
                         },
                         onVariantClick = { v ->
@@ -1439,7 +1557,7 @@ private fun ProductOrderingView(
                                         )
                                     }
                                     Text(
-                                        text = "${item.unitType} · ₹${String.format(Locale.US, "%.2f", item.effectiveUnitPrice)} each",
+                                        text = "${item.unitType} (${item.qtyPieces} pcs) · ₹${String.format(Locale.US, "%.2f", item.effectiveUnitPrice)}/${if (item.unitType.equals("Piece", true)) "pc" else "T"}",
                                         fontSize = 11.sp,
                                         color = SecondaryMuted
                                     )
@@ -1594,7 +1712,7 @@ private fun ProductOrderingView(
                                     color = ForestGreen
                                 )
                                 Text(
-                                    text = "${cartItems.sumOf { it.quantity }} units · ₹${String.format(Locale.US, "%.2f", totalAmount)}",
+                                    text = "${billingTier.displayLabel} · ${cartItems.sumOf { it.qtyPieces }} pcs · ₹${String.format(Locale.US, "%.2f", totalAmount)}",
                                     fontSize = 11.5.sp,
                                     color = PrimaryInk
                                 )
@@ -1760,6 +1878,7 @@ private fun ProductOrderingView(
             currentCartItem = editingItem,
             variants = prodVariants,
             initialVariant = editingItem?.variant,
+            billingTier = billingTier,
             onDismiss = {
                 productForQuantityDialog = null
                 cartItemForDialog = null
@@ -1896,10 +2015,16 @@ fun MobileOrderProductCard(
     productCartItems: List<CartItem> = emptyList(),
     inCart: CartItem? = null,
     currentQty: Int = 0,
+    billingTier: com.example.data.repository.BillingTier = com.example.data.repository.BillingTier.RETAILER,
     onCardClick: () -> Unit,
     onQuickTrayClick: () -> Unit,
+    onQuickPieceClick: () -> Unit = {},
     onVariantClick: (ProductVariantEntity) -> Unit = {}
 ) {
+    val isCustomerMrp = billingTier == com.example.data.repository.BillingTier.CUSTOMER_MRP
+    val activeTrayRate = if (isCustomerMrp) product.mrp else product.sellingPrice
+    val activePieceRate = if (isCustomerMrp) product.pieceMrp else product.pieceSellingPrice
+
     AppleCard(
         onClick = onCardClick,
         contentPadding = 14.dp,
@@ -1946,7 +2071,7 @@ fun MobileOrderProductCard(
                         } else if (product.updatedAt > 0) {
                             Spacer(modifier = Modifier.width(6.dp))
                             AppleStatusPill(
-                                text = "Fixed Rate",
+                                text = product.category,
                                 containerColor = SoftSage,
                                 contentColor = ForestGreen
                             )
@@ -1954,8 +2079,8 @@ fun MobileOrderProductCard(
                     }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${product.unit} · SKU: ${product.sku}",
-                        fontSize = 12.sp,
+                        text = "1 Tray = ${product.safeTrayCount} pcs · ${product.displayPackSize} · ${product.sku}",
+                        fontSize = 11.5.sp,
                         color = SecondaryMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1963,7 +2088,7 @@ fun MobileOrderProductCard(
                 }
             }
 
-            // Row 2: Price & Stock 2-column grid
+            // Row 2: Price & Stock 2-column grid (reflecting active Retailer vs MRP tier)
             Surface(
                 color = WarmOffWhite,
                 shape = RoundedCornerShape(10.dp),
@@ -1981,9 +2106,9 @@ fun MobileOrderProductCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Rate: ₹${String.format(Locale.US, "%.2f", product.sellingPrice)}",
+                            text = "${if (isCustomerMrp) "MRP" else "Retailer"}: ₹${String.format(Locale.US, "%.2f", activeTrayRate)}/T",
                             style = TabularAmountStyle,
-                            color = ForestGreen,
+                            color = if (isCustomerMrp) AlertAmber else ForestGreen,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -1992,11 +2117,9 @@ fun MobileOrderProductCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "MRP: ₹${String.format(Locale.US, "%.2f", product.mrp)}",
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SecondaryMuted,
+                            text = "₹${String.format(Locale.US, "%.2f", activePieceRate)}/pc",
+                            style = TabularAmountStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = PrimaryInk,
                             maxLines = 1,
                             softWrap = false,
                             textAlign = TextAlign.End,
@@ -2009,19 +2132,23 @@ fun MobileOrderProductCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AppleStatusPill(
-                            text = "+₹${String.format(Locale.US, "%.1f", product.retailerMarginPerUnit)} Margin",
+                            text = if (isCustomerMrp) {
+                                "Customer MRP · ₹${String.format(Locale.US, "%.0f", product.pieceMrp)}/pc"
+                            } else {
+                                "MRP ₹${String.format(Locale.US, "%.0f", product.pieceMrp)}/pc (+₹${String.format(Locale.US, "%.0f", product.retailerMarginPerUnit)}/T)"
+                            },
                             containerColor = AlertAmberBg,
                             contentColor = AlertAmber
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Stock: ${product.stockQty} crates",
+                            text = "Stock: ${product.stockQty} T",
                             fontSize = 11.5.sp,
                             lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (product.stockQty <= 5) CrimsonError else ForestGreen,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
@@ -2036,7 +2163,7 @@ fun MobileOrderProductCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     prodVariants.forEach { v ->
-                        val effRate = v.effectiveSellingPrice(product.sellingPrice)
+                        val effRate = if (isCustomerMrp) v.effectiveMrp(product.mrp) else v.effectiveSellingPrice(product.sellingPrice)
                         Surface(
                             color = if (v.stockQty > 0) SoftSage else CrimsonErrorBg,
                             shape = RoundedCornerShape(8.dp),
@@ -2057,7 +2184,7 @@ fun MobileOrderProductCard(
                 }
             }
 
-            // Row 3: Action buttons side-by-side
+            // Row 3: Quick Tray (+1T = N pcs), Quick Piece (+1 Pc), and Custom Entry buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2067,19 +2194,41 @@ fun MobileOrderProductCard(
                     OutlinedButton(
                         onClick = onQuickTrayClick,
                         enabled = product.isRateConfigured && product.stockQty > 0,
-                        border = BorderStroke(1.dp, HairlineBorder),
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("quick_tray_${product.id}")
                     ) {
                         Text(
-                            text = "+1 Tray",
-                            fontSize = 12.5.sp,
+                            text = "+1T (${product.safeTrayCount})",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = ForestGreen,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onQuickPieceClick,
+                        enabled = product.isRateConfigured && product.stockQty > 0,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .heightIn(min = 48.dp)
+                            .testTag("quick_piece_${product.id}")
+                    ) {
+                        Text(
+                            text = "+1 Pc",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrimaryInk,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -2094,17 +2243,17 @@ fun MobileOrderProductCard(
                         border = BorderStroke(1.dp, ForestGreen),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("edit_cart_${product.id}")
                     ) {
-                        Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(15.dp), tint = ForestGreen)
+                        Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(14.dp), tint = ForestGreen)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (productCartItems.size > 1) "$currentQty total" else "$currentQty ${inCart?.unitType ?: "Tray"}",
-                            fontSize = 12.5.sp,
+                            text = "${productCartItems.sumOf { it.qtyPieces }} pcs",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = ForestGreen,
                             maxLines = 1,
@@ -2122,22 +2271,22 @@ fun MobileOrderProductCard(
                         ),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.95f)
                             .heightIn(min = 48.dp)
                             .testTag("add_to_cart_${product.id}")
                     ) {
                         Icon(
                             Icons.Outlined.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                             tint = if (product.isRateConfigured) PureWhite else SecondaryMuted
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (product.isRateConfigured) "Add" else "Rate Pending",
-                            fontSize = 12.5.sp,
+                            text = if (product.isRateConfigured) "Qty" else "Rate Pending",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (product.isRateConfigured) PureWhite else SecondaryMuted,
                             maxLines = 1,

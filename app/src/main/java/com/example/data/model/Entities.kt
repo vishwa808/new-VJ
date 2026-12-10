@@ -103,6 +103,15 @@ data class ProductEntity(
 
     // Direct Customer Profit per tray (MRP - Purchase Rate, matching CSV "Profit from customer")
     val customerProfitPerTray: Double get() = (mrp - purchaseCost).coerceAtLeast(0.0)
+
+    // Explicit CSV master-catalog aliases for consistent reporting and billing
+    val purchaseRateSingle: Double get() = piecePurchaseCost
+    val retailerPricePerPiece: Double get() = pieceSellingPrice
+    val purchaseRateTray: Double get() = purchaseCost
+    val retailerPriceTray: Double get() = sellingPrice
+    val mrpPriceTray: Double get() = mrp
+    val profitFromRetailerPerTray: Double get() = agencyMarginPerUnit
+    val profitFromCustomerPerTray: Double get() = customerProfitPerTray
 }
 
 /**
@@ -146,7 +155,10 @@ data class OrderEntity(
     val deliveryStatus: String = "DELIVERED", // Immediate delivery
     val isLocked: Boolean = true, // Final confirmation locks order permanently
     val idempotencyKey: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val customerType: String = "Retailer", // "Retailer" or "Customer"
+    val totalPurchaseCost: Double = 0.0,
+    val netProfit: Double = 0.0
 )
 
 @Entity(tableName = "order_items")
@@ -163,7 +175,11 @@ data class OrderItemEntity(
     val lineTotal: Double,
     val lineRetailerMargin: Double,
     val variantId: String? = null,
-    val variantName: String? = null
+    val variantName: String? = null,
+    val category: String = "",
+    val qtyPieces: Int = 0,
+    val unitPurchaseCost: Double = 0.0,
+    val netProfit: Double = 0.0
 )
 
 @Entity(tableName = "daily_closings")

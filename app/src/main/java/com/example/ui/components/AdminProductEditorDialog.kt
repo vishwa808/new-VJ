@@ -99,6 +99,8 @@ fun AdminProductEditorDialog(
     }
     var trayCountText by remember(existingProduct?.id) { mutableStateOf(initialTrayCount.toString()) }
 
+    var rateEntryMode by remember(existingProduct?.id) { mutableStateOf("PIECE") } // "PIECE" or "TRAY"
+
     var piecePurchaseText by remember(existingProduct?.id) {
         val initVal = existingProduct?.piecePurchaseCost ?: 0.0
         mutableStateOf(if (initVal > 0.0) String.format(Locale.US, "%.2f", initVal) else "")
@@ -109,6 +111,18 @@ fun AdminProductEditorDialog(
     }
     var pieceMrpText by remember(existingProduct?.id) {
         val initVal = existingProduct?.pieceMrp ?: 0.0
+        mutableStateOf(if (initVal > 0.0) String.format(Locale.US, "%.2f", initVal) else "")
+    }
+    var trayPurchaseText by remember(existingProduct?.id) {
+        val initVal = existingProduct?.purchaseCost ?: 0.0
+        mutableStateOf(if (initVal > 0.0) String.format(Locale.US, "%.2f", initVal) else "")
+    }
+    var trayRetailerText by remember(existingProduct?.id) {
+        val initVal = existingProduct?.sellingPrice ?: 0.0
+        mutableStateOf(if (initVal > 0.0) String.format(Locale.US, "%.2f", initVal) else "")
+    }
+    var trayMrpText by remember(existingProduct?.id) {
+        val initVal = existingProduct?.mrp ?: 0.0
         mutableStateOf(if (initVal > 0.0) String.format(Locale.US, "%.2f", initVal) else "")
     }
     var stockQtyText by remember(existingProduct?.id) {
@@ -122,14 +136,48 @@ fun AdminProductEditorDialog(
     val pieceMrp = pieceMrpText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val stockQty = (stockQtyText.toIntOrNull() ?: 0).coerceAtLeast(0)
 
-    val trayPurchase = roundCurrency(piecePurchase * trayCount)
-    val trayRetailer = roundCurrency(pieceRetailer * trayCount)
-    val trayMrp = roundCurrency(pieceMrp * trayCount)
+    val trayPurchase = if (rateEntryMode == "TRAY") {
+        roundCurrency(trayPurchaseText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0)
+    } else {
+        roundCurrency(piecePurchase * trayCount)
+    }
+    val trayRetailer = if (rateEntryMode == "TRAY") {
+        roundCurrency(trayRetailerText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0)
+    } else {
+        roundCurrency(pieceRetailer * trayCount)
+    }
+    val trayMrp = if (rateEntryMode == "TRAY") {
+        roundCurrency(trayMrpText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0)
+    } else {
+        roundCurrency(pieceMrp * trayCount)
+    }
+    val effectivePiecePurchase = roundCurrency(trayPurchase / trayCount.toDouble())
+    val effectivePieceRetailer = roundCurrency(trayRetailer / trayCount.toDouble())
+    val effectivePieceMrp = roundCurrency(trayMrp / trayCount.toDouble())
+
     val profitFromRetailer = roundCurrency((trayRetailer - trayPurchase).coerceAtLeast(0.0))
     val profitFromCustomer = roundCurrency((trayMrp - trayPurchase).coerceAtLeast(0.0))
+    val profitFromRetailerPerPiece = roundCurrency((effectivePieceRetailer - effectivePiecePurchase).coerceAtLeast(0.0))
+    val profitFromCustomerPerPiece = roundCurrency((effectivePieceMrp - effectivePiecePurchase).coerceAtLeast(0.0))
+
+    val syncFromTrayCountChange: (Int) -> Unit = { nextTrayCount ->
+        val safeNext = nextTrayCount.coerceAtLeast(1)
+        if (rateEntryMode == "PIECE") {
+            trayPurchaseText = if (piecePurchase > 0.0) String.format(Locale.US, "%.2f", roundCurrency(piecePurchase * safeNext)) else ""
+            trayRetailerText = if (pieceRetailer > 0.0) String.format(Locale.US, "%.2f", roundCurrency(pieceRetailer * safeNext)) else ""
+            trayMrpText = if (pieceMrp > 0.0) String.format(Locale.US, "%.2f", roundCurrency(pieceMrp * safeNext)) else ""
+        } else {
+            val tp = trayPurchaseText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val tr = trayRetailerText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val tm = trayMrpText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            piecePurchaseText = if (tp > 0.0) String.format(Locale.US, "%.2f", roundCurrency(tp / safeNext)) else ""
+            pieceRetailerText = if (tr > 0.0) String.format(Locale.US, "%.2f", roundCurrency(tr / safeNext)) else ""
+            pieceMrpText = if (tm > 0.0) String.format(Locale.US, "%.2f", roundCurrency(tm / safeNext)) else ""
+        }
+    }
 
     val categoryOptions = remember(availableCategories, categoryInput) {
-        (listOf("Milk", "Curd", "Paneer", "Buttermilk") +
+        (listOf("Milk", "Curd", "Buttermilk", "Paneer") +
             availableCategories.filter { !it.equals("All", ignoreCase = true) && it.isNotBlank() } +
             listOf(categoryInput).filter { it.isNotBlank() })
             .distinct()
@@ -274,6 +322,7 @@ fun AdminProductEditorDialog(
                             AppSoundEffectManager.playClick()
                             val next = (trayCount - 1).coerceAtLeast(1)
                             trayCountText = next.toString()
+                            syncFromTrayCountChange(next)
                         },
                         border = BorderStroke(1.dp, HairlineBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryInk),
@@ -292,6 +341,7 @@ fun AdminProductEditorDialog(
                         onValueChange = { raw ->
                             val clean = raw.filter { it.isDigit() }
                             trayCountText = clean
+                            clean.toIntOrNull()?.let { if (it >= 1) syncFromTrayCountChange(it) }
                             validationError = null
                         },
                         label = { Text("Pieces / Tray *") },
@@ -309,6 +359,7 @@ fun AdminProductEditorDialog(
                             AppSoundEffectManager.playClick()
                             val next = trayCount + 1
                             trayCountText = next.toString()
+                            syncFromTrayCountChange(next)
                         },
                         border = BorderStroke(1.dp, HairlineBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestGreen),
@@ -325,64 +376,181 @@ fun AdminProductEditorDialog(
 
                 HorizontalDivider(color = HairlineBorder)
 
-                // 4. Single-Piece Rates -> Live Auto-Calculated Tray Rates
-                Text("Single-Piece Rates (Auto-calculates Tray × $trayCount)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrimaryInk)
-
+                // 4. Rate Entry Mode Switcher (Edit by Single Piece or Full Tray — live bidirectional sync)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = piecePurchaseText,
-                        onValueChange = {
-                            piecePurchaseText = it
-                            validationError = null
-                        },
-                        label = { Text("Purchase /pc") },
-                        placeholder = { Text("0.00") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = AgencyInputDefaults.inputColors(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_piece_cost_input")
+                    Text(
+                        text = if (rateEntryMode == "PIECE") "Edit Single-Piece Rates" else "Edit Full-Tray Rates (×$trayCount)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryInk
                     )
-                    OutlinedTextField(
-                        value = pieceRetailerText,
-                        onValueChange = {
-                            pieceRetailerText = it
-                            validationError = null
-                        },
-                        label = { Text("Retailer /pc") },
-                        placeholder = { Text("0.00") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = AgencyInputDefaults.inputColors(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_piece_retailer_input")
-                    )
-                    OutlinedTextField(
-                        value = pieceMrpText,
-                        onValueChange = {
-                            pieceMrpText = it
-                            validationError = null
-                        },
-                        label = { Text("MRP /pc") },
-                        placeholder = { Text("0.00") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = AgencyInputDefaults.inputColors(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_piece_mrp_input")
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = rateEntryMode == "PIECE",
+                            onClick = {
+                                AppSoundEffectManager.playClick()
+                                rateEntryMode = "PIECE"
+                                piecePurchaseText = if (effectivePiecePurchase > 0.0) String.format(Locale.US, "%.2f", effectivePiecePurchase) else ""
+                                pieceRetailerText = if (effectivePieceRetailer > 0.0) String.format(Locale.US, "%.2f", effectivePieceRetailer) else ""
+                                pieceMrpText = if (effectivePieceMrp > 0.0) String.format(Locale.US, "%.2f", effectivePieceMrp) else ""
+                            },
+                            label = { Text("Per Piece", fontSize = 10.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ForestGreen,
+                                selectedLabelColor = PureWhite,
+                                containerColor = WarmOffWhite,
+                                labelColor = PrimaryInk
+                            ),
+                            modifier = Modifier.testTag("product_editor_mode_piece")
+                        )
+                        FilterChip(
+                            selected = rateEntryMode == "TRAY",
+                            onClick = {
+                                AppSoundEffectManager.playClick()
+                                rateEntryMode = "TRAY"
+                                trayPurchaseText = if (trayPurchase > 0.0) String.format(Locale.US, "%.2f", trayPurchase) else ""
+                                trayRetailerText = if (trayRetailer > 0.0) String.format(Locale.US, "%.2f", trayRetailer) else ""
+                                trayMrpText = if (trayMrp > 0.0) String.format(Locale.US, "%.2f", trayMrp) else ""
+                            },
+                            label = { Text("Per Tray", fontSize = 10.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ForestGreen,
+                                selectedLabelColor = PureWhite,
+                                containerColor = WarmOffWhite,
+                                labelColor = PrimaryInk
+                            ),
+                            modifier = Modifier.testTag("product_editor_mode_tray")
+                        )
+                    }
                 }
 
-                // Live Calculated Tray Summary Box
+                if (rateEntryMode == "PIECE") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = piecePurchaseText,
+                            onValueChange = { raw ->
+                                piecePurchaseText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                trayPurchaseText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num * trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("Purchase /pc") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_piece_cost_input")
+                        )
+                        OutlinedTextField(
+                            value = pieceRetailerText,
+                            onValueChange = { raw ->
+                                pieceRetailerText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                trayRetailerText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num * trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("Retailer /pc") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_piece_retailer_input")
+                        )
+                        OutlinedTextField(
+                            value = pieceMrpText,
+                            onValueChange = { raw ->
+                                pieceMrpText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                trayMrpText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num * trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("MRP /pc") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_piece_mrp_input")
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = trayPurchaseText,
+                            onValueChange = { raw ->
+                                trayPurchaseText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                piecePurchaseText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num / trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("Purchase /T") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_tray_cost_input")
+                        )
+                        OutlinedTextField(
+                            value = trayRetailerText,
+                            onValueChange = { raw ->
+                                trayRetailerText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                pieceRetailerText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num / trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("Retailer /T") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_tray_retailer_input")
+                        )
+                        OutlinedTextField(
+                            value = trayMrpText,
+                            onValueChange = { raw ->
+                                trayMrpText = raw
+                                val num = raw.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                pieceMrpText = if (num != null && num > 0.0) String.format(Locale.US, "%.2f", roundCurrency(num / trayCount)) else ""
+                                validationError = null
+                            },
+                            label = { Text("MRP /T") },
+                            placeholder = { Text("0.00") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = AgencyInputDefaults.inputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_editor_tray_mrp_input")
+                        )
+                    }
+                }
+
+                // Live Auto-Calculated Tray & Profit Margin Summary Box
                 Surface(
                     color = WarmOffWhite,
                     border = BorderStroke(1.dp, HairlineBorder),
@@ -391,10 +559,10 @@ fun AdminProductEditorDialog(
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = "Tray Summary (1 Tray = $trayCount × ${packSizeInput.ifBlank { "Unit" }})",
+                            text = "Live Auto-Calculated Totals (1 Tray = $trayCount × ${packSizeInput.ifBlank { "Unit" }})",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = PrimaryInk
@@ -404,12 +572,8 @@ fun AdminProductEditorDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "Tray Purchase: ₹${String.format(Locale.US, "%.2f", trayPurchase)}",
-                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = PrimaryInk)
-                            )
-                            Text(
-                                "Tray Retailer: ₹${String.format(Locale.US, "%.2f", trayRetailer)}",
-                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                "Purchase: ₹${String.format(Locale.US, "%.2f", trayPurchase)}/T (₹${String.format(Locale.US, "%.2f", effectivePiecePurchase)}/pc)",
+                                style = TabularAmountStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = PrimaryInk)
                             )
                         }
                         Row(
@@ -417,18 +581,46 @@ fun AdminProductEditorDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "Tray MRP: ₹${String.format(Locale.US, "%.2f", trayMrp)}",
-                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = PrimaryInk)
-                            )
-                            Text(
-                                "Retailer Profit: ₹${String.format(Locale.US, "%.2f", profitFromRetailer)}",
-                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                "Retailer: ₹${String.format(Locale.US, "%.2f", trayRetailer)}/T (₹${String.format(Locale.US, "%.2f", effectivePieceRetailer)}/pc)",
+                                style = TabularAmountStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = ForestGreen)
                             )
                         }
-                        Text(
-                            text = "Customer Profit / Tray: ₹${String.format(Locale.US, "%.2f", profitFromCustomer)}",
-                            style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AlertAmber)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "MRP: ₹${String.format(Locale.US, "%.2f", trayMrp)}/T (₹${String.format(Locale.US, "%.2f", effectivePieceMrp)}/pc)",
+                                style = TabularAmountStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = PrimaryInk)
+                            )
+                        }
+                        HorizontalDivider(color = HairlineBorder)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "Profit (Retailer): ₹${String.format(Locale.US, "%.2f", profitFromRetailer)}/T",
+                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ForestGreen)
+                            )
+                            Text(
+                                "+₹${String.format(Locale.US, "%.2f", profitFromRetailerPerPiece)}/pc",
+                                style = TabularAmountStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "Profit (Customer MRP): ₹${String.format(Locale.US, "%.2f", profitFromCustomer)}/T",
+                                style = TabularAmountStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AlertAmber)
+                            )
+                            Text(
+                                "+₹${String.format(Locale.US, "%.2f", profitFromCustomerPerPiece)}/pc",
+                                style = TabularAmountStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = AlertAmber)
+                            )
+                        }
                     }
                 }
 

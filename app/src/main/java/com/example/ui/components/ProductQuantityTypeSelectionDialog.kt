@@ -89,6 +89,7 @@ fun ProductQuantityTypeSelectionDialog(
     currentCartItem: CartItem? = null,
     variants: List<ProductVariantEntity> = emptyList(),
     initialVariant: ProductVariantEntity? = currentCartItem?.variant,
+    billingTier: com.example.data.repository.BillingTier = currentCartItem?.billingTier ?: com.example.data.repository.BillingTier.RETAILER,
     onDismiss: () -> Unit,
     onConfirm: (unitType: String, quantity: Int, customUnitPrice: Double?, selectedVariant: ProductVariantEntity?) -> Unit
 ) {
@@ -111,15 +112,18 @@ fun ProductQuantityTypeSelectionDialog(
 
     val quantity = quantityText.toIntOrNull() ?: 0
     val isTray = selectedUnitType.equals("Tray", ignoreCase = true)
+    val isCustomerMrp = billingTier == com.example.data.repository.BillingTier.CUSTOMER_MRP
 
     val activeSku = selectedVariant?.sku ?: product.sku
     val activeTrayStock = selectedVariant?.stockQty ?: product.stockQty
-    val activeCrateSellingPrice = selectedVariant?.effectiveSellingPrice(product.sellingPrice) ?: product.sellingPrice
+    val activeCrateRetailerPrice = selectedVariant?.effectiveSellingPrice(product.sellingPrice) ?: product.sellingPrice
     val activeCrateMrp = selectedVariant?.effectiveMrp(product.mrp) ?: product.mrp
+    val activeCrateSellingPrice = if (isCustomerMrp) activeCrateMrp else activeCrateRetailerPrice
 
     val availableStock = if (isTray) activeTrayStock else (activeTrayStock * piecesPerTray)
     val unitPrice = if (isTray) activeCrateSellingPrice else (activeCrateSellingPrice / piecesPerTray.toDouble())
     val unitMrp = if (isTray) activeCrateMrp else (activeCrateMrp / piecesPerTray.toDouble())
+    val totalPiecesOrdered = if (isTray) quantity * piecesPerTray else quantity
 
     val subtotal = unitPrice * quantity
     val retailerMarginPerUnit = (unitMrp - unitPrice).coerceAtLeast(0.0)
@@ -200,12 +204,12 @@ fun ProductQuantityTypeSelectionDialog(
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Surface(
-                                    color = SoftSage,
+                                    color = if (isCustomerMrp) AlertAmberBg else SoftSage,
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        text = product.category,
-                                        color = ForestGreen,
+                                        text = "${product.category} • ${billingTier.displayLabel}",
+                                        color = if (isCustomerMrp) AlertAmber else ForestGreen,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -213,9 +217,9 @@ fun ProductQuantityTypeSelectionDialog(
                                 }
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "₹${String.format(Locale.US, "%.2f", activeCrateSellingPrice)} / Tray",
+                                    text = "₹${String.format(Locale.US, "%.2f", activeCrateSellingPrice)}/T • $totalPiecesOrdered pcs",
                                     style = TabularAmountStyle.copy(
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = ForestGreen
                                     )

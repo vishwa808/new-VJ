@@ -30,6 +30,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+enum class BillingTier(
+    val customerTypeLabel: String,
+    val displayLabel: String
+) {
+    RETAILER("Retailer", "Retailer Rate"),
+    CUSTOMER_MRP("Customer", "MRP (Customer)")
+}
+
 data class CartItem(
     val product: ProductEntity,
     val quantity: Int,
@@ -37,12 +45,17 @@ data class CartItem(
     val trayQuantity: Int = if (unitType.equals("Piece", ignoreCase = true)) 0 else quantity,
     val pieceQuantity: Int = if (unitType.equals("Piece", ignoreCase = true)) quantity else 0,
     val customUnitPrice: Double? = null,
-    val variant: ProductVariantEntity? = null
+    val variant: ProductVariantEntity? = null,
+    val billingTier: BillingTier = BillingTier.RETAILER
 ) {
     val effectiveUnitPrice: Double
         get() {
             customUnitPrice?.let { return it }
-            val trayPrice = variant?.effectiveSellingPrice(product.sellingPrice) ?: product.sellingPrice
+            val trayPrice = if (billingTier == BillingTier.CUSTOMER_MRP) {
+                variant?.effectiveMrp(product.mrp) ?: product.mrp
+            } else {
+                variant?.effectiveSellingPrice(product.sellingPrice) ?: product.sellingPrice
+            }
             return if (unitType.equals("Piece", ignoreCase = true)) {
                 trayPrice / product.safeTrayCount.toDouble()
             } else {
@@ -62,7 +75,17 @@ data class CartItem(
         get() = variant?.sku ?: product.sku
     val displayName: String
         get() = if (variant != null) "${product.name} (${variant.variantName})" else product.name
+    val qtyPieces: Int
+        get() = if (unitType.equals("Piece", ignoreCase = true)) quantity else quantity * product.safeTrayCount
     val lineTotal: Double get() = effectiveUnitPrice * quantity
+    val unitSellingPricePerPiece: Double
+        get() = if (qtyPieces > 0) lineTotal / qtyPieces.toDouble() else 0.0
+    val unitPurchaseCostPerPiece: Double
+        get() = product.piecePurchaseCost
+    val linePurchaseCost: Double
+        get() = unitPurchaseCostPerPiece * qtyPieces
+    val lineNetProfit: Double
+        get() = (unitSellingPricePerPiece - unitPurchaseCostPerPiece) * qtyPieces
     val lineRetailerMargin: Double get() = (effectiveMrp - effectiveUnitPrice).coerceAtLeast(0.0) * quantity
 }
 
@@ -1771,7 +1794,8 @@ class AgencyRepository(private val database: AppDatabase) {
     suspend fun confirmOrder(
         shop: ShopEntity,
         staff: UserEntity,
-        cartItems: List<CartItem>
+        cartItems: List<CartItem>,
+        customerType: String = "Retailer"
     ): Result<OrderEntity> {
         if (cartItems.isEmpty()) {
             return Result.failure(IllegalArgumentException("Order must contain at least one Arokya product"))
@@ -1815,6 +1839,9 @@ class AgencyRepository(private val database: AppDatabase) {
 
         val totalAmount = cartItems.sumOf { it.lineTotal }
         val totalRetailerMargin = cartItems.sumOf { it.lineRetailerMargin }
+        val totalPurchaseCost = cartItems.sumOf { it.linePurchaseCost }
+        val totalNetProfit = cartItems.sumOf { it.lineNetProfit }
+        val normalizedCustomerType = if (customerType.equals("Customer", ignoreCase = true)) "Customer" else "Retailer"
 
         val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
         val orderNum = String.format(Locale.getDefault(), "%04d", (System.currentTimeMillis() % 10000))
@@ -1835,7 +1862,10 @@ class AgencyRepository(private val database: AppDatabase) {
             deliveryStatus = "DELIVERED", // Immediate delivery
             isLocked = true, // Immutable
             idempotencyKey = idempotencyKey,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            customerType = normalizedCustomerType,
+            totalPurchaseCost = totalPurchaseCost,
+            netProfit = totalNetProfit
         )
 
         val orderItems = cartItems.map { item ->
@@ -1851,7 +1881,11 @@ class AgencyRepository(private val database: AppDatabase) {
                 lineTotal = item.lineTotal,
                 lineRetailerMargin = item.lineRetailerMargin,
                 variantId = item.variant?.id,
-                variantName = item.variant?.variantName
+                variantName = item.variant?.variantName,
+                category = item.product.category,
+                qtyPieces = item.qtyPieces,
+                unitPurchaseCost = item.unitPurchaseCostPerPiece,
+                netProfit = item.lineNetProfit
             )
         }
 
@@ -1900,15 +1934,21 @@ class AgencyRepository(private val database: AppDatabase) {
             val effectiveRoute = shop.route.ifBlank { staff.route }
             val orderItemsJson = JSONArray().apply {
                 orderItems.forEach { itm ->
+                    val pieceSellingPrice = if (itm.qtyPieces > 0) itm.lineTotal / itm.qtyPieces.toDouble() else itm.sellingPrice
                     put(
                         JSONObject().apply {
                             put("productId", itm.productId)
                             put("productName", itm.productName)
+                            put("category", itm.category)
                             put("sku", itm.sku)
                             put("unit", itm.unit)
                             put("quantity", itm.quantity)
+                            put("qtyPieces", itm.qtyPieces)
                             put("sellingPrice", itm.sellingPrice)
+                            put("unitSellingPrice", pieceSellingPrice)
+                            put("unitPurchaseCost", itm.unitPurchaseCost)
                             put("lineTotal", itm.lineTotal)
+                            put("netProfit", itm.netProfit)
                         }
                     )
                 }
@@ -1919,7 +1959,11 @@ class AgencyRepository(private val database: AppDatabase) {
                 put("timestamp", order.createdAt)
                 put("items", orderItemsJson)
                 put("totalAmount", order.totalAmount)
+                put("totalPurchaseCost", order.totalPurchaseCost)
+                put("netProfit", order.netProfit)
                 put("staffName", staff.name)
+                put("employeeUsername", staff.name)
+                put("customerType", order.customerType)
                 put("orderId", order.id)
                 put("shopId", order.shopId)
                 put("shopName", order.shopName)

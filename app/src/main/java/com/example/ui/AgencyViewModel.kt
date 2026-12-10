@@ -307,6 +307,20 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _cartItems = MutableStateFlow<List<CartItem>>(emptyList())
     val cartItems: StateFlow<List<CartItem>> = _cartItems.asStateFlow()
 
+    // Active Billing Tier (Retailer Rate default vs MRP Customer Rate)
+    private val _billingTier = MutableStateFlow(com.example.data.repository.BillingTier.RETAILER)
+    val billingTier: StateFlow<com.example.data.repository.BillingTier> = _billingTier.asStateFlow()
+
+    fun setBillingTier(tier: com.example.data.repository.BillingTier) {
+        if (_billingTier.value == tier) return
+        _billingTier.value = tier
+        // Immediately re-price all items in the active cart using the newly chosen tier
+        _cartItems.value = _cartItems.value.map { item ->
+            item.copy(billingTier = tier, customUnitPrice = null)
+        }
+        AppSoundEffectManager.playClick()
+    }
+
     // Sync State
     private val _syncInProgress = MutableStateFlow(false)
     val syncInProgress: StateFlow<Boolean> = _syncInProgress.asStateFlow()
@@ -2441,12 +2455,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val activeTier = _billingTier.value
         if (index >= 0) {
             current[index] = current[index].copy(
                 quantity = newQty,
                 trayQuantity = if (isPiece) 0 else newQty,
                 pieceQuantity = if (isPiece) newQty else 0,
-                customUnitPrice = customUnitPrice ?: current[index].customUnitPrice
+                customUnitPrice = customUnitPrice ?: current[index].customUnitPrice,
+                billingTier = activeTier
             )
         } else {
             current.add(
@@ -2455,7 +2471,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     quantity = quantity,
                     unitType = unitType,
                     customUnitPrice = customUnitPrice,
-                    variant = variant
+                    variant = variant,
+                    billingTier = activeTier
                 )
             )
         }
@@ -2595,10 +2612,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val fullCream = prods.find { it.sku.contains("FCM", ignoreCase = true) || it.name.contains("Full Cream", ignoreCase = true) || it.name.contains("Standard", ignoreCase = true) }
         val curd = prods.find { it.sku.contains("CURD", ignoreCase = true) || it.name.contains("Curd", ignoreCase = true) }
 
+        val activeTier = _billingTier.value
         val newCart = mutableListOf<CartItem>()
-        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 2, unitType = "Tray")) }
-        fullCream?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
-        curd?.let { newCart.add(CartItem(product = it, quantity = 10, unitType = "Piece")) }
+        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 2, unitType = "Tray", billingTier = activeTier)) }
+        fullCream?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray", billingTier = activeTier)) }
+        curd?.let { newCart.add(CartItem(product = it, quantity = 10, unitType = "Piece", billingTier = activeTier)) }
 
         if (newCart.isNotEmpty()) {
             _cartItems.value = newCart
@@ -2617,10 +2635,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val tonedMilk = prods.find { it.sku.contains("TONED", ignoreCase = true) || it.name.contains("Toned", ignoreCase = true) }
         val curd = prods.find { it.sku.contains("CURD", ignoreCase = true) || it.name.contains("Curd", ignoreCase = true) }
 
+        val activeTier = _billingTier.value
         val newCart = mutableListOf<CartItem>()
-        stdMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
-        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray")) }
-        curd?.let { newCart.add(CartItem(product = it, quantity = 12, unitType = "Piece")) }
+        stdMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray", billingTier = activeTier)) }
+        tonedMilk?.let { newCart.add(CartItem(product = it, quantity = 1, unitType = "Tray", billingTier = activeTier)) }
+        curd?.let { newCart.add(CartItem(product = it, quantity = 12, unitType = "Piece", billingTier = activeTier)) }
 
         if (newCart.isNotEmpty()) {
             _cartItems.value = newCart
@@ -2642,6 +2661,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val pastItems = repository.getOrderItems(lastOrder.id)
                 val prods = products.value
+                val activeTier = _billingTier.value
                 val newCart = mutableListOf<CartItem>()
 
                 for (itm in pastItems) {
@@ -2650,19 +2670,13 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         val matchedVariant = itm.variantId?.let { vId ->
                             variants.value.find { v -> v.id == vId }
                         }
-                        val baseRate = matchedVariant?.effectiveSellingPrice(liveProd.sellingPrice) ?: liveProd.sellingPrice
-                        val effectiveRate = if (itm.unit.equals("Piece", ignoreCase = true)) {
-                            baseRate / liveProd.safeTrayCount.toDouble()
-                        } else {
-                            baseRate
-                        }
                         newCart.add(
                             CartItem(
                                 product = liveProd,
                                 quantity = itm.quantity,
                                 unitType = itm.unit,
-                                customUnitPrice = effectiveRate,
-                                variant = matchedVariant
+                                variant = matchedVariant,
+                                billingTier = activeTier
                             )
                         )
                     }
@@ -2670,7 +2684,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 if (newCart.isNotEmpty()) {
                     _cartItems.value = newCart
                     AppSoundEffectManager.playSuccess()
-                    _uiMessage.value = UiMessage.Success("🔄 Repeated previous order (${newCart.size} items loaded at today's live price)")
+                    _uiMessage.value = UiMessage.Success("Repeated previous order (${newCart.size} items loaded at live ${activeTier.displayLabel})")
                 }
             } catch (e: Exception) {
                 _uiMessage.value = UiMessage.Error("Failed to repeat order: ${e.message}")
@@ -2680,6 +2694,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun applyQuickTrayIncrement(product: ProductEntity, traysToAdd: Int, variant: ProductVariantEntity? = null) {
         addToCart(product, traysToAdd, unitType = "Tray", variant = variant)
+        AppSoundEffectManager.playClick()
+    }
+
+    fun applyQuickPieceIncrement(product: ProductEntity, piecesToAdd: Int = 1, variant: ProductVariantEntity? = null) {
+        addToCart(product, piecesToAdd, unitType = "Piece", variant = variant)
         AppSoundEffectManager.playClick()
     }
 
@@ -2740,7 +2759,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 // 1. Atomically validate, deduct stock, and save order to SQLite
-                val result = repository.confirmOrder(shop, staff, items)
+                val result = repository.confirmOrder(
+                    shop = shop,
+                    staff = staff,
+                    cartItems = items,
+                    customerType = _billingTier.value.customerTypeLabel
+                )
                 if (result.isSuccess) {
                     val order = result.getOrThrow()
                     _cartItems.value = emptyList()

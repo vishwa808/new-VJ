@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.OrderEntity
 import com.example.data.model.UserEntity
+import com.example.ui.components.AdminSalesAnalyticsSection
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.AppleStatusPill
@@ -526,6 +527,16 @@ fun AdminDashboardScreen(
                     }
                 )
             }
+        }
+
+        // 1A. Daily / Weekly / Monthly / All-Time Sales & Profit Analytics
+        item(key = "admin_sales_analytics") {
+            AdminSalesAnalyticsSection(
+                orders = orders,
+                orderItems = orderItems,
+                products = products,
+                users = allUsers
+            )
         }
 
         // 1B. Owner Profit & Risk Alert Center (Margins, Pending Cash Handovers, Silent Shops, Backup Freshness)

@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
         ProductVariantEntity::class,
         CustomerOrderEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -317,6 +317,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN customerType TEXT NOT NULL DEFAULT 'Retailer'")
+                db.execSQL("ALTER TABLE orders ADD COLUMN totalPurchaseCost REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE orders ADD COLUMN netProfit REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE order_items ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE order_items ADD COLUMN qtyPieces INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE order_items ADD COLUMN unitPurchaseCost REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE order_items ADD COLUMN netProfit REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -336,7 +348,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .addCallback(DatabaseCallback())
                     .fallbackToDestructiveMigration(dropAllTables = true)

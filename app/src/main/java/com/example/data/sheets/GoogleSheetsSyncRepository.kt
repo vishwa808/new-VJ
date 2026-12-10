@@ -68,15 +68,22 @@ class GoogleSheetsSyncRepository(
                 val itemsJson = if (orderItems.isNotEmpty()) {
                     JSONArray().apply {
                         orderItems.forEach { itm ->
+                            val qtyPcs = if (itm.qtyPieces > 0) itm.qtyPieces else itm.quantity
+                            val unitSell = if (qtyPcs > 0) itm.lineTotal / qtyPcs.toDouble() else itm.sellingPrice
                             put(
                                 JSONObject().apply {
                                     put("productId", itm.productId)
                                     put("productName", itm.productName)
+                                    put("category", itm.category)
                                     put("sku", itm.sku)
                                     put("unit", itm.unit)
                                     put("quantity", itm.quantity)
+                                    put("qtyPieces", qtyPcs)
                                     put("sellingPrice", itm.sellingPrice)
+                                    put("unitSellingPrice", unitSell)
+                                    put("unitPurchaseCost", itm.unitPurchaseCost)
                                     put("lineTotal", itm.lineTotal)
+                                    put("netProfit", itm.netProfit)
                                     if (!itm.variantName.isNullOrBlank()) put("variantName", itm.variantName)
                                 }
                             )
@@ -85,18 +92,26 @@ class GoogleSheetsSyncRepository(
                 } else {
                     json.optJSONArray("items") ?: JSONArray()
                 }
+                val staffUser = order?.staffName ?: json.optString("employeeUsername", json.optString("staffName", "Staff"))
+                val custType = order?.customerType ?: json.optString("customerType", "Retailer")
+                val totalCost = order?.totalPurchaseCost ?: json.optDouble("totalPurchaseCost", 0.0)
+                val orderNetProfit = order?.netProfit ?: json.optDouble("netProfit", 0.0)
                 AppsScriptWebhookPayload(
                     action = "ORDER_CONFIRMED",
                     branchId = route,
                     timestamp = order?.createdAt ?: json.optLong("timestamp", System.currentTimeMillis()),
                     items = itemsJson,
                     totalAmount = order?.totalAmount ?: json.optDouble("totalAmount", 0.0),
-                    staffName = order?.staffName ?: json.optString("staffName", "Staff"),
+                    staffName = staffUser,
                     extras = mapOf(
                         "orderId" to orderId,
                         "shopId" to (order?.shopId ?: json.optString("shopId")),
                         "shopName" to (order?.shopName ?: json.optString("shopName")),
                         "staffId" to (order?.staffId ?: json.optString("staffId")),
+                        "employeeUsername" to staffUser,
+                        "customerType" to custType,
+                        "totalPurchaseCost" to totalCost,
+                        "netProfit" to orderNetProfit,
                         "paymentMode" to (order?.paymentMode ?: json.optString("paymentMode", "CASH")),
                         "cashReceived" to (order?.cashReceived ?: json.optDouble("cashReceived", 0.0)),
                         "status" to (order?.status ?: "CONFIRMED")
@@ -264,15 +279,22 @@ class GoogleSheetsSyncRepository(
         }
         val itemsJson = JSONArray().apply {
             items.forEach { itm ->
+                val qtyPcs = if (itm.qtyPieces > 0) itm.qtyPieces else itm.quantity
+                val unitSell = if (qtyPcs > 0) itm.lineTotal / qtyPcs.toDouble() else itm.sellingPrice
                 put(
                     JSONObject().apply {
                         put("productId", itm.productId)
                         put("productName", itm.productName)
+                        put("category", itm.category)
                         put("sku", itm.sku)
                         put("unit", itm.unit)
                         put("quantity", itm.quantity)
+                        put("qtyPieces", qtyPcs)
                         put("sellingPrice", itm.sellingPrice)
+                        put("unitSellingPrice", unitSell)
+                        put("unitPurchaseCost", itm.unitPurchaseCost)
                         put("lineTotal", itm.lineTotal)
+                        put("netProfit", itm.netProfit)
                     }
                 )
             }
@@ -289,6 +311,10 @@ class GoogleSheetsSyncRepository(
                 "shopId" to order.shopId,
                 "shopName" to order.shopName,
                 "staffId" to order.staffId,
+                "employeeUsername" to order.staffName,
+                "customerType" to order.customerType,
+                "totalPurchaseCost" to order.totalPurchaseCost,
+                "netProfit" to order.netProfit,
                 "paymentMode" to order.paymentMode,
                 "cashReceived" to order.cashReceived,
                 "status" to order.status
