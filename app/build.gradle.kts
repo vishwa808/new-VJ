@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -27,6 +28,48 @@ android {
     versionName = ciVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    fun loadPropertiesIfPresent(fileName: String): Properties = Properties().apply {
+      val propsFile = rootProject.file(fileName)
+      if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+      }
+    }
+
+    val dotEnvProps = loadPropertiesIfPresent(".env")
+    val localProps = loadPropertiesIfPresent("local.properties")
+    val envExampleProps = loadPropertiesIfPresent(".env.example")
+
+    fun quotedBuildConfigString(key: String, defaultValue: String = ""): String {
+      val candidates = listOf(
+        providers.environmentVariable(key).orNull,
+        providers.gradleProperty(key).orNull,
+        dotEnvProps.getProperty(key),
+        localProps.getProperty(key),
+        envExampleProps.getProperty(key)
+      )
+      val resolved = candidates
+        .asSequence()
+        .mapNotNull { it?.trim()?.removeSurrounding("\"")?.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.equals("UNSET", ignoreCase = true) }
+        ?: defaultValue.trim().removeSurrounding("\"").trim()
+      val escaped = resolved.replace("\\", "\\\\").replace("\"", "\\\"")
+      return "\"$escaped\""
+    }
+
+    val defaultSheetWebhookUrl =
+      "https://script.google.com/macros/s/AKfycbxUFCGLWdbf2V5pS9GWE67oWaQHOFZP0AXzVC1E9RGyStTq9t036kItj6RL-JR2rqVv-w/exec"
+
+    buildConfigField("String", "API_KEY", quotedBuildConfigString("API_KEY"))
+    buildConfigField("String", "FIREBASE_API_KEY", quotedBuildConfigString("FIREBASE_API_KEY"))
+    buildConfigField("String", "FIREBASE_PROJECT_ID", quotedBuildConfigString("FIREBASE_PROJECT_ID"))
+    buildConfigField("String", "GOOGLE_DRIVE_CLIENT_ID", quotedBuildConfigString("GOOGLE_DRIVE_CLIENT_ID"))
+    buildConfigField("String", "GOOGLE_SHEETS_CLIENT_ID", quotedBuildConfigString("GOOGLE_SHEETS_CLIENT_ID"))
+    buildConfigField(
+      "String",
+      "SHEET_WEBHOOK_URL",
+      quotedBuildConfigString("SHEET_WEBHOOK_URL", defaultSheetWebhookUrl)
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -88,7 +131,17 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.addAll(
+    listOf(
+      "FIREBASE_APPCHECK_DEBUG_TOKEN",
+      "API_KEY",
+      "FIREBASE_API_KEY",
+      "FIREBASE_PROJECT_ID",
+      "GOOGLE_DRIVE_CLIENT_ID",
+      "GOOGLE_SHEETS_CLIENT_ID",
+      "SHEET_WEBHOOK_URL"
+    )
+  )
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
