@@ -69,6 +69,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -98,7 +99,7 @@ fun CategoryManagementDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(
@@ -139,7 +140,7 @@ fun CategoryManagementDialog(
                 // Tab Selection
                 PrimaryTabRow(
                     selectedTabIndex = selectedTab,
-                    containerColor = PureWhite,
+                    containerColor = CardSurface,
                     contentColor = ForestGreen,
                     indicator = {
                         TabRowDefaults.PrimaryIndicator(
@@ -271,7 +272,7 @@ fun CategoryManagementDialog(
                                 items(categories, key = { it.id }) { cat ->
                                     val assignedCount = products.count { it.matchesCategory(cat.name) }
                                     Card(
-                                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                        colors = CardDefaults.cardColors(containerColor = CardSurface),
                                         border = BorderStroke(1.dp, HairlineBorder),
                                         shape = RoundedCornerShape(14.dp),
                                         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -387,7 +388,7 @@ fun CategoryManagementDialog(
                             items(products, key = { it.id }) { product ->
                                 val assignedCategories = product.categoryList
                                 Card(
-                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
                                     border = BorderStroke(1.dp, HairlineBorder),
                                     shape = RoundedCornerShape(14.dp),
                                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -552,7 +553,7 @@ fun CategoryManagementDialog(
     categoryToDelete?.let { cat ->
         AlertDialog(
             onDismissRequest = { categoryToDelete = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text("Delete Category?", fontWeight = FontWeight.SemiBold, color = CrimsonError)
@@ -613,7 +614,7 @@ fun CategoryManagementDialog(
 
         AlertDialog(
             onDismissRequest = { productForAssignment = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Column {
@@ -754,7 +755,7 @@ private fun CreateOrEditCategoryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(

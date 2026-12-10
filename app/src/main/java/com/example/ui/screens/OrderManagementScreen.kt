@@ -121,9 +121,11 @@ import com.example.ui.components.AddShopDialog
 import com.example.ui.components.ProductPackagingImage
 import com.example.ui.components.ProductQuantityTypeSelectionDialog
 import com.example.ui.components.ThermalReceiptPreviewDialog
+import androidx.compose.material3.MaterialTheme
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
@@ -131,6 +133,7 @@ import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberLargeStyle
 import com.example.ui.theme.KpiNumberMediumStyle
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
@@ -261,16 +264,16 @@ fun OrderManagementScreen(
             // Top Navigation Tabs
             PrimaryTabRow(
                 selectedTabIndex = selectedTabIndex,
-                containerColor = PureWhite,
-                contentColor = ForestGreen,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary,
                 indicator = {
                     TabRowDefaults.PrimaryIndicator(
                         modifier = Modifier.tabIndicatorOffset(selectedTabIndex),
-                        color = ForestGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         height = 2.5.dp
                     )
                 },
-                divider = { HorizontalDivider(thickness = 1.dp, color = HairlineBorder) }
+                divider = { HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline) }
             ) {
                 Tab(
                     selected = selectedTabIndex == 0,
@@ -278,8 +281,8 @@ fun OrderManagementScreen(
                         AppSoundEffectManager.playClick()
                         selectedTabIndex = 0
                     },
-                    selectedContentColor = ForestGreen,
-                    unselectedContentColor = SecondaryMuted,
+                    selectedContentColor = MaterialTheme.colorScheme.primary,
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -714,7 +717,7 @@ private fun ShopSelectionView(
                                 selectedBorderColor = ForestGreen
                             ),
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = PureWhite,
+                                containerColor = CardSurface,
                                 labelColor = PrimaryInk,
                                 selectedContainerColor = ForestGreen,
                                 selectedLabelColor = PureWhite
@@ -1251,7 +1254,7 @@ private fun ProductOrderingView(
                             selectedBorderColor = ForestGreen
                         ),
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = PureWhite,
+                            containerColor = CardSurface,
                             labelColor = PrimaryInk,
                             selectedContainerColor = ForestGreen,
                             selectedLabelColor = PureWhite
@@ -1453,7 +1456,7 @@ private fun ProductOrderingView(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .background(PureWhite, RoundedCornerShape(8.dp))
+                                        .background(CardSurface, RoundedCornerShape(8.dp))
                                         .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
                                         .padding(horizontal = 2.dp, vertical = 2.dp)
                                 ) {
@@ -2350,7 +2353,7 @@ private fun InvoiceDetailsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(16.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2541,7 +2544,7 @@ fun SettlementClosingView(
                     text = "ORDER CONFIRMED",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SoftSage
+                    color = LightSoftSage
                 )
                 Text(
                     text = "Invoice #${order.id.takeLast(8)}",

@@ -67,6 +67,7 @@ import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -167,7 +168,7 @@ fun LiveOrdersComponent(
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        colors = CardDefaults.cardColors(containerColor = CardSurface),
         border = BorderStroke(1.dp, if (isRealtimeStreaming) ForestGreen.copy(alpha = 0.35f) else HairlineBorder),
         shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -667,7 +668,7 @@ fun LiveOrdersComponent(
         val exactTime = SimpleDateFormat("yyyy-MM-dd hh:mm:ss a", Locale.getDefault()).format(Date(ord.createdAt))
         AlertDialog(
             onDismissRequest = { inspectedOrder = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {

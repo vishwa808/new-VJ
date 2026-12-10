@@ -87,6 +87,7 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenLight
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -892,7 +893,7 @@ private fun InvoiceDetailsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppleIconBadge(icon = Icons.Outlined.Receipt, badgeSize = 36.dp, iconSize = 18.dp)

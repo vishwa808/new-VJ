@@ -48,21 +48,28 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.AgencyViewModel
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.ApplePrimaryButton
 import com.example.ui.components.AppleStatusPill
 import com.example.ui.components.ReportExportDialog
-import com.example.ui.theme.CrimsonError
+import com.example.ui.components.ResponsiveThreeItemStrip
+import com.example.ui.components.ResponsiveTwoPaneRow
+import com.example.ui.components.ThemeModeAppearanceCard
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
+import com.example.ui.theme.LightCrimsonError
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
+import com.example.ui.theme.ThemePreferenceManager
 import com.example.ui.theme.WarmOffWhite
+import com.example.ui.theme.agencyColors
 import com.example.util.ReportGeneratorEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,8 +80,10 @@ fun StaffProfileScreen(
     viewModel: AgencyViewModel,
     onLogout: () -> Unit
 ) {
+    val context = LocalContext.current
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
+    val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
     val todayStr = remember(dateFormatter) { dateFormatter.format(Date()) }
@@ -91,7 +100,7 @@ fun StaffProfileScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmOffWhite)
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
         contentPadding = PaddingValues(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -99,8 +108,8 @@ fun StaffProfileScreen(
         // Executive Header Card
         item {
             AppleCard(
-                containerColor = ForestGreen,
-                borderColor = ForestGreen,
+                containerColor = MaterialTheme.agencyColors.topBarContainer,
+                borderColor = MaterialTheme.agencyColors.topBarContainer,
                 contentPadding = 20.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -159,6 +168,14 @@ fun StaffProfileScreen(
             }
         }
 
+        // Appearance / Theme Mode Switcher
+        item {
+            ThemeModeAppearanceCard(
+                selectedMode = currentThemeMode,
+                onModeSelected = { mode -> ThemePreferenceManager.setThemeMode(context, mode) }
+            )
+        }
+
         // Today's Performance Summary
         item {
             AppleCard(
@@ -168,34 +185,56 @@ fun StaffProfileScreen(
                     text = "Today's Delivery Activity",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
-                    color = PrimaryInk
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("Bills Completed", fontSize = 12.sp, color = SecondaryMuted)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${myTodayOrders.size} Orders",
-                            style = KpiNumberMediumStyle,
-                            color = PrimaryInk
-                        )
+                ResponsiveTwoPaneRow(
+                    spacing = 12.dp,
+                    first = { mod ->
+                        Column(modifier = mod) {
+                            Text(
+                                text = "Bills Completed",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${myTodayOrders.size} Orders",
+                                style = KpiNumberMediumStyle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    second = { mod ->
+                        Column(modifier = mod) {
+                            Text(
+                                text = "Cash Collected",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "₹${String.format(Locale.US, "%,.2f", myTodayCash)}",
+                                style = KpiNumberMediumStyle,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Cash Collected", fontSize = 12.sp, color = SecondaryMuted)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "₹${String.format(Locale.US, "%,.2f", myTodayCash)}",
-                            style = KpiNumberMediumStyle,
-                            color = ForestGreen
-                        )
-                    }
-                }
+                )
             }
         }
 
@@ -227,59 +266,61 @@ fun StaffProfileScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            activeUniversalReportPayload = ReportGeneratorEngine.buildOrdersReportPayload(orders, currentUser)
-                            showUniversalExportDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_staff_export_orders")
-                    ) {
-                        Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = PureWhite, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sales", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ResponsiveThreeItemStrip(
+                    spacing = 8.dp,
+                    first = { mod ->
+                        Button(
+                            onClick = {
+                                activeUniversalReportPayload = ReportGeneratorEngine.buildOrdersReportPayload(orders, currentUser)
+                                showUniversalExportDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = mod.heightIn(min = 48.dp).testTag("btn_staff_export_orders")
+                        ) {
+                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = PureWhite, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sales", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = PureWhite, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    second = { mod ->
+                        Button(
+                            onClick = {
+                                val collections = viewModel.cashCollections.value
+                                activeUniversalReportPayload = ReportGeneratorEngine.buildCollectionsReportPayload(collections, currentUser)
+                                showUniversalExportDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = mod.heightIn(min = 48.dp).testTag("btn_staff_export_collections")
+                        ) {
+                            Icon(Icons.Outlined.Payments, contentDescription = null, tint = PureWhite, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Cash", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = PureWhite, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    third = { mod ->
+                        OutlinedButton(
+                            onClick = {
+                                val products = viewModel.products.value
+                                activeUniversalReportPayload = ReportGeneratorEngine.buildProductCatalogReportPayload(products, currentUser)
+                                showUniversalExportDialog = true
+                            },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = mod.heightIn(min = 48.dp).testTag("btn_staff_export_prices")
+                        ) {
+                            Icon(Icons.Outlined.Sell, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Rates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-
-                    Button(
-                        onClick = {
-                            val collections = viewModel.cashCollections.value
-                            activeUniversalReportPayload = ReportGeneratorEngine.buildCollectionsReportPayload(collections, currentUser)
-                            showUniversalExportDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_staff_export_collections")
-                    ) {
-                        Icon(Icons.Outlined.Payments, contentDescription = null, tint = PureWhite, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Cash", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val products = viewModel.products.value
-                            activeUniversalReportPayload = ReportGeneratorEngine.buildProductCatalogReportPayload(products, currentUser)
-                            showUniversalExportDialog = true
-                        },
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_staff_export_prices")
-                    ) {
-                        Icon(Icons.Outlined.Sell, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Rates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = PrimaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+                )
             }
         }
 
@@ -318,7 +359,7 @@ fun StaffProfileScreen(
                     viewModel.logout()
                     onLogout()
                 },
-                containerColor = CrimsonError,
+                containerColor = LightCrimsonError,
                 leadingIcon = Icons.AutoMirrored.Outlined.ExitToApp,
                 modifier = Modifier
                     .fillMaxWidth()

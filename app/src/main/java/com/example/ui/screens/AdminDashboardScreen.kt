@@ -101,6 +101,7 @@ import com.example.ui.components.DualPrimaryDiagnosticsDialog
 import com.example.ui.components.DualPrimaryStatusDashboardCard
 import com.example.ui.components.LiveOrdersComponent
 import com.example.ui.components.RealTimeStockVisualizerCard
+import com.example.ui.components.ResponsiveThreeItemStrip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -119,6 +120,7 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SegmentedTrack
@@ -360,20 +362,20 @@ fun AdminDashboardScreen(
             PullToRefreshDefaults.Indicator(
                 state = pullToRefreshState,
                 isRefreshing = isDashboardRefreshing,
-                containerColor = PureWhite,
-                color = ForestGreen,
+                containerColor = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.TopCenter)
             )
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmOffWhite)
+            .background(MaterialTheme.colorScheme.background)
             .testTag("admin_dashboard_pull_to_refresh")
     ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmOffWhite),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -423,100 +425,102 @@ fun AdminDashboardScreen(
                     )
                 }
 
-                // Horizontal 3-KPI Strip (#FFFFFF cards, 16.dp radius, 1.dp #E5E3DC border, #E8F1EC icon badge)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AppleCard(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = 12.dp
-                    ) {
-                        AppleIconBadge(
-                            icon = Icons.Outlined.TrendingUp,
-                            badgeSize = 32.dp,
-                            iconSize = 17.dp,
-                            cornerRadius = 9.dp
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Today's Sales",
-                            fontSize = 11.sp,
-                            color = SecondaryMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "₹${String.format(Locale.US, "%,.0f", todaySalesTotal)}",
-                            style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
-                            color = PrimaryInk,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                // Responsive 3-KPI Strip: 3-column on >= 360.dp, 2+1 stacked wrap on narrow screens (< 360.dp)
+                ResponsiveThreeItemStrip(
+                    spacing = 10.dp,
+                    first = { cardModifier ->
+                        AppleCard(
+                            modifier = cardModifier,
+                            contentPadding = 12.dp
+                        ) {
+                            AppleIconBadge(
+                                icon = Icons.Outlined.TrendingUp,
+                                badgeSize = 32.dp,
+                                iconSize = 17.dp,
+                                cornerRadius = 9.dp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Today's Sales",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "₹${String.format(Locale.US, "%,.0f", todaySalesTotal)}",
+                                style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    second = { cardModifier ->
+                        AppleCard(
+                            modifier = cardModifier,
+                            contentPadding = 12.dp
+                        ) {
+                            AppleIconBadge(
+                                icon = Icons.Outlined.Payments,
+                                badgeSize = 32.dp,
+                                iconSize = 17.dp,
+                                cornerRadius = 9.dp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Cash Collected",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "₹${String.format(Locale.US, "%,.0f", totalCashToday)}",
+                                style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    third = { cardModifier ->
+                        AppleCard(
+                            modifier = cardModifier,
+                            contentPadding = 12.dp
+                        ) {
+                            AppleIconBadge(
+                                icon = Icons.Outlined.AccountBalanceWallet,
+                                containerColor = if (totalPendingCash > 0) AlertAmberBg else SoftSage,
+                                iconTint = if (totalPendingCash > 0) AlertAmber else MaterialTheme.colorScheme.primary,
+                                badgeSize = 32.dp,
+                                iconSize = 17.dp,
+                                cornerRadius = 9.dp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Pending",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "₹${String.format(Locale.US, "%,.0f", totalPendingCash)}",
+                                style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
+                                color = if (totalPendingCash > 0) AlertAmber else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-
-                    AppleCard(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = 12.dp
-                    ) {
-                        AppleIconBadge(
-                            icon = Icons.Outlined.Payments,
-                            badgeSize = 32.dp,
-                            iconSize = 17.dp,
-                            cornerRadius = 9.dp
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Cash Collected",
-                            fontSize = 11.sp,
-                            color = SecondaryMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "₹${String.format(Locale.US, "%,.0f", totalCashToday)}",
-                            style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
-                            color = ForestGreen,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    AppleCard(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = 12.dp
-                    ) {
-                        AppleIconBadge(
-                            icon = Icons.Outlined.AccountBalanceWallet,
-                            containerColor = if (totalPendingCash > 0) AlertAmberBg else SoftSage,
-                            iconTint = if (totalPendingCash > 0) AlertAmber else ForestGreen,
-                            badgeSize = 32.dp,
-                            iconSize = 17.dp,
-                            cornerRadius = 9.dp
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Pending",
-                            fontSize = 11.sp,
-                            color = SecondaryMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "₹${String.format(Locale.US, "%,.0f", totalPendingCash)}",
-                            style = KpiNumberMediumStyle.copy(fontSize = 20.sp, lineHeight = 25.sp),
-                            color = if (totalPendingCash > 0) AlertAmber else PrimaryInk,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                )
             }
         }
 
@@ -1328,7 +1332,7 @@ fun AdminDashboardScreen(
         val orderTime = invoiceDateFormatter.format(Date(ord.createdAt))
         AlertDialog(
             onDismissRequest = { inspectedInvoice = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1455,7 +1459,7 @@ fun AdminDashboardScreen(
 
         AlertDialog(
             onDismissRequest = { showGoogleDriveDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1600,7 +1604,7 @@ fun AdminDashboardScreen(
             onDismissRequest = {
                 showDailyPriceCheckupDialog = false
             },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             icon = {
                 AppleIconBadge(icon = Icons.Outlined.Inventory2, badgeSize = 48.dp, iconSize = 24.dp)
@@ -1699,7 +1703,7 @@ fun AdminDashboardScreen(
     closingPendingAdminPin?.let { pending ->
         AlertDialog(
             onDismissRequest = { closingPendingAdminPin = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text(

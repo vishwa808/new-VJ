@@ -23,14 +23,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
@@ -81,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -115,13 +117,14 @@ import com.example.ui.UiMessage
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.example.ui.components.RequestReplacementDialog
 import androidx.credentials.CredentialManager
 import com.example.ui.DatabaseStatusViewModel
 import com.example.ui.components.AgencyTabletNavigationRail
 import com.example.ui.components.AppleSubScreenHeader
-import com.example.ui.components.CloudLiveSyncPromptBanner
 import com.example.ui.components.CompactTopBarSyncDot
 import com.example.ui.components.DailyCashClosingSummaryView
 import com.example.ui.components.LiveInboundEmployeeOrderBanner
@@ -129,6 +132,8 @@ import com.example.ui.components.LiveStockAlertBanner
 import com.example.ui.components.OtaUpdateDialog
 import com.example.ui.components.StockAlertDialog
 import com.example.ui.components.SyncStatusModalSheet
+import com.example.ui.components.ThemeModeSegmentedControl
+import com.example.ui.components.TopBarThemeToggleAction
 import com.example.ui.components.resolveHeaderRedundancyStatuses
 import com.example.data.update.OtaUpdateUiState
 import com.example.ui.auth.FirebaseAuthRoleResolver
@@ -165,12 +170,15 @@ import com.example.ui.theme.AlertAmberBg
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemePreferenceManager
+import com.example.ui.theme.VJAgencyTheme
 import com.example.ui.theme.WarmOffWhite
+import com.example.ui.theme.agencyColors
 
 import com.example.util.configureAppCheck
 
@@ -186,8 +194,10 @@ class MainActivity : ComponentActivity() {
             )
         )
         AppSoundEffectManager.initialize(this)
+        ThemePreferenceManager.initialize(this)
         setContent {
-            MyApplicationTheme {
+            val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
+            VJAgencyTheme(themeMode = currentThemeMode) {
                 AgencyApp()
             }
         }
@@ -214,16 +224,16 @@ fun AgencyApp(
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val stockAlertState by viewModel.stockAlertState.collectAsStateWithLifecycle()
     val cashClosingSummaryState by viewModel.cashClosingSummaryState.collectAsStateWithLifecycle()
-    val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
-    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
     val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
     val newInboundOrderAlert by viewModel.newInboundOrderAlert.collectAsStateWithLifecycle()
     val adminLiveOrderAlertState by viewModel.adminLiveOrderAlertState.collectAsStateWithLifecycle()
-    val heartbeatSnapshot by CloudHeartbeatRegistry.snapshot.collectAsStateWithLifecycle()
-    val liveSyncTelemetry by LiveSyncStatusRegistry.SyncStatusStateFlow.collectAsStateWithLifecycle()
     val otaUpdateUiState by viewModel.otaUpdateUiState.collectAsStateWithLifecycle()
+    val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val onThemeModeSelected: (ThemeMode) -> Unit = remember(context) {
+        { mode -> ThemePreferenceManager.setThemeMode(context, mode) }
+    }
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -285,20 +295,37 @@ fun AgencyApp(
         }
     }
 
-    // Propagate background heartbeat telemetry into DatabaseStatusViewModel whenever a beat finishes
-    LaunchedEffect(heartbeatSnapshot.beatCount) {
-        if (heartbeatSnapshot.beatCount > 0L) {
-            val fbOnline = heartbeatSnapshot.firebase.status == CloudServiceProbeStatus.ONLINE || isFirestoreConnected
-            val latency = heartbeatSnapshot.firebase.latencyMs ?: firestorePingLatency
-            databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+    // Propagate background heartbeat & live-sync status into DatabaseStatusViewModel via distinctUntilChanged
+    // without triggering root-level Compose recompositions on every heartbeat tick.
+    LaunchedEffect(Unit) {
+        launch {
+            CloudHeartbeatRegistry.snapshot
+                .map { snap ->
+                    Triple(
+                        snap.beatCount > 0L,
+                        snap.firebase.status == CloudServiceProbeStatus.ONLINE,
+                        snap.firebase.latencyMs
+                    )
+                }
+                .distinctUntilChanged { old, new -> old.first == new.first && old.second == new.second }
+                .collect { (hasBeat, probeOnline, probeLatency) ->
+                    if (hasBeat) {
+                        val fbOnline = probeOnline || viewModel.isFirestoreConnected.value
+                        val latency = probeLatency ?: viewModel.firestorePingLatency.value
+                        databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+                    }
+                }
         }
-    }
-
-    LaunchedEffect(liveSyncTelemetry.heartbeatCount, liveSyncTelemetry.status) {
-        if (liveSyncTelemetry.heartbeatCount > 0L) {
-            val fbOnline = liveSyncTelemetry.status == LiveSyncHealthStatus.LIVE_SYNCED || isFirestoreConnected
-            val latency = liveSyncTelemetry.lastPingLatencyMs.takeIf { it > 0L } ?: firestorePingLatency
-            databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+        launch {
+            LiveSyncStatusRegistry.distinctUiStatusFlow
+                .map { state -> state.status == LiveSyncHealthStatus.LIVE_SYNCED }
+                .distinctUntilChanged()
+                .collect { liveSynced ->
+                    val fbOnline = liveSynced || viewModel.isFirestoreConnected.value
+                    val latency = LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
+                        .takeIf { it > 0L } ?: viewModel.firestorePingLatency.value
+                    databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
+                }
         }
     }
 
@@ -331,9 +358,15 @@ fun AgencyApp(
         )
     }
 
-    // Active route state (defaults to RoleSelectionScreen at /login/user)
-    var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.StaffLogin) }
-    var lastWorkspaceIsAdmin by remember { mutableStateOf(false) }
+    val cartItemCount = remember(cartItems) {
+        cartItems.sumOf { it.quantity }
+    }
+
+    // Active route & selected tab state hoisted cleanly with rememberSaveable so background sync
+    // heartbeats or configuration changes never reset or flicker the active tab.
+    var selectedRoutePath by rememberSaveable { mutableStateOf(AppRoute.StaffLogin.path) }
+    val currentRoute = remember(selectedRoutePath) { AppRoute.fromPath(selectedRoutePath) }
+    var lastWorkspaceIsAdmin by rememberSaveable { mutableStateOf(false) }
 
     // Saved redirect targets for post-login seamless recovery
     var pendingAdminRedirectRoute by remember { mutableStateOf<AppRoute?>(null) }
@@ -343,7 +376,7 @@ fun AgencyApp(
     var showStockAlertDialog by remember { mutableStateOf(false) }
     var showSyncStatusSheet by remember { mutableStateOf(false) }
     var showAdminProfileDialog by remember { mutableStateOf(false) }
-    var dailySalesRouteFilter by remember { mutableStateOf("All Lines") }
+    var dailySalesRouteFilter by rememberSaveable { mutableStateOf("All Lines") }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiMessage) {
@@ -372,17 +405,17 @@ fun AgencyApp(
                 } else if (accessResult.route.path.startsWith("/staff")) {
                     lastWorkspaceIsAdmin = false
                 }
-                currentRoute = accessResult.route
+                selectedRoutePath = accessResult.route.path
             }
             is RouteAccessResult.Redirect -> {
                 if (accessResult.redirectTo == AppRoute.AdminLogin) {
                     pendingAdminRedirectRoute = targetRoute
                     viewModel.showSecurityAlert(accessResult.reason)
-                    currentRoute = AppRoute.AdminLogin
+                    selectedRoutePath = AppRoute.AdminLogin.path
                 } else if (accessResult.redirectTo == AppRoute.StaffLogin) {
                     pendingStaffRedirectRoute = targetRoute
                     viewModel.showSecurityAlert(accessResult.reason)
-                    currentRoute = AppRoute.StaffLogin
+                    selectedRoutePath = AppRoute.StaffLogin.path
                 }
             }
         }
@@ -422,11 +455,11 @@ fun AgencyApp(
                 if (guardCheck.redirectTo == AppRoute.AdminLogin) {
                     pendingAdminRedirectRoute = currentRoute
                     viewModel.showSecurityAlert(guardCheck.reason)
-                    currentRoute = AppRoute.AdminLogin
+                    selectedRoutePath = AppRoute.AdminLogin.path
                 } else if (guardCheck.redirectTo == AppRoute.StaffLogin) {
                     pendingStaffRedirectRoute = currentRoute
                     viewModel.showSecurityAlert(guardCheck.reason)
-                    currentRoute = AppRoute.StaffLogin
+                    selectedRoutePath = AppRoute.StaffLogin.path
                 }
             }
         }
@@ -539,20 +572,18 @@ fun AgencyApp(
                     stockAlertState = stockAlertState,
                     cashClosingSummaryState = cashClosingSummaryState,
                     headerRedundancyStatuses = headerRedundancyStatuses,
-                    liveSyncTelemetry = liveSyncTelemetry,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncingNow = isOutboxSyncingNow,
-                    isFirebaseCloudSignedIn = isFirebaseCloudSignedIn,
-                    isCloudSignInInProgress = isCloudSignInInProgress,
                     dailySalesRouteFilter = dailySalesRouteFilter,
                     onDailySalesRouteFilterChange = { dailySalesRouteFilter = it },
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
-                    onLaunchGoogleCloudSignIn = { launchGoogleCloudSignIn() },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onOpenStockAlerts = { showStockAlertDialog = true },
                     onOpenAdminProfile = { showAdminProfileDialog = true },
+                    themeMode = currentThemeMode,
+                    onThemeModeSelected = onThemeModeSelected,
                     onLogoutAdmin = {
                         viewModel.logoutAdmin()
                         lastWorkspaceIsAdmin = false
@@ -566,20 +597,18 @@ fun AgencyApp(
                     databaseStatusViewModel = databaseStatusViewModel,
                     currentRoute = currentRoute,
                     activeStaffSession = activeStaffSession,
-                    cartItems = cartItems,
+                    cartItemCount = cartItemCount,
                     headerRedundancyStatuses = headerRedundancyStatuses,
-                    liveSyncTelemetry = liveSyncTelemetry,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncingNow = isOutboxSyncingNow,
-                    isFirebaseCloudSignedIn = isFirebaseCloudSignedIn,
-                    isCloudSignInInProgress = isCloudSignInInProgress,
                     dailySalesRouteFilter = dailySalesRouteFilter,
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
-                    onLaunchGoogleCloudSignIn = { launchGoogleCloudSignIn() },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onRequestReplacementForOrder = { activeReplacementOrder = it },
+                    themeMode = currentThemeMode,
+                    onThemeModeSelected = onThemeModeSelected,
                     onLogoutStaff = {
                         viewModel.logoutStaff()
                         lastWorkspaceIsAdmin = false
@@ -590,10 +619,12 @@ fun AgencyApp(
             }
 
             if (showSyncStatusSheet) {
+                val modalHeartbeatSnapshot by CloudHeartbeatRegistry.snapshot.collectAsStateWithLifecycle()
+                val modalLiveSyncTelemetry by LiveSyncStatusRegistry.SyncStatusStateFlow.collectAsStateWithLifecycle()
                 SyncStatusModalSheet(
                     statuses = headerRedundancyStatuses,
-                    heartbeatSnapshot = heartbeatSnapshot,
-                    liveSyncState = liveSyncTelemetry,
+                    heartbeatSnapshot = modalHeartbeatSnapshot,
+                    liveSyncState = modalLiveSyncTelemetry,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncing = isOutboxSyncingNow,
                     lowStockAlertCount = stockAlertState.totalAlertCount,
@@ -624,44 +655,57 @@ fun AgencyApp(
                 val adminUser = activeAdminSession
                 AlertDialog(
                     onDismissRequest = { showAdminProfileDialog = false },
-                    containerColor = PureWhite,
+                    containerColor = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
                     title = {
                         Text(
                             text = adminUser?.name ?: "VJ Admin",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
-                            color = PrimaryInk
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Role: Executive Administrator",
                                 fontSize = 13.sp,
-                                color = ForestGreen,
+                                color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "Admin ID: ${adminUser?.id ?: "USR-ADMIN-01"}",
                                 fontSize = 13.sp,
-                                color = SecondaryMuted
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = "Console: ${adminUser?.deviceId ?: "VJ-ADMIN-01"}",
                                 fontSize = 13.sp,
-                                color = SecondaryMuted
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = "Phone: ${adminUser?.phone ?: "—"}",
                                 fontSize = 13.sp,
-                                color = SecondaryMuted
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                text = "Appearance",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            ThemeModeSegmentedControl(
+                                selectedMode = currentThemeMode,
+                                onModeSelected = onThemeModeSelected
                             )
                         }
                     },
                     confirmButton = {
                         TextButton(onClick = { showAdminProfileDialog = false }) {
-                            Text("Close", color = ForestGreen, fontWeight = FontWeight.SemiBold)
+                            Text("Close", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                         }
                     },
                     dismissButton = {
@@ -714,20 +758,18 @@ private fun EmployeeMainScaffold(
     databaseStatusViewModel: DatabaseStatusViewModel,
     currentRoute: AppRoute,
     activeStaffSession: com.example.data.model.UserEntity?,
-    cartItems: List<com.example.data.repository.CartItem>,
+    cartItemCount: Int,
     headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
-    liveSyncTelemetry: LiveSyncTelemetryState,
     pendingSyncCount: Int,
     isOutboxSyncingNow: Boolean,
-    isFirebaseCloudSignedIn: Boolean,
-    isCloudSignInInProgress: Boolean,
     dailySalesRouteFilter: String,
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
-    onLaunchGoogleCloudSignIn: () -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
     onOpenSyncSheet: () -> Unit,
     onRequestReplacementForOrder: (OrderEntity) -> Unit,
+    themeMode: ThemeMode,
+    onThemeModeSelected: (ThemeMode) -> Unit,
     onLogoutStaff: () -> Unit
 ) {
     val context = LocalContext.current
@@ -741,8 +783,8 @@ private fun EmployeeMainScaffold(
         val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
         CompositionLocalProvider(LocalAdaptiveLayoutSpec provides adaptiveSpec) {
             Scaffold(
-                containerColor = WarmOffWhite,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     TopAppBar(
                         expandedHeight = 56.dp,
@@ -781,15 +823,19 @@ private fun EmployeeMainScaffold(
                             }
                         },
                         actions = {
-                            CompactTopBarSyncDot(
+                            TopBarLiveSyncStatusAction(
                                 statuses = headerRedundancyStatuses,
                                 pendingSyncCount = pendingSyncCount,
                                 lowStockAlertCount = 0,
-                                liveSyncState = liveSyncTelemetry,
                                 onClick = {
                                     AppSoundEffectManager.playClick()
                                     onOpenSyncSheet()
                                 }
+                            )
+
+                            TopBarThemeToggleAction(
+                                selectedMode = themeMode,
+                                onModeSelected = onThemeModeSelected
                             )
 
                             Box {
@@ -809,18 +855,20 @@ private fun EmployeeMainScaffold(
                                 DropdownMenu(
                                     expanded = showProfileMenu,
                                     onDismissRequest = { showProfileMenu = false },
-                                    containerColor = PureWhite
+                                    containerColor = MaterialTheme.colorScheme.surface
                                 ) {
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 text = "View Profile (${activeStaffSession?.name ?: "Staff"})",
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = PrimaryInk
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -829,9 +877,9 @@ private fun EmployeeMainScaffold(
                                         modifier = Modifier.testTag("topbar_user_profile_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -840,9 +888,9 @@ private fun EmployeeMainScaffold(
                                         modifier = Modifier.testTag("topbar_sync_sheet_menu_item")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.History, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -851,9 +899,9 @@ private fun EmployeeMainScaffold(
                                         modifier = Modifier.testTag("topbar_completed_orders_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -862,9 +910,9 @@ private fun EmployeeMainScaffold(
                                         modifier = Modifier.testTag("topbar_customer_orders_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("7-Day Route Sales", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("7-Day Route Sales", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -873,9 +921,9 @@ private fun EmployeeMainScaffold(
                                         modifier = Modifier.testTag("topbar_daily_sales_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -883,7 +931,7 @@ private fun EmployeeMainScaffold(
                                         },
                                         modifier = Modifier.testTag("topbar_check_updates_btn")
                                     )
-                                    HorizontalDivider(color = HairlineBorder)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -909,7 +957,7 @@ private fun EmployeeMainScaffold(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = ForestGreen,
+                            containerColor = MaterialTheme.agencyColors.topBarContainer,
                             titleContentColor = PureWhite
                         ),
                         modifier = Modifier.testTag("mobile_compact_top_bar")
@@ -919,7 +967,7 @@ private fun EmployeeMainScaffold(
                     if (!adaptiveSpec.useNavigationRail) {
                         EmployeeBottomNavBar(
                             currentRoute = currentRoute,
-                            cartItemCount = cartItems.sumOf { it.quantity },
+                            cartItemCount = cartItemCount,
                             onNavigate = onNavigate
                         )
                     }
@@ -940,7 +988,7 @@ private fun EmployeeMainScaffold(
                             currentRoute = currentRoute,
                             unreadAdminOrderAlertCount = 0,
                             lowStockAlertCount = 0,
-                            cartItemCount = cartItems.sumOf { it.quantity },
+                            cartItemCount = cartItemCount,
                             onNavigate = onNavigate
                         )
                     }
@@ -975,6 +1023,7 @@ private fun EmployeeMainScaffold(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
+                                    .imePadding()
                             ) {
                                 when (currentRoute) {
                                     AppRoute.StaffOrders -> {
@@ -1084,20 +1133,18 @@ private fun AdminMainScaffold(
     stockAlertState: com.example.data.stock.StockMonitoringState,
     cashClosingSummaryState: com.example.data.firestore.CashClosingSummaryUiState,
     headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
-    liveSyncTelemetry: LiveSyncTelemetryState,
     pendingSyncCount: Int,
     isOutboxSyncingNow: Boolean,
-    isFirebaseCloudSignedIn: Boolean,
-    isCloudSignInInProgress: Boolean,
     dailySalesRouteFilter: String,
     onDailySalesRouteFilterChange: (String) -> Unit,
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
-    onLaunchGoogleCloudSignIn: () -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
     onOpenSyncSheet: () -> Unit,
     onOpenStockAlerts: () -> Unit,
     onOpenAdminProfile: () -> Unit,
+    themeMode: ThemeMode,
+    onThemeModeSelected: (ThemeMode) -> Unit,
     onLogoutAdmin: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1111,8 +1158,8 @@ private fun AdminMainScaffold(
         val adaptiveSpec = remember(maxWidth) { AdaptiveLayoutSpec.fromWidth(maxWidth) }
         CompositionLocalProvider(LocalAdaptiveLayoutSpec provides adaptiveSpec) {
             Scaffold(
-                containerColor = WarmOffWhite,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     TopAppBar(
                         expandedHeight = 56.dp,
@@ -1151,15 +1198,19 @@ private fun AdminMainScaffold(
                             }
                         },
                         actions = {
-                            CompactTopBarSyncDot(
+                            TopBarLiveSyncStatusAction(
                                 statuses = headerRedundancyStatuses,
                                 pendingSyncCount = pendingSyncCount,
                                 lowStockAlertCount = stockAlertState.totalAlertCount,
-                                liveSyncState = liveSyncTelemetry,
                                 onClick = {
                                     AppSoundEffectManager.playClick()
                                     onOpenSyncSheet()
                                 }
+                            )
+
+                            TopBarThemeToggleAction(
+                                selectedMode = themeMode,
+                                onModeSelected = onThemeModeSelected
                             )
 
                             Box {
@@ -1179,18 +1230,20 @@ private fun AdminMainScaffold(
                                 DropdownMenu(
                                     expanded = showProfileMenu,
                                     onDismissRequest = { showProfileMenu = false },
-                                    containerColor = PureWhite
+                                    containerColor = MaterialTheme.colorScheme.surface
                                 ) {
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 "Admin Profile (${activeAdminSession?.name ?: "Admin"})",
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = PrimaryInk
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1203,14 +1256,14 @@ private fun AdminMainScaffold(
                                             Text(
                                                 if (stockAlertState.totalAlertCount > 0) "Low-Stock Alerts (${stockAlertState.totalAlertCount})" else "Low-Stock Alerts",
                                                 fontWeight = FontWeight.Medium,
-                                                color = PrimaryInk
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                         },
                                         leadingIcon = {
                                             Icon(
                                                 Icons.Outlined.Inventory2,
                                                 contentDescription = null,
-                                                tint = if (stockAlertState.totalAlertCount > 0) CrimsonError else ForestGreen
+                                                tint = if (stockAlertState.totalAlertCount > 0) CrimsonError else MaterialTheme.colorScheme.primary
                                             )
                                         },
                                         onClick = {
@@ -1220,9 +1273,9 @@ private fun AdminMainScaffold(
                                         modifier = Modifier.testTag("topbar_stock_alerts_menu_item")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Sync & Cloud Status", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1231,9 +1284,9 @@ private fun AdminMainScaffold(
                                         modifier = Modifier.testTag("topbar_sync_sheet_menu_item")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Completed Order History", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.History, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1242,9 +1295,9 @@ private fun AdminMainScaffold(
                                         modifier = Modifier.testTag("topbar_completed_orders_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Customer Orders Register", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1253,9 +1306,9 @@ private fun AdminMainScaffold(
                                         modifier = Modifier.testTag("topbar_customer_orders_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("7-Day Daily Sales Dashboard", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("7-Day Daily Sales Dashboard", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.BarChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1265,9 +1318,9 @@ private fun AdminMainScaffold(
                                         modifier = Modifier.testTag("topbar_daily_sales_btn")
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = PrimaryInk) },
+                                        text = { Text("Check for App Update", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface) },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = ForestGreen)
+                                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = {
                                             showProfileMenu = false
@@ -1275,7 +1328,7 @@ private fun AdminMainScaffold(
                                         },
                                         modifier = Modifier.testTag("topbar_admin_check_updates_btn")
                                     )
-                                    HorizontalDivider(color = HairlineBorder)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -1301,7 +1354,7 @@ private fun AdminMainScaffold(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = ForestGreen,
+                            containerColor = MaterialTheme.agencyColors.topBarContainer,
                             titleContentColor = PureWhite
                         ),
                         modifier = Modifier.testTag("mobile_compact_top_bar")
@@ -1386,6 +1439,7 @@ private fun AdminMainScaffold(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
+                                    .imePadding()
                             ) {
                                 when (currentRoute) {
                                     AppRoute.AdminDashboard -> {
@@ -1552,6 +1606,25 @@ private fun AdminMainScaffold(
 }
 
 @Composable
+private fun TopBarLiveSyncStatusAction(
+    statuses: com.example.ui.components.HeaderRedundancyStatuses,
+    pendingSyncCount: Int,
+    lowStockAlertCount: Int,
+    onClick: () -> Unit
+) {
+    val liveSyncState by LiveSyncStatusRegistry.distinctUiStatusFlow.collectAsStateWithLifecycle(
+        initialValue = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+    )
+    CompactTopBarSyncDot(
+        statuses = statuses,
+        pendingSyncCount = pendingSyncCount,
+        lowStockAlertCount = lowStockAlertCount,
+        liveSyncState = liveSyncState,
+        onClick = onClick
+    )
+}
+
+@Composable
 private fun EmployeeBottomNavBar(
     currentRoute: AppRoute,
     cartItemCount: Int,
@@ -1559,20 +1632,29 @@ private fun EmployeeBottomNavBar(
 ) {
     val navColors = NavigationBarItemDefaults.colors(
         indicatorColor = Color.Transparent,
-        selectedIconColor = ForestGreen,
-        selectedTextColor = ForestGreen,
-        unselectedIconColor = SecondaryMuted,
-        unselectedTextColor = SecondaryMuted
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
     )
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
-        NavigationBar(
-            containerColor = PureWhite,
-            tonalElevation = 0.dp,
-            windowInsets = WindowInsets.navigationBars,
-            modifier = Modifier.testTag("employee_bottom_navigation_bar")
-        ) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .height(64.dp)
+                    .testTag("employee_bottom_navigation_bar")
+            ) {
             val isOrders = currentRoute == AppRoute.StaffOrders
             NavigationBarItem(
                 selected = isOrders,
@@ -1711,6 +1793,7 @@ private fun EmployeeBottomNavBar(
                 colors = navColors,
                 modifier = Modifier.testTag("nav_closing")
             )
+            }
         }
     }
 }
@@ -1724,20 +1807,29 @@ private fun AdminBottomNavBar(
 ) {
     val navColors = NavigationBarItemDefaults.colors(
         indicatorColor = Color.Transparent,
-        selectedIconColor = ForestGreen,
-        selectedTextColor = ForestGreen,
-        unselectedIconColor = SecondaryMuted,
-        unselectedTextColor = SecondaryMuted
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
     )
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
-        NavigationBar(
-            containerColor = PureWhite,
-            tonalElevation = 0.dp,
-            windowInsets = WindowInsets.navigationBars,
-            modifier = Modifier.testTag("admin_bottom_navigation_bar")
-        ) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .height(64.dp)
+                    .testTag("admin_bottom_navigation_bar")
+            ) {
             val isHome = currentRoute == AppRoute.AdminDashboard
             NavigationBarItem(
                 selected = isHome,
@@ -1893,6 +1985,7 @@ private fun AdminBottomNavBar(
                 colors = navColors,
                 modifier = Modifier.testTag("admin_nav_route")
             )
+            }
         }
     }
 }
@@ -1944,7 +2037,7 @@ private fun OfflineQueueStrip(
                 TextButton(
                     onClick = onSyncNow,
                     enabled = !isOutboxSyncingNow,
-                    colors = ButtonDefaults.textButtonColors(contentColor = ForestGreen),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("btn_offline_queue_sync_now")
@@ -1952,11 +2045,13 @@ private fun OfflineQueueStrip(
                     Text(
                         text = if (isOutboxSyncingNow) "Syncing..." else "Sync Now",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
         }
     }
 }

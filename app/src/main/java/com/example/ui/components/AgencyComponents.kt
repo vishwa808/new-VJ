@@ -80,6 +80,7 @@ import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -203,7 +204,7 @@ fun AgencyTopBar(
                     DropdownMenu(
                         expanded = showUserMenu,
                         onDismissRequest = { showUserMenu = false },
-                        containerColor = PureWhite
+                        containerColor = CardSurface
                     ) {
                         Text(
                             text = "Admin Consoles:",
@@ -281,7 +282,7 @@ fun AgencyBottomBar(
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
         NavigationBar(
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             tonalElevation = 0.dp
         ) {
             NavSection.values().forEach { section ->
@@ -341,7 +342,7 @@ fun WhatsAppShareDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(16.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

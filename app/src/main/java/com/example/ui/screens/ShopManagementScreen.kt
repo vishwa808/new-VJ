@@ -92,6 +92,7 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenLight
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.TabularAmountStyle
@@ -381,7 +382,7 @@ fun ShopManagementScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = ForestGreen,
                                     selectedLabelColor = PureWhite,
-                                    containerColor = PureWhite,
+                                    containerColor = CardSurface,
                                     labelColor = PrimaryInk
                                 )
                             )
@@ -648,7 +649,7 @@ fun ShopManagementScreen(
         val shopOrders = orders.filter { it.shopId == shop.id }
         AlertDialog(
             onDismissRequest = { selectedShopForHistory = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppleIconBadge(icon = Icons.Outlined.Store, badgeSize = 36.dp, iconSize = 18.dp)
@@ -760,7 +761,7 @@ fun ShopManagementScreen(
 
         AlertDialog(
             onDismissRequest = { shopToEdit = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppleIconBadge(icon = Icons.Outlined.Edit, badgeSize = 36.dp, iconSize = 18.dp)
@@ -857,7 +858,7 @@ fun ShopManagementScreen(
     shopToDelete?.let { shop ->
         AlertDialog(
             onDismissRequest = { shopToDelete = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             icon = {
                 Icon(Icons.Outlined.Warning, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(32.dp))
             },

@@ -43,6 +43,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -103,8 +104,8 @@ fun AgencyTabletNavigationRail(
             .testTag("tablet_navigation_rail")
     ) {
         NavigationRail(
-            containerColor = PureWhite,
-            contentColor = ForestGreen,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary,
             windowInsets = WindowInsets.navigationBars,
             modifier = Modifier
                 .fillMaxHeight()
@@ -113,10 +114,10 @@ fun AgencyTabletNavigationRail(
             Spacer(modifier = Modifier.height(8.dp))
             val railItemColors = NavigationRailItemDefaults.colors(
                 indicatorColor = Color.Transparent,
-                selectedIconColor = ForestGreen,
-                selectedTextColor = ForestGreen,
-                unselectedIconColor = SecondaryMuted,
-                unselectedTextColor = SecondaryMuted
+                selectedIconColor = MaterialTheme.colorScheme.primary,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (isInAdminMode) {
                 val isHome = currentRoute == AppRoute.AdminDashboard
@@ -470,19 +471,19 @@ fun DeviceCompatibilityHealthCard(
         PlayServicesHealth.READY -> SoftSage
         PlayServicesHealth.UPDATE_REQUIRED -> AlertAmberBg
         PlayServicesHealth.UNAVAILABLE -> CrimsonErrorBg
-        PlayServicesHealth.UNKNOWN -> WarmOffWhite
+        PlayServicesHealth.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant
     }
     val gmsInk = when (info.playServicesHealth) {
-        PlayServicesHealth.READY -> ForestGreen
+        PlayServicesHealth.READY -> MaterialTheme.colorScheme.primary
         PlayServicesHealth.UPDATE_REQUIRED -> AlertAmber
         PlayServicesHealth.UNAVAILABLE -> CrimsonError
         PlayServicesHealth.UNKNOWN -> SecondaryMuted
     }
 
     Surface(
-        color = PureWhite,
+        color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier
             .fillMaxWidth()
             .testTag("device_compatibility_health_card")
@@ -505,7 +506,7 @@ fun DeviceCompatibilityHealthCard(
                     Icon(
                         imageVector = Icons.Outlined.Devices,
                         contentDescription = null,
-                        tint = ForestGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -513,7 +514,7 @@ fun DeviceCompatibilityHealthCard(
                         text = "Device Compatibility",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = PrimaryInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -527,7 +528,7 @@ fun DeviceCompatibilityHealthCard(
                         text = info.layoutClassLabel,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForestGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -550,7 +551,7 @@ fun DeviceCompatibilityHealthCard(
                     label = "Map WebView",
                     value = if (info.webViewAvailable) "Ready (${info.webViewVersion})" else "Native Fallback Active",
                     badgeBg = if (info.webViewAvailable) SoftSage else AlertAmberBg,
-                    badgeInk = if (info.webViewAvailable) ForestGreen else AlertAmber
+                    badgeInk = if (info.webViewAvailable) MaterialTheme.colorScheme.primary else AlertAmber
                 )
                 CompatibilityKeyValueRow(
                     label = "Memory",
@@ -567,7 +568,7 @@ fun DeviceCompatibilityHealthCard(
                 )
             }
 
-            HorizontalDivider(color = HairlineBorder)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
             TextButton(
                 onClick = { showInstallGuide = !showInstallGuide },
@@ -580,13 +581,15 @@ fun DeviceCompatibilityHealthCard(
                     text = "Older Tablet & Install Troubleshooting",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = ForestGreen,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
                     imageVector = if (showInstallGuide) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = if (showInstallGuide) "Collapse guide" else "Expand guide",
-                    tint = ForestGreen
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -594,26 +597,26 @@ fun DeviceCompatibilityHealthCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(WarmOffWhite, RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = "• Minimum OS: Android 7.0 (API 24) or newer is required for Jetpack Compose, Firebase Cloud Sync, and Google Sign-In. Legacy Android 4.4.4 (KitKat) tablets such as Galaxy Tab 3 V cannot install modern APKs.",
                         fontSize = 11.sp,
-                        color = PrimaryInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         lineHeight = 15.sp
                     )
                     Text(
                         text = "• 'Package conflicts' error: Uninstall any older debug or test build of VJ Agency first, then install the fresh APK cleanly.",
                         fontSize = 11.sp,
-                        color = PrimaryInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         lineHeight = 15.sp
                     )
                     Text(
                         text = "• Wi-Fi-only tablets: GPS and SIM hardware are optional; route maps automatically fall back to safe native coordinates if Android System WebView is unavailable.",
                         fontSize = 11.sp,
-                        color = PrimaryInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         lineHeight = 15.sp
                     )
                 }
@@ -621,7 +624,7 @@ fun DeviceCompatibilityHealthCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
                     onClick = {
@@ -629,7 +632,7 @@ fun DeviceCompatibilityHealthCard(
                         refreshTick++
                     },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -639,16 +642,17 @@ fun DeviceCompatibilityHealthCard(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = ForestGreen
+                        tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Refresh",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForestGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -661,7 +665,7 @@ fun DeviceCompatibilityHealthCard(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -671,16 +675,17 @@ fun DeviceCompatibilityHealthCard(
                         imageVector = Icons.Outlined.ContentCopy,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = ForestGreen
+                        tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (copiedNotice) "Copied" else "Copy Info",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForestGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

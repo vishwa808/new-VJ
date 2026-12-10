@@ -76,11 +76,13 @@ import com.example.ui.SupplierInwardSyncState
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.ArokyaGreenAccent
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -167,9 +169,9 @@ fun SupplierInwardFirestoreStatusBanner(
                 is SupplierInwardSyncState.SyncedToFirestore -> {
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
-                        color = PureWhite,
+                        color = CardSurface,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.3f)),
+                        border = BorderStroke(1.dp, ArokyaGreenAccent.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("inward_sync_success_pill")
@@ -178,7 +180,7 @@ fun SupplierInwardFirestoreStatusBanner(
                             text = "Synced Live: ${syncState.invoiceNumber} (+${syncState.totalCrates} crates • Batch: ${syncState.batchSummary})",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = ForestGreen,
+                            color = ArokyaGreenAccent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
@@ -191,7 +193,7 @@ fun SupplierInwardFirestoreStatusBanner(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Saved locally: ${syncState.invoiceNumber} (+${syncState.totalCrates} crates • Batch: ${syncState.batchSummary}). Sign in above to push to Firestore.",
+                            text = "Saved locally: ${syncState.invoiceNumber} (+${syncState.totalCrates} crates • Batch: ${syncState.batchSummary}). Queued for automatic Firestore & Apps Script sync.",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AlertAmber,
@@ -347,7 +349,7 @@ fun SupplierInwardPurchaseFormCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("inward_entry_form_card"),
-        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        colors = CardDefaults.cardColors(containerColor = CardSurface),
         border = BorderStroke(1.dp, HairlineBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(16.dp)
@@ -567,7 +569,7 @@ fun SupplierInwardPurchaseFormCard(
                 ExposedDropdownMenu(
                     expanded = productDropdownExpanded,
                     onDismissRequest = { productDropdownExpanded = false },
-                    containerColor = PureWhite
+                    containerColor = CardSurface
                 ) {
                     visibleProducts.forEach { prod ->
                         DropdownMenuItem(
@@ -631,7 +633,7 @@ fun SupplierInwardPurchaseFormCard(
                         DropdownMenu(
                             expanded = categoryUpdateMenuExpanded,
                             onDismissRequest = { categoryUpdateMenuExpanded = false },
-                            containerColor = PureWhite
+                            containerColor = CardSurface
                         ) {
                             allCategoryOptions.forEach { catName ->
                                 DropdownMenuItem(

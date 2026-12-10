@@ -77,6 +77,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenLight
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
@@ -1109,7 +1110,7 @@ private fun StockMovementLedgerRow(
     }
 
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         border = BorderStroke(1.dp, HairlineBorder),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier

@@ -59,6 +59,7 @@ import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -122,7 +123,7 @@ fun ManageProductVariantsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(

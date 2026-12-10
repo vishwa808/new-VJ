@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +49,7 @@ import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleStatusPill
 import com.example.ui.components.CategoryManagementDialog
 import com.example.ui.components.ManageProductVariantsDialog
+import com.example.ui.components.ResponsiveTwoPaneRow
 import com.example.ui.ProductBatchPriceUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,17 +94,21 @@ import com.example.data.model.ProductEntity
 import com.example.ui.AgencyViewModel
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.theme.WarmOffWhite
+import com.example.ui.theme.agencyColors
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.util.AppSoundEffectManager
 import java.util.Locale
 
@@ -233,14 +239,15 @@ fun AdminInventoryScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmOffWhite)
+            .background(MaterialTheme.colorScheme.background)
+            .imePadding()
             .testTag("admin_inventory_screen"),
         contentPadding = PaddingValues(bottom = 48.dp)
     ) {
         // Top Header
         item {
             Surface(
-                color = ForestGreen,
+                color = MaterialTheme.agencyColors.topBarContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -274,11 +281,14 @@ fun AdminInventoryScreen(
                                     text = "INVENTORY & PRICING GRID",
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = PureWhite
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 AppleStatusPill(
-                                    text = "ADMIN ONLY",
+                                    text = "ADMIN",
                                     containerColor = AlertAmberBg,
                                     contentColor = AlertAmber
                                 )
@@ -286,7 +296,9 @@ fun AdminInventoryScreen(
                             Text(
                                 text = "Arokya Cold Store • Tray & Unit Rates • MRP • Live Update",
                                 fontSize = 11.sp,
-                                color = SoftSage
+                                color = LightSoftSage,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -307,7 +319,7 @@ fun AdminInventoryScreen(
                                 Icon(
                                     Icons.Outlined.CloudSync,
                                     contentDescription = "Sync status",
-                                    tint = if (isLiveSynced) SoftSage else AlertAmber,
+                                    tint = if (isLiveSynced) LightSoftSage else AlertAmber,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -319,7 +331,9 @@ fun AdminInventoryScreen(
                                     },
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isLiveSynced) PureWhite else AlertAmber
+                                    color = if (isLiveSynced) PureWhite else AlertAmber,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -327,49 +341,82 @@ fun AdminInventoryScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Aggregate Summary KPI Cards
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            color = ForestGreenDark,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("TOTAL COLD STOCK", fontSize = 10.sp, color = SoftSage, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    "$totalCratesStock Crates",
-                                    style = TabularAmountStyle,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = PureWhite
-                                )
-                                Text("${products.size} Arokya Products", fontSize = 10.5.sp, color = PureWhite.copy(alpha = 0.78f))
+                    // Aggregate Summary KPI Cards (wraps cleanly on narrow screens < 360dp)
+                    ResponsiveTwoPaneRow(
+                        spacing = 10.dp,
+                        first = { cardMod ->
+                            Surface(
+                                color = ForestGreenDark,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = cardMod
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = "TOTAL COLD STOCK",
+                                        fontSize = 10.sp,
+                                        color = LightSoftSage,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "$totalCratesStock Crates",
+                                        style = TabularAmountStyle,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PureWhite,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${products.size} Arokya Products",
+                                        fontSize = 10.5.sp,
+                                        color = PureWhite.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        },
+                        second = { cardMod ->
+                            Surface(
+                                color = ForestGreenDark,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = cardMod
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = "STOCK VALUATION",
+                                        fontSize = 10.sp,
+                                        color = LightSoftSage,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "₹${"%,.0f".format(totalStockValuation)}",
+                                        style = TabularAmountStyle,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PureWhite,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Factory Purchase Cost Basis",
+                                        fontSize = 10.5.sp,
+                                        color = PureWhite.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
-
-                        Surface(
-                            color = ForestGreenDark,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("STOCK VALUATION", fontSize = 10.sp, color = SoftSage, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    "₹${"%,.0f".format(totalStockValuation)}",
-                                    style = TabularAmountStyle,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = PureWhite
-                                )
-                                Text("Factory Purchase Cost Basis", fontSize = 10.5.sp, color = PureWhite.copy(alpha = 0.78f))
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -377,8 +424,8 @@ fun AdminInventoryScreen(
         // Live Update Notice Banner
         item {
             Surface(
-                color = SoftSage,
-                border = BorderStroke(1.dp, HairlineBorder),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -391,7 +438,7 @@ fun AdminInventoryScreen(
                     Icon(
                         Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = ForestGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -399,7 +446,7 @@ fun AdminInventoryScreen(
                         text = "Immediate Live Update Active: Editing and saving any tray, pouch, or MRP rate immediately updates all new shop delivery bills across all 4 delivery devices.",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = ForestGreenDark
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -483,7 +530,7 @@ fun AdminInventoryScreen(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = ForestGreen,
                                 selectedLabelColor = PureWhite,
-                                containerColor = PureWhite,
+                                containerColor = CardSurface,
                                 labelColor = PrimaryInk
                             ),
                             border = FilterChipDefaults.filterChipBorder(
@@ -530,7 +577,7 @@ fun AdminInventoryScreen(
                             showCategoryManagerDialog = true
                         },
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = PureWhite,
+                            containerColor = CardSurface,
                             contentColor = ForestGreen
                         ),
                         border = BorderStroke(1.dp, HairlineBorder),
@@ -727,12 +774,12 @@ fun AdminInventoryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("PRODUCT / SKU", fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = PureWhite, modifier = Modifier.width(170.dp))
-                                Text("PURCHASE RATE\n(₹/Crate)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = SoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(115.dp))
+                                Text("PURCHASE RATE\n(₹/Crate)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = LightSoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(115.dp))
                                 Text("RETAILER RATE\n(₹/Crate)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = PureWhite, textAlign = TextAlign.Center, modifier = Modifier.width(115.dp))
                                 Text("SINGLE POUCH\n(₹/Unit)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = PureWhite, textAlign = TextAlign.Center, modifier = Modifier.width(115.dp))
                                 Text("MRP PRICE\n(₹/Crate)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = PureWhite, textAlign = TextAlign.Center, modifier = Modifier.width(115.dp))
-                                Text("RETAILER\nMARGIN", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = SoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(90.dp))
-                                Text("AGENCY\nMARGIN", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = SoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(90.dp))
+                                Text("RETAILER\nMARGIN", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = LightSoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(90.dp))
+                                Text("AGENCY\nMARGIN", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = LightSoftSage, textAlign = TextAlign.Center, modifier = Modifier.width(90.dp))
                                 Text("COLD STOCK\n(Inward + / -)", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = PureWhite, textAlign = TextAlign.Center, modifier = Modifier.width(168.dp))
                                 Text("ACTION", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = PureWhite, textAlign = TextAlign.Center, modifier = Modifier.width(128.dp))
                             }
@@ -975,7 +1022,7 @@ fun AdminInventoryScreen(
                                 editingProductModal = product
                             },
                             border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.4f)),
-                            colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = ForestGreen),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = CardSurface, contentColor = ForestGreen),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
@@ -1025,7 +1072,7 @@ fun AdminInventoryScreen(
 
         AlertDialog(
             onDismissRequest = { editingProductModal = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Column {
@@ -1395,7 +1442,7 @@ fun AdminInventoryScreen(
     pendingDeleteProduct?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteProduct = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.testTag("confirm_delete_product_dialog"),
             title = {
@@ -1546,7 +1593,7 @@ private fun AdminInventoryGridRow(
                 DropdownMenu(
                     expanded = isCategoryDropdownOpen,
                     onDismissRequest = { onToggleCategoryDropdown(false) },
-                    containerColor = PureWhite
+                    containerColor = CardSurface
                 ) {
                     assignableCategories.forEach { catName ->
                         DropdownMenuItem(

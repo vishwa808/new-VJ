@@ -66,6 +66,7 @@ import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.util.AppSoundEffectManager
@@ -540,7 +541,7 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
 
         AlertDialog(
             onDismissRequest = { editingProduct = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppleIconBadge(icon = Icons.Outlined.Edit, badgeSize = 36.dp, iconSize = 18.dp)
@@ -619,7 +620,7 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
 
         AlertDialog(
             onDismissRequest = { restockingProduct = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Text("Adjust Arokya Crate Stock", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = PrimaryInk)
             },

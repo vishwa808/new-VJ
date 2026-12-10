@@ -57,6 +57,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -231,7 +232,7 @@ fun StockAlertDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Column {

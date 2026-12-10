@@ -85,6 +85,8 @@ import com.example.data.service.OpenStreetMapService
 import com.example.data.service.RouteStopEstimate
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
+import com.example.ui.theme.ArokyaGreenAccent
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
@@ -571,7 +573,7 @@ fun RetailerOsmMapPinCard(
 
             if (searchResults.isNotEmpty()) {
                 Surface(
-                    color = PureWhite,
+                    color = CardSurface,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, HairlineBorder),
                     modifier = Modifier.fillMaxWidth()
@@ -593,7 +595,7 @@ fun RetailerOsmMapPinCard(
                                 Icon(
                                     imageVector = Icons.Outlined.LocationOn,
                                     contentDescription = null,
-                                    tint = ForestGreen,
+                                    tint = ArokyaGreenAccent,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))

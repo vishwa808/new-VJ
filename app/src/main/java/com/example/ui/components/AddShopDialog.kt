@@ -74,6 +74,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -282,7 +283,7 @@ fun AddShopDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -445,7 +446,7 @@ fun AddShopDialog(
                             aiSuggestion?.let { sug ->
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
-                                    color = PureWhite,
+                                    color = CardSurface,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, HairlineBorder),
                                     modifier = Modifier.fillMaxWidth()
@@ -455,7 +456,7 @@ fun AddShopDialog(
                                             text = "Business Insight",
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 11.5.sp,
-                                            color = ForestGreen
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
                                             text = "• Category: ${sug.shopCategory} | Est. Demand: ~${sug.estimatedDailyCrates} crates/day",

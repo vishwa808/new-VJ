@@ -65,6 +65,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -132,7 +133,7 @@ fun ProductQuantityTypeSelectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(
@@ -482,7 +483,7 @@ fun ProductQuantityTypeSelectionDialog(
                             enabled = quantity > 1,
                             modifier = Modifier
                                 .size(48.dp)
-                                .background(PureWhite, CircleShape)
+                                .background(CardSurface, CircleShape)
                                 .border(1.dp, HairlineBorder, CircleShape)
                         ) {
                             Icon(Icons.Outlined.Remove, contentDescription = "Decrease", tint = ForestGreen)

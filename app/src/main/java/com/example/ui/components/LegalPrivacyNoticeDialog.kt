@@ -38,6 +38,7 @@ import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.WarmOffWhite
@@ -55,7 +56,7 @@ fun LegalPrivacyNoticeDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("legal_privacy_notice_dialog"),
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(20.dp),
         icon = {
             AppleIconBadge(

@@ -92,6 +92,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -324,7 +325,7 @@ fun CustomerOrdersScreenContent(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = ForestGreen,
                                 selectedLabelColor = PureWhite,
-                                containerColor = PureWhite,
+                                containerColor = CardSurface,
                                 labelColor = PrimaryInk
                             ),
                             border = FilterChipDefaults.filterChipBorder(
@@ -350,7 +351,7 @@ fun CustomerOrdersScreenContent(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = ForestGreen,
                                     selectedLabelColor = PureWhite,
-                                    containerColor = PureWhite,
+                                    containerColor = CardSurface,
                                     labelColor = PrimaryInk
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
@@ -667,7 +668,7 @@ private fun CreateCustomerOrderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.testTag("dialog_create_customer_order"),
         title = {

@@ -93,6 +93,7 @@ import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.ForestGreenLight
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
@@ -699,7 +700,7 @@ private fun SelectedDayTooltipCard(
                             "₹${String.format(Locale.getDefault(), "%,.0f", day.totalRevenue)}"
                         },
                         style = TabularAmountStyle.copy(fontSize = 17.sp),
-                        color = SoftSage
+                        color = LightSoftSage
                     )
                     Text(
                         text = if (metricMode == SalesMetricMode.VOLUME_CRATES) {

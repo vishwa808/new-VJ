@@ -80,6 +80,7 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -295,7 +296,7 @@ fun InwardPurchaseScreen(
                                     showAddSupplierDialog = true
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
+                                    containerColor = CardSurface,
                                     contentColor = ForestGreen
                                 ),
                                 border = BorderStroke(1.dp, HairlineBorder),
@@ -335,7 +336,7 @@ fun InwardPurchaseScreen(
                         ExposedDropdownMenu(
                             expanded = supplierDropdownExpanded,
                             onDismissRequest = { supplierDropdownExpanded = false },
-                            containerColor = PureWhite
+                            containerColor = CardSurface
                         ) {
                             suppliers.forEach { sup ->
                                 DropdownMenuItem(
@@ -477,7 +478,7 @@ fun InwardPurchaseScreen(
                                         context.startActivity(intent)
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = PureWhite,
+                                        containerColor = CardSurface,
                                         contentColor = ForestGreen
                                     ),
                                     border = BorderStroke(1.dp, HairlineBorder),
@@ -643,7 +644,7 @@ fun InwardPurchaseScreen(
 
         AlertDialog(
             onDismissRequest = { showAddSupplierDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text("Register Arokya Dairy Supplier", fontWeight = FontWeight.SemiBold, color = PrimaryInk)
@@ -814,7 +815,7 @@ fun InwardPurchaseScreen(
 
         AlertDialog(
             onDismissRequest = { showSettleCreditDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text("Settle Supplier Credit", fontWeight = FontWeight.SemiBold, color = PrimaryInk)

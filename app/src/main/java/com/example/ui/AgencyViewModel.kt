@@ -831,31 +831,45 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            LiveSyncStatusRegistry.SyncStatusStateFlow.collect { fgsState ->
+            LiveSyncStatusRegistry.distinctUiStatusFlow.collect { fgsState ->
                 if (fgsState.isForegroundServiceRunning) {
                     firestoreSyncManager.repoProductsSnapshotActive = fgsState.productsListenerActive
                     firestoreSyncManager.repoOrdersSnapshotActive = fgsState.ordersListenerActive
                     firestoreSyncManager.serviceShopsSnapshotActive = fgsState.retailersListenerActive
-                    if (fgsState.lastHeartbeatAtMs > 0L) {
+                    if (fgsState.lastHeartbeatAtMs > 0L && _lastRealtimePing.value != fgsState.lastHeartbeatAtMs) {
                         _lastRealtimePing.value = fgsState.lastHeartbeatAtMs
                     }
                     val fgsOnline = fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED ||
                         fgsState.activeCoreListenerCount > 0
-                    _isFirestoreConnected.value = fgsOnline || firestoreSyncManager.isConnected
-                    _liveSnapshotStatus.value = _liveSnapshotStatus.value.copy(
+                    val nextConnected = fgsOnline || firestoreSyncManager.isConnected
+                    if (_isFirestoreConnected.value != nextConnected) {
+                        _isFirestoreConnected.value = nextConnected
+                    }
+                    val curSnap = _liveSnapshotStatus.value
+                    val nextSnap = curSnap.copy(
                         ordersLive = fgsState.ordersListenerActive || repoOrdersSnapshotJob?.isActive == true,
                         productsLive = fgsState.productsListenerActive || repoProductsSnapshotJob?.isActive == true,
-                        lastOrdersSnapshotAtMs = maxOf(_liveSnapshotStatus.value.lastOrdersSnapshotAtMs, fgsState.lastHeartbeatAtMs),
-                        lastProductsSnapshotAtMs = maxOf(_liveSnapshotStatus.value.lastProductsSnapshotAtMs, fgsState.lastHeartbeatAtMs)
+                        lastOrdersSnapshotAtMs = maxOf(curSnap.lastOrdersSnapshotAtMs, fgsState.lastHeartbeatAtMs),
+                        lastProductsSnapshotAtMs = maxOf(curSnap.lastProductsSnapshotAtMs, fgsState.lastHeartbeatAtMs)
                     )
-                    _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
-                        isOrdersListenerActive = firestoreSyncManager.isOrdersListening
-                    )
-                    _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                    if (nextSnap != curSnap) {
+                        _liveSnapshotStatus.value = nextSnap
+                    }
+                    val curAlert = _adminLiveOrderAlertState.value
+                    if (curAlert.isOrdersListenerActive != firestoreSyncManager.isOrdersListening) {
+                        _adminLiveOrderAlertState.value = curAlert.copy(
+                            isOrdersListenerActive = firestoreSyncManager.isOrdersListening
+                        )
+                    }
+                    val curWatchdog = _cloudWatchdogState.value
+                    val nextWatchdog = curWatchdog.copy(
                         isHeartbeatActive = true,
                         activeListenerCount = firestoreSyncManager.activeListenerCount,
-                        lastHeartbeatAtMs = maxOf(_cloudWatchdogState.value.lastHeartbeatAtMs, fgsState.lastHeartbeatAtMs)
+                        lastHeartbeatAtMs = maxOf(curWatchdog.lastHeartbeatAtMs, fgsState.lastHeartbeatAtMs)
                     )
+                    if (nextWatchdog != curWatchdog) {
+                        _cloudWatchdogState.value = nextWatchdog
+                    }
                 }
             }
         }

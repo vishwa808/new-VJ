@@ -53,10 +53,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
+import com.example.ui.theme.ArokyaGreenAccent
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.LightCrimsonError
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
@@ -99,7 +102,7 @@ fun ReportExportDialog(
                 .padding(vertical = 16.dp)
                 .testTag("report_export_dialog"),
             shape = RoundedCornerShape(20.dp),
-            color = PureWhite,
+            color = CardSurface,
             border = BorderStroke(1.dp, HairlineBorder),
             tonalElevation = 0.dp
         ) {
@@ -120,7 +123,7 @@ fun ReportExportDialog(
                                 text = "VJ AGENCY",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ForestGreen,
+                                color = ArokyaGreenAccent,
                                 letterSpacing = 1.sp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -128,7 +131,7 @@ fun ReportExportDialog(
                             AppleStatusPill(
                                 text = if (isAdmin) "ADMIN • ALL RECORDS" else "STAFF • ROUTE SCOPE",
                                 containerColor = SoftSage,
-                                contentColor = ForestGreen
+                                contentColor = ArokyaGreenAccent
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -167,7 +170,7 @@ fun ReportExportDialog(
                     text = "SELECT EXPORT FORMAT",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = ForestGreen,
+                    color = ArokyaGreenAccent,
                     letterSpacing = 0.5.sp
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -198,7 +201,7 @@ fun ReportExportDialog(
                         fileExt = ".csv",
                         description = "Spreadsheet with UTF-8 BOM, formulas & column alignments.",
                         icon = Icons.Outlined.TableChart,
-                        accentColor = ForestGreen,
+                        accentColor = ArokyaGreenAccent,
                         accentContainer = SoftSage,
                         isSelected = selectedFormat == ReportFormat.EXCEL,
                         modifier = Modifier
@@ -332,7 +335,7 @@ fun ReportExportDialog(
                             .testTag("confirm_export_share_btn"),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selectedFormat == ReportFormat.PDF) CrimsonError else ForestGreen,
+                            containerColor = if (selectedFormat == ReportFormat.PDF) LightCrimsonError else ForestGreen,
                             contentColor = PureWhite
                         )
                     ) {

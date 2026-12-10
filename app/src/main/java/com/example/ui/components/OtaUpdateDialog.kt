@@ -47,6 +47,8 @@ import com.example.data.update.OtaReleaseInfo
 import com.example.data.update.OtaUpdateUiState
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.ArokyaGreenAccent
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
@@ -94,7 +96,7 @@ fun OtaUpdateDialog(
         )
     ) {
         Surface(
-            color = PureWhite,
+            color = CardSurface,
             shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, HairlineBorder),
             tonalElevation = 0.dp,
@@ -113,9 +115,9 @@ fun OtaUpdateDialog(
             ) {
                 val (badgeBg, badgeTint, badgeIcon) = when (uiState) {
                     is OtaUpdateUiState.PermissionRequired -> Triple(AlertAmberBg, AlertAmber, Icons.Outlined.Security)
-                    is OtaUpdateUiState.ReadyToInstall -> Triple(SoftSage, ForestGreen, Icons.Outlined.CheckCircle)
+                    is OtaUpdateUiState.ReadyToInstall -> Triple(SoftSage, ArokyaGreenAccent, Icons.Outlined.CheckCircle)
                     is OtaUpdateUiState.Failed -> Triple(CrimsonErrorBg, CrimsonError, Icons.Outlined.SystemUpdate)
-                    else -> Triple(SoftSage, ForestGreen, Icons.Outlined.SystemUpdate)
+                    else -> Triple(SoftSage, ArokyaGreenAccent, Icons.Outlined.SystemUpdate)
                 }
 
                 Box(
@@ -154,7 +156,7 @@ fun OtaUpdateDialog(
                         text = "v$installedVersionName ($installedVersionCode)  →  ${releaseInfo.displayVersionLabel} (${releaseInfo.latestVersionCode})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForestGreen,
+                        color = ArokyaGreenAccent,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
@@ -248,7 +250,7 @@ fun OtaUpdateDialog(
                             if (uiState.totalBytes > 0L) {
                                 LinearProgressIndicator(
                                     progress = { (uiState.progressPercent / 100f).coerceIn(0f, 1f) },
-                                    color = ForestGreen,
+                                    color = ArokyaGreenAccent,
                                     trackColor = SoftSage,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -257,7 +259,7 @@ fun OtaUpdateDialog(
                                 )
                             } else {
                                 LinearProgressIndicator(
-                                    color = ForestGreen,
+                                    color = ArokyaGreenAccent,
                                     trackColor = SoftSage,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -279,7 +281,7 @@ fun OtaUpdateDialog(
                                     },
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = ForestGreen
+                                    color = ArokyaGreenAccent
                                 )
                                 if (uiState.totalBytes > 0L) {
                                     Text(

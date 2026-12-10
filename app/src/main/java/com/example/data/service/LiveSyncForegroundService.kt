@@ -52,6 +52,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -108,6 +110,18 @@ class LiveSyncForegroundService : Service() {
 
     @Volatile
     private var pendingOutboxCount: Int = 0
+
+    @Volatile
+    private var lastRetryEmitElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastHealthyHeartbeatEmitElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastNotifiedStatus: LiveSyncHealthStatus? = null
+
+    @Volatile
+    private var lastNotifiedPendingCount: Int = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -283,6 +297,7 @@ class LiveSyncForegroundService : Service() {
         scopeObserverJob?.cancel()
         scopeObserverJob = serviceScope.launch {
             LiveSyncStatusRegistry.scopeConfig
+                .distinctUntilChanged { old, new -> old.scopeKey == new.scopeKey }
                 .collect { config ->
                     val nextKey = config.scopeKey
                     if (nextKey != lastScopeKey) {
@@ -296,19 +311,21 @@ class LiveSyncForegroundService : Service() {
     private fun startOutboxQueueObserver() {
         outboxObserverJob?.cancel()
         outboxObserverJob = serviceScope.launch {
-            database.syncOutboxDao().getAllOutboxEventsFlow().collect { events ->
-                val pending = events.count { it.status == "PENDING" || it.status == "RETRY" }
-                val previousPending = pendingOutboxCount
-                pendingOutboxCount = pending
-                updateSyncState(
-                    reason = if (pending > 0) "OUTBOX_PENDING($pending)" else "OUTBOX_CLEAR",
-                    pingHealthy = isPingHealthy,
-                    reconnecting = isReconnectingNow
-                )
-                if (pending > 0 && (pending > previousPending || previousPending == 0) && networkMonitor.isOnline.value) {
-                    scheduleOutboxFlush(reason = "ROOM_OUTBOX_CHANGED")
+            database.syncOutboxDao().getAllOutboxEventsFlow()
+                .map { events -> events.count { it.status == "PENDING" || it.status == "RETRY" } }
+                .distinctUntilChanged()
+                .collect { pending ->
+                    val previousPending = pendingOutboxCount
+                    pendingOutboxCount = pending
+                    updateSyncState(
+                        reason = if (pending > 0) "OUTBOX_PENDING($pending)" else "OUTBOX_CLEAR",
+                        pingHealthy = isPingHealthy,
+                        reconnecting = isReconnectingNow
+                    )
+                    if (pending > 0 && (pending > previousPending || previousPending == 0) && networkMonitor.isOnline.value) {
+                        scheduleOutboxFlush(reason = "ROOM_OUTBOX_CHANGED")
+                    }
                 }
-            }
         }
     }
 
@@ -378,33 +395,53 @@ class LiveSyncForegroundService : Service() {
                 flushOutboxNow(reason = "HEARTBEAT_FLUSH")
             }
 
-            LiveSyncStatusRegistry.updateState { current ->
-                val status = LiveSyncStatusRegistry.resolveStatus(
-                    isNetworkOnline = true,
-                    pendingOutboxCount = pendingOutboxCount,
-                    isPingHealthy = true,
-                    isReconnecting = false,
-                    hasActiveListeners = areAllCoreListenersBound()
-                )
-                current.copy(
-                    status = status,
-                    pendingOutboxCount = pendingOutboxCount,
-                    isForegroundServiceRunning = true,
-                    isNetworkOnline = true,
-                    networkTransport = networkMonitor.transportLabel.value,
-                    isFirebaseConfigured = true,
-                    isFirebaseAuthenticated = true,
-                    productsListenerActive = productsListenerReg != null,
-                    ordersListenerActive = ordersListenerReg != null,
-                    retailersListenerActive = retailersListenerReg != null,
-                    lastHeartbeatAtMs = System.currentTimeMillis(),
-                    lastPingLatencyMs = latencyMs,
-                    heartbeatCount = current.heartbeatCount + 1L,
-                    lastSyncTriggerReason = "HEARTBEAT_15S_OK",
-                    lastError = null
-                )
+            val resolvedStatus = LiveSyncStatusRegistry.resolveStatus(
+                isNetworkOnline = true,
+                pendingOutboxCount = pendingOutboxCount,
+                isPingHealthy = true,
+                isReconnecting = false,
+                hasActiveListeners = areAllCoreListenersBound()
+            )
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val prevState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+            val transportNow = networkMonitor.transportLabel.value
+            val prodActive = productsListenerReg != null
+            val ordersActive = ordersListenerReg != null
+            val retailersActive = retailersListenerReg != null
+            val materialStateChanged = prevState.status != resolvedStatus ||
+                prevState.pendingOutboxCount != pendingOutboxCount ||
+                !prevState.isForegroundServiceRunning ||
+                !prevState.isNetworkOnline ||
+                prevState.networkTransport != transportNow ||
+                prevState.productsListenerActive != prodActive ||
+                prevState.ordersListenerActive != ordersActive ||
+                prevState.retailersListenerActive != retailersActive ||
+                prevState.lastError != null ||
+                prevState.heartbeatCount == 0L
+
+            if (materialStateChanged || (nowElapsed - lastHealthyHeartbeatEmitElapsedMs) >= HEARTBEAT_TELEMETRY_THROTTLE_MS) {
+                lastHealthyHeartbeatEmitElapsedMs = nowElapsed
+                LiveSyncStatusRegistry.updateState { current ->
+                    current.copy(
+                        status = resolvedStatus,
+                        pendingOutboxCount = pendingOutboxCount,
+                        isForegroundServiceRunning = true,
+                        isNetworkOnline = true,
+                        networkTransport = transportNow,
+                        isFirebaseConfigured = true,
+                        isFirebaseAuthenticated = true,
+                        productsListenerActive = prodActive,
+                        ordersListenerActive = ordersActive,
+                        retailersListenerActive = retailersActive,
+                        lastHeartbeatAtMs = System.currentTimeMillis(),
+                        lastPingLatencyMs = latencyMs,
+                        heartbeatCount = current.heartbeatCount + 1L,
+                        lastSyncTriggerReason = "HEARTBEAT_15S_OK",
+                        lastError = null
+                    )
+                }
+                refreshForegroundNotification()
             }
-            refreshForegroundNotification()
         } catch (timeout: TimeoutCancellationException) {
             Log.w(TAG, "15s heartbeat ping timed out (> ${PING_TIMEOUT_MS}ms) — force reinitializing listeners")
             handleHeartbeatFailureAndReconnect("PING_TIMEOUT_4S", timeout)
@@ -419,17 +456,24 @@ class LiveSyncForegroundService : Service() {
     private suspend fun handleHeartbeatFailureAndReconnect(reason: String, error: Throwable) {
         isPingHealthy = false
         isReconnectingNow = true
-        LiveSyncStatusRegistry.updateState { current ->
-            current.copy(
-                status = LiveSyncHealthStatus.RECONNECTING,
-                reconnectCount = current.reconnectCount + 1L,
-                heartbeatCount = current.heartbeatCount + 1L,
-                lastHeartbeatAtMs = System.currentTimeMillis(),
-                lastSyncTriggerReason = reason,
-                lastError = error.localizedMessage ?: reason
-            )
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val prevState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+        val shouldEmitRetry = prevState.status != LiveSyncHealthStatus.RECONNECTING ||
+            (nowElapsed - lastRetryEmitElapsedMs) >= RETRY_STATUS_DEBOUNCE_MS
+        if (shouldEmitRetry) {
+            lastRetryEmitElapsedMs = nowElapsed
+            LiveSyncStatusRegistry.updateState { current ->
+                current.copy(
+                    status = LiveSyncHealthStatus.RECONNECTING,
+                    reconnectCount = current.reconnectCount + 1L,
+                    heartbeatCount = current.heartbeatCount + 1L,
+                    lastHeartbeatAtMs = System.currentTimeMillis(),
+                    lastSyncTriggerReason = reason,
+                    lastError = error.localizedMessage ?: reason
+                )
+            }
+            refreshForegroundNotification()
         }
-        refreshForegroundNotification()
         reinitializeCloudSync(reason = reason, forceReconnectNetwork = true)
     }
 
@@ -818,6 +862,23 @@ class LiveSyncForegroundService : Service() {
             hasActiveListeners = if (firebaseReady) hasCore else true
         )
 
+        val prodActive = productsListenerReg != null
+        val ordersActive = ordersListenerReg != null
+        val retailersActive = retailersListenerReg != null
+        val prev = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+        val hasMaterialChange = prev.status != resolvedStatus ||
+            prev.pendingOutboxCount != pendingOutboxCount ||
+            !prev.isForegroundServiceRunning ||
+            prev.isNetworkOnline != online ||
+            prev.networkTransport != transport ||
+            prev.isFirebaseConfigured != firebaseReady ||
+            prev.productsListenerActive != prodActive ||
+            prev.ordersListenerActive != ordersActive ||
+            prev.retailersListenerActive != retailersActive ||
+            prev.lastError != error
+
+        if (!hasMaterialChange) return
+
         LiveSyncStatusRegistry.updateState { current ->
             current.copy(
                 status = resolvedStatus,
@@ -827,9 +888,9 @@ class LiveSyncForegroundService : Service() {
                 networkTransport = transport,
                 isFirebaseConfigured = firebaseReady,
                 isFirebaseAuthenticated = firebaseReady,
-                productsListenerActive = productsListenerReg != null,
-                ordersListenerActive = ordersListenerReg != null,
-                retailersListenerActive = retailersListenerReg != null,
+                productsListenerActive = prodActive,
+                ordersListenerActive = ordersActive,
+                retailersListenerActive = retailersActive,
                 lastSyncTriggerReason = reason,
                 lastError = error
             )
@@ -878,6 +939,11 @@ class LiveSyncForegroundService : Service() {
     private fun refreshForegroundNotification() {
         runCatching {
             val state = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+            if (state.status == lastNotifiedStatus && state.pendingOutboxCount == lastNotifiedPendingCount) {
+                return
+            }
+            lastNotifiedStatus = state.status
+            lastNotifiedPendingCount = state.pendingOutboxCount
             val nm = getSystemService(NotificationManager::class.java) ?: return
             nm.notify(NOTIFICATION_ID, buildNotification(state.pendingOutboxCount, state.status))
         }
@@ -923,6 +989,8 @@ class LiveSyncForegroundService : Service() {
         const val NOTIFICATION_TITLE = "VJ Agency · Live Sync Active"
         const val HEARTBEAT_INTERVAL_MS = 15_000L
         const val PING_TIMEOUT_MS = 4_000L
+        private const val HEARTBEAT_TELEMETRY_THROTTLE_MS = 60_000L
+        private const val RETRY_STATUS_DEBOUNCE_MS = 15_000L
 
         const val ACTION_START_LIVE_SYNC = "com.example.action.START_LIVE_SYNC_FGS"
         const val ACTION_FORCE_RECONNECT_AND_FLUSH = "com.example.action.FORCE_RECONNECT_LIVE_SYNC_FGS"

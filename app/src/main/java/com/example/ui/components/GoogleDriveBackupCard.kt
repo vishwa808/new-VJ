@@ -60,6 +60,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -126,7 +127,7 @@ fun GoogleDriveBackupCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("card_google_drive_backup"),
-        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        colors = CardDefaults.cardColors(containerColor = CardSurface),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, if (isConnected) ForestGreen.copy(alpha = 0.35f) else HairlineBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -434,7 +435,7 @@ fun GoogleDriveBackupCard(
                                     enabled = !isBusy,
                                     border = BorderStroke(1.dp, HairlineBorder),
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = PureWhite,
+                                        containerColor = CardSurface,
                                         contentColor = ForestGreen
                                     ),
                                     shape = RoundedCornerShape(10.dp),
@@ -477,7 +478,7 @@ fun GoogleDriveBackupCard(
     pendingRestoreRevision?.let { rev ->
         AlertDialog(
             onDismissRequest = { pendingRestoreRevision = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             icon = {
                 AppleIconBadge(
@@ -537,7 +538,7 @@ fun GoogleDriveBackupCard(
     pendingDeleteRevision?.let { rev ->
         AlertDialog(
             onDismissRequest = { pendingDeleteRevision = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             icon = {
                 AppleIconBadge(

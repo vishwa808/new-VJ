@@ -104,6 +104,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -145,7 +146,7 @@ fun AdminHubScreen(
     ) {
         PrimaryScrollableTabRow(
             selectedTabIndex = selectedSubTab,
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             contentColor = ForestGreen,
             edgePadding = 12.dp,
             indicator = {
@@ -424,7 +425,7 @@ fun ArokyaPurchasesTab(
 
         AlertDialog(
             onDismissRequest = { showInwardDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text("Supplier Inward Purchases", fontWeight = FontWeight.SemiBold, color = PrimaryInk)
@@ -445,7 +446,7 @@ fun ArokyaPurchasesTab(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                         )
-                        ExposedDropdownMenu(expanded = supExpanded, onDismissRequest = { supExpanded = false }, containerColor = PureWhite) {
+                        ExposedDropdownMenu(expanded = supExpanded, onDismissRequest = { supExpanded = false }, containerColor = CardSurface) {
                             suppliers.forEach { s ->
                                 DropdownMenuItem(text = { Text(s.name) }, onClick = { selectedSupplier = s; supExpanded = false })
                             }
@@ -474,7 +475,7 @@ fun ArokyaPurchasesTab(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                         )
-                        ExposedDropdownMenu(expanded = prodExpanded, onDismissRequest = { prodExpanded = false }, containerColor = PureWhite) {
+                        ExposedDropdownMenu(expanded = prodExpanded, onDismissRequest = { prodExpanded = false }, containerColor = CardSurface) {
                             products.forEach { p ->
                                 DropdownMenuItem(text = { Text("${p.name} - ${p.unit}") }, onClick = { selectedProduct = p; prodExpanded = false })
                             }
@@ -665,7 +666,7 @@ fun ArokyaReportsTab(
                 }
             } else {
                 AppleCard(
-                    containerColor = PureWhite,
+                    containerColor = CardSurface,
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = 16.dp
                 ) {
@@ -763,7 +764,7 @@ fun ArokyaReportsTab(
                             activeReportPayload = ReportGeneratorEngine.buildProductCatalogReportPayload(products, currentUser)
                             showExportDialog = true
                         },
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = ForestGreen),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = CardSurface, contentColor = ForestGreen),
                         border = BorderStroke(1.dp, HairlineBorder),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -1064,7 +1065,7 @@ fun SyncBackupTab(
 
                     OutlinedButton(
                         onClick = { viewModel.backupToGoogleDriveNow() },
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = ForestGreen),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = CardSurface, contentColor = ForestGreen),
                         border = BorderStroke(1.dp, HairlineBorder),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -1318,7 +1319,7 @@ fun AdminRetailersAndExpansionTab(
         // Gemini AI Growth Advisor Card
         item {
             AppleCard(
-                containerColor = PureWhite,
+                containerColor = CardSurface,
                 borderColor = ForestGreen.copy(alpha = 0.28f),
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = 16.dp
@@ -1459,7 +1460,7 @@ fun AdminRetailersAndExpansionTab(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = ForestGreen,
                                 selectedLabelColor = PureWhite,
-                                containerColor = PureWhite,
+                                containerColor = CardSurface,
                                 labelColor = PrimaryInk
                             ),
                             border = FilterChipDefaults.filterChipBorder(

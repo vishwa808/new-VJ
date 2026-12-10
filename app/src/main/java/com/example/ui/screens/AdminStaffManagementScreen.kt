@@ -81,6 +81,7 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -403,7 +404,7 @@ fun AdminStaffManagementScreen(
                             shape = RoundedCornerShape(10.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = PureWhite,
+                                containerColor = CardSurface,
                                 contentColor = ForestGreen
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -510,7 +511,7 @@ fun AdminStaffManagementScreen(
 
         AlertDialog(
             onDismissRequest = { showAddEmployeeDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppleIconBadge(icon = Icons.Outlined.PersonAdd, badgeSize = 36.dp, iconSize = 18.dp)
@@ -674,7 +675,7 @@ fun AdminStaffManagementScreen(
 
         AlertDialog(
             onDismissRequest = { employeeToEditEmail = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppleIconBadge(icon = Icons.Outlined.Email, badgeSize = 36.dp, iconSize = 18.dp)
@@ -803,7 +804,7 @@ fun AdminStaffManagementScreen(
     employeeToDelete?.let { staff ->
         AlertDialog(
             onDismissRequest = { employeeToDelete = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             icon = {
                 AppleIconBadge(
                     icon = Icons.Outlined.Warning,

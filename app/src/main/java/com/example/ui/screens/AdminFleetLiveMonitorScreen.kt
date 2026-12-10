@@ -90,6 +90,8 @@ import com.example.ui.theme.KpiNumberMediumStyle
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
+import com.example.ui.theme.CardSurface
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.SoftSage
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.theme.WarmOffWhite
@@ -214,7 +216,7 @@ fun AdminFleetLiveMonitorScreen(
         ) {
             // Top KPI Strip + Filters Panel
             Surface(
-                color = PureWhite,
+                color = CardSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -432,7 +434,7 @@ fun AdminFleetLiveMonitorScreen(
                                     showCustomDateDialog = true
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
+                                    containerColor = CardSurface,
                                     contentColor = ForestGreen
                                 ),
                                 border = BorderStroke(1.dp, HairlineBorder),
@@ -453,7 +455,7 @@ fun AdminFleetLiveMonitorScreen(
             // 4-Section Mobile Tab Bar
             PrimaryTabRow(
                 selectedTabIndex = selectedTab.ordinal,
-                containerColor = PureWhite,
+                containerColor = CardSurface,
                 contentColor = ForestGreen,
                 indicator = {
                     TabRowDefaults.PrimaryIndicator(
@@ -652,7 +654,7 @@ fun AdminFleetLiveMonitorScreen(
         }
         AlertDialog(
             onDismissRequest = { showCustomDateDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = { Text("Filter by Date", fontWeight = FontWeight.SemiBold, color = PrimaryInk) },
             text = {
@@ -723,7 +725,7 @@ fun AdminFleetLiveMonitorScreen(
         var adminNote by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { closingToVerify = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(20.dp),
             title = { Text("Verify Cash Handover", fontWeight = FontWeight.SemiBold, color = PrimaryInk) },
             text = {
@@ -1031,13 +1033,13 @@ private fun GrandDailyCashBanner(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = SoftSage, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = LightSoftSage, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "GRAND DAILY CASH TOTAL",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = SoftSage
+                        color = LightSoftSage
                     )
                 }
                 Text(

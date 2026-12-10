@@ -86,6 +86,7 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -891,7 +892,7 @@ fun CashCollectionScreen(
     if (showReceiptDialog && lastCreatedReceiptNumber != null) {
         AlertDialog(
             onDismissRequest = { showReceiptDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {

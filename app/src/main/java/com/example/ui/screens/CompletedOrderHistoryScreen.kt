@@ -101,6 +101,7 @@ import com.example.ui.theme.ForestGreenLight
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -848,7 +849,7 @@ fun CompletedOrderHistoryContent(
         }
         AlertDialog(
             onDismissRequest = { exportedCsv = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.testTag("completed_orders_csv_share_dialog"),
             title = {

@@ -14,9 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Granular connection status for each active cloud sync channel.
@@ -50,7 +52,7 @@ data class DatabaseConnectionHealth(
     val latencyMs: Long? = null,
     val endpoint: String = "",
     val detailMessage: String = "",
-    val lastCheckedAt: Long = System.currentTimeMillis(),
+    val lastCheckedAt: Long = 0L,
     val isAdminManagedBridge: Boolean = false
 ) {
     val isOnline: Boolean get() = status == ConnectionHealthStatus.CONNECTED
@@ -311,7 +313,7 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
                     } else {
                         "Folder '${state.folder.folderName}' ready"
                     },
-                    lastCheckedAt = state.lastBackupAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    lastCheckedAt = state.lastBackupAt.takeIf { it > 0L } ?: 0L
                 )
                 is GoogleDriveBackupState.Connecting -> DatabaseConnectionHealth(
                     id = "google_drive",
@@ -515,7 +517,7 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
             googleDriveState = cloud.driveState,
             isAdminSession = cloud.isAdminSession
         )
-    }.stateIn(
+    }.distinctUntilChanged().stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = computeClusterStatus(
@@ -541,9 +543,14 @@ class DatabaseStatusViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun updateFirestoreStatus(isConnected: Boolean, latencyMs: Long? = null) {
-        _firestoreConnected.value = isConnected
+        if (_firestoreConnected.value != isConnected) {
+            _firestoreConnected.value = isConnected
+        }
         if (latencyMs != null && latencyMs > 0L) {
-            _firestoreLatencyMs.value = latencyMs
+            val prev = _firestoreLatencyMs.value
+            if (prev == null || abs(prev - latencyMs) >= 25L) {
+                _firestoreLatencyMs.value = latencyMs
+            }
         }
     }
 

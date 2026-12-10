@@ -2,12 +2,14 @@ package com.example.data.service
 
 import com.example.data.model.OrderEntity
 import com.example.data.model.ProductVariantEntity
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import java.util.Collections
 
@@ -106,6 +108,22 @@ object LiveSyncStatusRegistry {
     @Suppress("PropertyName")
     val SyncStatusStateFlow: StateFlow<LiveSyncTelemetryState> = _syncStatusStateFlow.asStateFlow()
 
+    /**
+     * Deduplicated UI-facing sync status stream that ignores noisy heartbeat counters,
+     * timestamps, and retry reasons so background heartbeats never trigger full-screen
+     * Compose recompositions.
+     */
+    val distinctUiStatusFlow: Flow<LiveSyncTelemetryState> = _syncStatusStateFlow
+        .distinctUntilChanged { old, new ->
+            old.status == new.status &&
+                old.pendingOutboxCount == new.pendingOutboxCount &&
+                old.isForegroundServiceRunning == new.isForegroundServiceRunning &&
+                old.isNetworkOnline == new.isNetworkOnline &&
+                old.productsListenerActive == new.productsListenerActive &&
+                old.ordersListenerActive == new.ordersListenerActive &&
+                old.retailersListenerActive == new.retailersListenerActive
+        }
+
     private val _scopeConfig = MutableStateFlow(LiveSyncScopeConfig())
     val scopeConfig: StateFlow<LiveSyncScopeConfig> = _scopeConfig.asStateFlow()
 
@@ -133,7 +151,10 @@ object LiveSyncStatusRegistry {
     }
 
     fun updateState(transform: (LiveSyncTelemetryState) -> LiveSyncTelemetryState) {
-        _syncStatusStateFlow.update(transform)
+        _syncStatusStateFlow.update { current ->
+            val next = transform(current)
+            if (next == current) current else next
+        }
     }
 
     fun resolveStatus(

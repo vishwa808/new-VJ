@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -76,11 +77,15 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.LightAlertAmberBg
+import com.example.ui.theme.LightCrimsonErrorBg
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
 import com.example.ui.theme.WarmOffWhite
+import com.example.ui.theme.agencyColors
 import com.example.util.BatteryOptimizationHelper
 
 /**
@@ -250,10 +255,10 @@ private fun HeaderHeartbeatStatusBar(
     )
 
     val dotColor = when {
-        snapshot.isProbingNow -> SoftSage
-        !snapshot.networkOnline -> CrimsonErrorBg
-        snapshot.isServiceRunning && snapshot.firebase.status == CloudServiceProbeStatus.ONLINE -> SoftSage
-        snapshot.isServiceRunning -> AlertAmberBg
+        snapshot.isProbingNow -> LightSoftSage
+        !snapshot.networkOnline -> LightCrimsonErrorBg
+        snapshot.isServiceRunning && snapshot.firebase.status == CloudServiceProbeStatus.ONLINE -> LightSoftSage
+        snapshot.isServiceRunning -> LightAlertAmberBg
         else -> PureWhite.copy(alpha = 0.7f)
     }
 
@@ -337,13 +342,13 @@ private fun HeaderStatusBadge(
 ) {
     val (dotColor, statusTextColor, borderColor, bgColor) = when (paletteKind) {
         HeaderNodeStatus.ONLINE -> HeaderBadgeColors(
-            dot = SoftSage,
-            text = SoftSage,
+            dot = LightSoftSage,
+            text = LightSoftSage,
             border = PureWhite.copy(alpha = 0.25f),
             bg = ForestGreenDark.copy(alpha = 0.55f)
         )
         HeaderNodeStatus.ADMIN_SYNCED -> HeaderBadgeColors(
-            dot = SoftSage,
+            dot = LightSoftSage,
             text = PureWhite,
             border = PureWhite.copy(alpha = 0.28f),
             bg = ForestGreenDark.copy(alpha = 0.65f)
@@ -355,15 +360,15 @@ private fun HeaderStatusBadge(
             bg = ForestGreenDark.copy(alpha = 0.45f)
         )
         HeaderNodeStatus.OFFLINE -> HeaderBadgeColors(
-            dot = CrimsonErrorBg,
-            text = CrimsonErrorBg,
-            border = CrimsonErrorBg.copy(alpha = 0.45f),
-            bg = CrimsonError.copy(alpha = 0.45f)
+            dot = LightCrimsonErrorBg,
+            text = LightCrimsonErrorBg,
+            border = LightCrimsonErrorBg.copy(alpha = 0.45f),
+            bg = Color(0xFFB91C1C).copy(alpha = 0.55f)
         )
         HeaderNodeStatus.SETUP -> HeaderBadgeColors(
-            dot = AlertAmberBg,
-            text = AlertAmberBg,
-            border = AlertAmberBg.copy(alpha = 0.35f),
+            dot = LightAlertAmberBg,
+            text = LightAlertAmberBg,
+            border = LightAlertAmberBg.copy(alpha = 0.35f),
             bg = ForestGreenDark.copy(alpha = 0.35f)
         )
     }
@@ -461,15 +466,15 @@ fun CompactTopBarSyncDot(
     val effectivePending = maxOf(pendingSyncCount, liveSyncState.pendingOutboxCount)
     val dotColor = when {
         liveSyncState.isForegroundServiceRunning -> when {
-            effectivePending > 0 || lowStockAlertCount > 0 -> AlertAmberBg
-            liveSyncState.status == LiveSyncHealthStatus.LIVE_SYNCED -> SoftSage
+            effectivePending > 0 || lowStockAlertCount > 0 -> LightAlertAmberBg
+            liveSyncState.status == LiveSyncHealthStatus.LIVE_SYNCED -> Color(0xFF86EFAC)
             liveSyncState.status == LiveSyncHealthStatus.OFFLINE_QUEUE ||
-                liveSyncState.status == LiveSyncHealthStatus.RECONNECTING -> AlertAmberBg
-            else -> SoftSage
+                liveSyncState.status == LiveSyncHealthStatus.RECONNECTING -> LightAlertAmberBg
+            else -> Color(0xFF86EFAC)
         }
-        statuses.firestore == HeaderNodeStatus.OFFLINE -> CrimsonErrorBg
-        effectivePending > 0 || lowStockAlertCount > 0 || statuses.firestore == HeaderNodeStatus.SYNCING -> AlertAmberBg
-        else -> SoftSage
+        statuses.firestore == HeaderNodeStatus.OFFLINE -> LightCrimsonErrorBg
+        effectivePending > 0 || lowStockAlertCount > 0 || statuses.firestore == HeaderNodeStatus.SYNCING -> LightAlertAmberBg
+        else -> Color(0xFF86EFAC)
     }
     val totalAlerts = effectivePending + lowStockAlertCount
     val statusDesc = if (liveSyncState.isForegroundServiceRunning) {
@@ -541,7 +546,7 @@ fun SyncStatusModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PureWhite,
+        containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("sync_status_modal_sheet")
     ) {
         Column(
@@ -685,7 +690,7 @@ fun SyncStatusModalSheet(
                         onDismiss()
                         onOpenStockAlerts()
                     },
-                    border = BorderStroke(1.dp, HairlineBorder),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -696,14 +701,14 @@ fun SyncStatusModalSheet(
                         imageVector = Icons.Outlined.NotificationsActive,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = if (lowStockAlertCount > 0) CrimsonError else ForestGreen
+                        tint = if (lowStockAlertCount > 0) CrimsonError else MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (lowStockAlertCount > 0) "Stock ($lowStockAlertCount)" else "Stock Alerts",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (lowStockAlertCount > 0) CrimsonError else PrimaryInk,
+                        color = if (lowStockAlertCount > 0) CrimsonError else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -905,8 +910,8 @@ fun KeepLiveSyncAlwaysActiveCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 AppleStatusPill(
                     text = if (isExempt) "UNRESTRICTED" else "ACTION",
-                    containerColor = if (isExempt) SoftSage else PureWhite,
-                    contentColor = if (isExempt) ForestGreen else AlertAmber,
+                    containerColor = if (isExempt) SoftSage else MaterialTheme.colorScheme.surface,
+                    contentColor = if (isExempt) MaterialTheme.colorScheme.primary else AlertAmber,
                     modifier = Modifier.testTag(if (isExempt) "badge_battery_unrestricted" else "badge_battery_restricted")
                 )
             }

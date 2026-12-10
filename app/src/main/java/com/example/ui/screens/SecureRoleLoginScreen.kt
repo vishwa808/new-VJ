@@ -97,9 +97,14 @@ import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.ThemeModeSegmentedControl
+import com.example.ui.theme.ThemePreferenceManager
 import com.example.ui.theme.WarmOffWhite
 import com.example.util.AppSoundEffectManager
 
@@ -162,6 +167,8 @@ fun SecureRoleLoginScreen(
     var showDeviceRecoveryDialog by remember { mutableStateOf(false) }
     var showLegalPrivacyDialog by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
     val currentSelectedRole = if (selectedRoleIndex == 0) UserRole.STAFF else UserRole.ADMIN
 
     LaunchedEffect(selectedRoleIndex, matchedEmployee?.id, firebaseAuthRoleState.role, lastRememberedStaffId) {
@@ -180,7 +187,7 @@ fun SecureRoleLoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmOffWhite)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .displayCutoutPadding()
             .navigationBarsPadding()
@@ -210,13 +217,13 @@ fun SecureRoleLoginScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                     contentDescription = "Back to Store",
-                    tint = PrimaryInk
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
 
             Surface(
-                color = SoftSage,
-                border = BorderStroke(1.dp, HairlineBorder),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.testTag("login_cloud_status_badge")
             ) {
@@ -227,7 +234,7 @@ fun SecureRoleLoginScreen(
                     Icon(
                         imageVector = Icons.Outlined.CloudDone,
                         contentDescription = null,
-                        tint = ForestGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -235,9 +242,10 @@ fun SecureRoleLoginScreen(
                         text = if (isFirebaseCloudSignedIn) "Cloud Live" else "Instant PIN + Live Sync",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForestGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -245,9 +253,19 @@ fun SecureRoleLoginScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        ThemeModeSegmentedControl(
+            selectedMode = currentThemeMode,
+            onModeSelected = { mode -> ThemePreferenceManager.setThemeMode(context, mode) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         Surface(
-            color = SoftSage,
-            border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.2f)),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
             shape = RoundedCornerShape(999.dp),
             modifier = Modifier.testTag("role_selection_eyebrow")
         ) {
@@ -256,7 +274,7 @@ fun SecureRoleLoginScreen(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp,
-                color = ForestGreen,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
         }
@@ -786,7 +804,7 @@ fun SecureRoleLoginScreen(
     if (showDeviceRecoveryDialog) {
         AlertDialog(
             onDismissRequest = { showDeviceRecoveryDialog = false },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             icon = {
                 AppleIconBadge(icon = Icons.Outlined.Devices)

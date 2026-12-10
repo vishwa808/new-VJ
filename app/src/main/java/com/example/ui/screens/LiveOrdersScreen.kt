@@ -57,6 +57,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
@@ -106,7 +107,10 @@ import com.example.ui.theme.KpiNumberMediumStyle
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
+import com.example.ui.theme.CardSurface
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.SoftSage
+import com.example.ui.theme.agencyColors
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.theme.WarmOffWhite
 import com.example.util.AppSoundEffectManager
@@ -236,7 +240,7 @@ fun LiveOrdersScreen(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
-                            color = SoftSage,
+                            color = LightSoftSage,
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(10.dp)
@@ -305,7 +309,7 @@ fun LiveOrdersScreen(
                         Icon(
                             imageVector = Icons.Outlined.TableChart,
                             contentDescription = "Sync with Google Sheets",
-                            tint = SoftSage,
+                            tint = LightSoftSage,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
@@ -317,7 +321,9 @@ fun LiveOrdersScreen(
                             },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = SoftSage
+                            color = LightSoftSage,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -341,7 +347,7 @@ fun LiveOrdersScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ForestGreen,
+                    containerColor = MaterialTheme.agencyColors.topBarContainer,
                     titleContentColor = PureWhite
                 )
             )
@@ -369,7 +375,7 @@ fun LiveOrdersScreen(
                         Icon(
                             imageVector = Icons.Outlined.Bolt,
                             contentDescription = null,
-                            tint = SoftSage,
+                            tint = LightSoftSage,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -515,7 +521,7 @@ fun LiveOrdersScreen(
 
             PrimaryScrollableTabRow(
                 selectedTabIndex = selectedTabIndex,
-                containerColor = PureWhite,
+                containerColor = CardSurface,
                 contentColor = ForestGreen,
                 edgePadding = 16.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -585,7 +591,7 @@ fun LiveOrdersScreen(
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
+                                    containerColor = CardSurface,
                                     contentColor = ForestGreen
                                 ),
                                 modifier = Modifier.heightIn(min = 48.dp)
@@ -970,7 +976,7 @@ private fun LiveOrderItemCard(
                     viewModel.resendOrderWhatsApp(order, context)
                 },
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = PureWhite,
+                    containerColor = CardSurface,
                     contentColor = ForestGreen
                 ),
                 border = BorderStroke(1.dp, ForestGreen),
@@ -989,7 +995,7 @@ private fun LiveOrderItemCard(
             OutlinedButton(
                 onClick = onPrintReceipt,
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = PureWhite,
+                    containerColor = CardSurface,
                     contentColor = PrimaryInk
                 ),
                 border = BorderStroke(1.dp, HairlineBorder),
@@ -1040,7 +1046,7 @@ private fun LiveOrderDetailDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PureWhite,
+        containerColor = CardSurface,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),

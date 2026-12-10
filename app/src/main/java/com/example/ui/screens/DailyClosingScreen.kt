@@ -92,6 +92,8 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
 import com.example.ui.theme.TabularAmountStyle
+import androidx.compose.material3.MaterialTheme
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.WarmOffWhite
 import com.example.util.ReportGeneratorEngine
 import com.example.util.WhatsAppHelper
@@ -174,25 +176,25 @@ fun DailyClosingScreen(
     val requiresVarianceReason = abs(variance) >= 1.0
     val isVarianceReasonValid = !requiresVarianceReason || notes.trim().length >= 8
 
-    Column(modifier = Modifier.fillMaxSize().background(WarmOffWhite)) {
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         PrimaryTabRow(
             selectedTabIndex = selectedClosingTab,
-            containerColor = PureWhite,
-            contentColor = ForestGreen,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary,
             indicator = {
                 TabRowDefaults.PrimaryIndicator(
                     modifier = Modifier.tabIndicatorOffset(selectedClosingTab),
-                    color = ForestGreen,
+                    color = MaterialTheme.colorScheme.primary,
                     height = 2.5.dp
                 )
             },
-            divider = { HorizontalDivider(thickness = 1.dp, color = HairlineBorder) }
+            divider = { HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline) }
         ) {
             Tab(
                 selected = selectedClosingTab == 0,
                 onClick = { selectedClosingTab = 0 },
-                selectedContentColor = ForestGreen,
-                unselectedContentColor = SecondaryMuted,
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 text = {
                     Text(
                         "Cash Count & Lock",
@@ -869,7 +871,7 @@ fun DailyClosingScreen(
     closingPendingAdminPin?.let { pending ->
         AlertDialog(
             onDismissRequest = { closingPendingAdminPin = null },
-            containerColor = PureWhite,
+            containerColor = CardSurface,
             shape = RoundedCornerShape(16.dp),
             icon = {
                 AppleIconBadge(icon = Icons.Outlined.VerifiedUser)
