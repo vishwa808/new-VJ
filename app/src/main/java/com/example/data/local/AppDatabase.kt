@@ -916,17 +916,6 @@ fun getArokyaCategories(): List<ArokyaCategoryEntity> {
             isAvailable = true
         ),
         ArokyaCategoryEntity(
-            id = "CAT-VJ-PANEER",
-            name = "Paneer",
-            startingPrice = 1320.00,
-            priceRange = "₹1,320 / tray",
-            imageUrl = "https://images.unsplash.com/photo-1631452180519-c014fe946bc7",
-            description = "Fresh 200G Paneer blocks packed 12 pieces per tray.",
-            productCount = 1,
-            displayOrder = 3,
-            isAvailable = true
-        ),
-        ArokyaCategoryEntity(
             id = "CAT-VJ-BUTTERMILK",
             name = "Buttermilk",
             startingPrice = 108.00,
@@ -934,6 +923,17 @@ fun getArokyaCategories(): List<ArokyaCategoryEntity> {
             imageUrl = "https://images.unsplash.com/photo-1628088062854-d1870b4553da",
             description = "140ML Jeera Butter Milk (12/tray) and 180ML Butter Milk (61/tray).",
             productCount = 2,
+            displayOrder = 3,
+            isAvailable = true
+        ),
+        ArokyaCategoryEntity(
+            id = "CAT-VJ-PANEER",
+            name = "Paneer",
+            startingPrice = 1320.00,
+            priceRange = "₹1,320 / tray",
+            imageUrl = "https://images.unsplash.com/photo-1631452180519-c014fe946bc7",
+            description = "Fresh 200G Paneer blocks packed 12 pieces per tray.",
+            productCount = 1,
             displayOrder = 4,
             isAvailable = true
         )

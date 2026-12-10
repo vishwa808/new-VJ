@@ -17,21 +17,18 @@ class ExampleUnitTest {
     @Test
     fun verifyFranchiseUsersSetup() {
         val users = com.example.data.local.getFranchiseUsers()
-        assertEquals(6, users.size)
+        assertEquals(3, users.size)
 
         val admins = users.filter { it.role == com.example.data.model.UserRole.ADMIN }
         val staff = users.filter { it.role == com.example.data.model.UserRole.STAFF }
 
         assertEquals(2, admins.size)
-        assertEquals(4, staff.size)
+        assertEquals(1, staff.size)
 
-        assertTrue(admins.any { it.id == "USR-ADMIN-01" })
-        assertTrue(admins.any { it.id == "USR-ADMIN-02" })
+        assertTrue(admins.any { it.id == "USR-ADMIN-01" && it.name == "Vijay Antony07" })
+        assertTrue(admins.any { it.id == "USR-ADMIN-02" && it.name == "Vishwa Muthulingam" })
 
-        assertTrue(staff.any { it.id == "USR-STAFF-01" && it.route.contains("Line 1") })
-        assertTrue(staff.any { it.id == "USR-STAFF-02" && it.route.contains("Line 2") })
-        assertTrue(staff.any { it.id == "USR-STAFF-03" && it.route.contains("Line 3") })
-        assertTrue(staff.any { it.id == "USR-STAFF-04" && it.route.contains("Line 4") })
+        assertTrue(staff.any { it.id == "USR-STAFF-01" && it.name == "Vijay" && it.route.contains("Line 1") })
     }
 
     @Test
@@ -239,8 +236,8 @@ class ExampleUnitTest {
         assertNotNull(coAdmin)
         assertEquals(com.example.data.model.UserRole.ADMIN, admin1?.role)
         assertEquals(com.example.data.model.UserRole.ADMIN, coAdmin?.role)
-        assertEquals("1234", admin1?.pin)
-        assertEquals("1234", coAdmin?.pin)
+        assertEquals("7707", admin1?.pin)
+        assertEquals("7777", coAdmin?.pin)
 
         // 2. Both terminals (VJ-ADMIN-01 and VJ-ADMIN-02) are registered as admin consoles
         val terminals = com.example.util.DeviceSecurityManager.AUTHORIZED_TERMINALS

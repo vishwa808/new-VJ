@@ -57,6 +57,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.data.model.ProductEntity
 import com.example.data.model.UserRole
 import com.example.ui.AgencyViewModel
+import com.example.ui.components.AdminProductEditorDialog
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.CategoryManagementDialog
 import com.example.ui.components.ManageProductVariantsDialog
@@ -102,7 +103,12 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
     }
 
     val categories = remember(roomCategories, products) {
-        (listOf("All") + roomCategories.map { it.name } + products.flatMap { it.categoryList }).distinct()
+        (listOf("All", "Milk", "Curd", "Buttermilk", "Paneer") +
+            roomCategories.map { it.name } +
+            products.flatMap { it.categoryList })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 
     val filteredProducts = remember(products, selectedCategory, searchQuery) {
@@ -360,12 +366,17 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Retail MRP", fontSize = 11.sp, color = com.example.ui.theme.SecondaryMuted)
+                            Text("Customer MRP", fontSize = 11.sp, color = com.example.ui.theme.SecondaryMuted)
                             Text(
                                 "₹${String.format(Locale.US, "%.2f", product.mrp)}",
                                 style = com.example.ui.theme.TabularAmountStyle,
                                 fontSize = 14.sp,
                                 color = com.example.ui.theme.PrimaryInk
+                            )
+                            Text(
+                                text = "₹${String.format(Locale.US, "%.2f", product.pieceMrp)}/pc",
+                                fontSize = 10.5.sp,
+                                color = com.example.ui.theme.SecondaryMuted
                             )
                         }
                         Column {
@@ -451,16 +462,22 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                                 Text(
-                                    text = "VJ Dairy Cost: ₹${String.format(Locale.US, "%.2f", product.purchaseCost)} / crate",
+                                    text = "Purchase Cost: ₹${String.format(Locale.US, "%.2f", product.purchaseRateTray)}/T (₹${String.format(Locale.US, "%.2f", product.purchaseRateSingle)}/pc)",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = com.example.ui.theme.PrimaryInk
                                 )
                                 Text(
-                                    text = "VJ Margin: ₹${String.format(Locale.US, "%.2f", product.agencyMarginPerUnit)} (${String.format(Locale.US, "%.1f", product.agencyMarginPercentage)}%)",
+                                    text = "Profit (Retailer): ₹${String.format(Locale.US, "%.2f", product.profitFromRetailerPerTray)}/T (${String.format(Locale.US, "%.1f", product.agencyMarginPercentage)}%)",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = com.example.ui.theme.ForestGreen
+                                )
+                                Text(
+                                    text = "Profit (Customer MRP): ₹${String.format(Locale.US, "%.2f", product.profitFromCustomerPerTray)}/T",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = com.example.ui.theme.AlertAmber
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
@@ -498,7 +515,7 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
                                     ) {
                                         Icon(androidx.compose.material.icons.Icons.Outlined.Edit, contentDescription = null, tint = com.example.ui.theme.PureWhite, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("VJ Price", fontSize = 11.sp, color = com.example.ui.theme.PureWhite, fontWeight = FontWeight.SemiBold)
+                                        Text("Edit Rates", fontSize = 11.sp, color = com.example.ui.theme.PureWhite, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -534,82 +551,26 @@ fun ProductCatalogScreen(viewModel: AgencyViewModel) {
         }
     }
 
-    // Admin Edit Selling Price Dialog
+    // Admin Full Product Editor Dialog (MRP, Retailer Rate, Purchase Rate, Tray Count & auto-recalculated margins)
     editingProduct?.let { product ->
-        var newPriceStr by remember { mutableStateOf(product.sellingPrice.toString()) }
-        var errorMessage by remember { mutableStateOf<String?>(null) }
-
-        AlertDialog(
-            onDismissRequest = { editingProduct = null },
-            containerColor = CardSurface,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppleIconBadge(icon = Icons.Outlined.Edit, badgeSize = 36.dp, iconSize = 18.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text("Update VJ Selling Price", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = PrimaryInk)
-                }
-            },
-            text = {
-                Column {
-                    Text(
-                        text = product.name,
-                        fontWeight = FontWeight.SemiBold,
-                        color = PrimaryInk
-                    )
-                    Text(
-                        text = "Packing: ${product.unit} | MRP: ₹${product.mrp} | Current VJ Rate: ₹${product.sellingPrice}",
-                        fontSize = 12.sp,
-                        color = SecondaryMuted
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = newPriceStr,
-                        onValueChange = {
-                            newPriceStr = it
-                            errorMessage = null
-                        },
-                        label = { Text("New VJ Selling Price per Crate (₹) *") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = AgencyInputDefaults.inputColors(),
-                        modifier = Modifier.fillMaxWidth().testTag("new_price_input")
-                    )
-                    errorMessage?.let {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(it, color = CrimsonError, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val parsed = newPriceStr.toDoubleOrNull()
-                        if (parsed == null || parsed <= 0) {
-                            errorMessage = "Please enter a valid price greater than 0"
-                        } else if (parsed > product.mrp) {
-                            errorMessage = "Selling price cannot exceed MRP (₹${product.mrp})"
-                        } else {
-                            viewModel.updateSellingPrice(product.id, parsed)
-                            editingProduct = null
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("save_price_btn")
-                ) {
-                    Text("Save New Price", color = PureWhite, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { editingProduct = null },
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Cancel", color = PrimaryInk)
-                }
+        AdminProductEditorDialog(
+            existingProduct = product,
+            availableCategories = categories,
+            onDismiss = { editingProduct = null },
+            onSave = { name, sku, category, packSize, trayCount, mrpTray, sellingPriceTray, purchaseCostTray, stockQty ->
+                viewModel.updateProductFullDetails(
+                    productId = product.id,
+                    name = name,
+                    sku = sku,
+                    category = category,
+                    packSize = packSize,
+                    trayCount = trayCount,
+                    mrpTray = mrpTray,
+                    sellingPriceTray = sellingPriceTray,
+                    purchaseCostTray = purchaseCostTray,
+                    stockQty = stockQty
+                )
+                editingProduct = null
             }
         )
     }

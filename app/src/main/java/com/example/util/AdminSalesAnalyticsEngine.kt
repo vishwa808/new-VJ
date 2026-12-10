@@ -10,12 +10,47 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToLong
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 enum class SalesAnalyticsPeriod(val label: String) {
     DAILY("Daily"),
     WEEKLY("Weekly"),
     MONTHLY("Monthly"),
     ALL_TIME("All Time")
+}
+
+fun getDynamicGreeting(): String {
+    val now = java.time.LocalTime.now()
+    val totalMins = now.hour * 60 + now.minute
+    return when {
+        totalMins in 300..719 -> "Good morning"     // 05:00 to 11:59
+        totalMins in 720..1019 -> "Good afternoon"  // 12:00 to 16:59
+        totalMins in 1020..1259 -> "Good evening"   // 17:00 to 20:59
+        else -> "Good night"                          // 21:00 to 04:59
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun rememberDynamicGreeting(): String {
+    var greeting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(getDynamicGreeting()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                greeting = getDynamicGreeting()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            greeting = getDynamicGreeting()
+        }
+    }
+    return greeting
 }
 
 data class CategorySalesBreakdown(

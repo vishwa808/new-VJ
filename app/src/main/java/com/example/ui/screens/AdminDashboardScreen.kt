@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sell
+import com.example.util.rememberDynamicGreeting
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storefront
@@ -404,7 +405,7 @@ fun AdminDashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Good morning.",
+                            text = "${rememberDynamicGreeting()}.",
                             fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
                             color = PrimaryInk,
@@ -1676,7 +1677,7 @@ fun AdminDashboardScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Good morning Admin! Arokya product purchase and retailer prices must be verified or updated before today's delivery lines begin.",
+                        text = "${rememberDynamicGreeting()} Admin! Arokya product purchase and retailer prices must be verified or updated before today's delivery lines begin.",
                         fontSize = 13.sp,
                         color = PrimaryInk
                     )
