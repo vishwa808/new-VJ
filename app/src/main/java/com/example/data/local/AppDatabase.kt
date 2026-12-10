@@ -375,6 +375,8 @@ abstract class AppDatabase : RoomDatabase() {
  * and live stock counts are preserved) and purges any legacy PROD-ARO / PROD-HAT IDs.
  */
 suspend fun ensureCsvCatalogComplete(database: AppDatabase) {
+    reconcileProductionUsers(database)
+
     if (database.productDao().countLegacyProducts() > 0) {
         database.productDao().deleteLegacyProducts()
     }
@@ -395,6 +397,59 @@ suspend fun ensureCsvCatalogComplete(database: AppDatabase) {
     val missingSuppliers = getArokyaSuppliers().filter { it.id !in existingSupIds }
     if (missingSuppliers.isNotEmpty()) {
         database.arokyaSupplierDao().insertSuppliers(missingSuppliers)
+    }
+}
+
+private val LEGACY_DEMO_USER_IDS = setOf("USR-STAFF-02", "USR-STAFF-03", "USR-STAFF-04")
+private val LEGACY_DEMO_USER_NAMES = setOf(
+    "vijay sharma (admin 1)",
+    "vijay sharma",
+    "brother sharma (co-admin)",
+    "brother sharma",
+    "rajesh kumar",
+    "suresh murugan",
+    "vijay anand",
+    "karthik raja",
+    "employee 2"
+)
+
+/**
+ * Ensures ONLY the exact production Admin and Employee accounts exist as defaults,
+ * purging any legacy demo/placeholder accounts from earlier builds while preserving
+ * any custom staff accounts dynamically created by Admin.
+ */
+suspend fun reconcileProductionUsers(database: AppDatabase) {
+    val userDao = database.userDao()
+    val existingUsers = userDao.getAllUsersList()
+    val canonicalUsers = getFranchiseUsers()
+    val canonicalIds = canonicalUsers.map { it.id }.toSet()
+
+    val legacyIdsToDelete = existingUsers
+        .filter { user ->
+            val lowerName = user.name.trim().lowercase()
+            user.id in LEGACY_DEMO_USER_IDS ||
+                (lowerName in LEGACY_DEMO_USER_NAMES && user.id !in canonicalIds)
+        }
+        .map { it.id }
+
+    if (legacyIdsToDelete.isNotEmpty()) {
+        userDao.deleteUsersByIds(legacyIdsToDelete)
+    }
+
+    for (canonical in canonicalUsers) {
+        val existing = existingUsers.firstOrNull { it.id == canonical.id }
+        if (existing == null ||
+            existing.name != canonical.name ||
+            existing.pin != canonical.pin ||
+            existing.role != canonical.role
+        ) {
+            userDao.insertUser(
+                canonical.copy(
+                    email = existing?.email.orEmpty(),
+                    isActive = if (canonical.role == UserRole.ADMIN) true else (existing?.isActive ?: true)
+                )
+            )
+        }
     }
 }
 
@@ -444,21 +499,20 @@ suspend fun seedArokyaCatalogIfEmpty(database: AppDatabase) {
         totalPurchaseCost = 186350.00,
         status = "RECEIVED_AND_STOCKED",
         receivedByAdminId = "USR-ADMIN-01",
-        receivedByAdminName = "Vijay Sharma",
+        receivedByAdminName = "Vijay Antony07",
         notes = "Morning milk van delivery received at cold store (4°C maintained). Crates verified.",
         createdAt = System.currentTimeMillis() - 3600000
     )
     database.arokyaPurchaseDao().insertPurchase(initialPurchase)
 
-    // Ensure 2 Admins and 4 Delivery Staff exist
-    val franchiseUsers = getFranchiseUsers()
-    database.userDao().insertUsers(franchiseUsers)
+    // Ensure exact production Admin and Employee accounts exist
+    reconcileProductionUsers(database)
 
-    // Ensure Line 1, 2, 3, and 4 Retailer shops exist
+    // Ensure Retailer shops exist
     val franchiseShops = getFranchiseShops()
     database.shopDao().insertShops(franchiseShops)
 
-    // Ensure initial Van Inventory exists for the 4 delivery lines
+    // Ensure initial Van Inventory exists for primary delivery route
     seedInitialVanInventoryIfEmpty(database)
 }
 
@@ -466,57 +520,30 @@ fun getFranchiseUsers(): List<UserEntity> {
     return listOf(
         UserEntity(
             id = "USR-ADMIN-01",
-            name = "Vijay Sharma (Admin 1)",
-            phone = "9826011111",
-            pin = "1234",
+            name = "Vijay Antony07",
+            phone = "",
+            pin = "7707",
             role = UserRole.ADMIN,
-            route = "HQ Admin Console 1 (Full Equal Admin Rights)",
+            route = "HQ Admin Console 1",
             deviceId = "VJ-ADMIN-01"
         ),
         UserEntity(
             id = "USR-ADMIN-02",
-            name = "Brother Sharma (Co-Admin)",
-            phone = "9826099999",
-            pin = "1234",
+            name = "Vishwa Muthulingam",
+            phone = "",
+            pin = "7777",
             role = UserRole.ADMIN,
-            route = "HQ Admin Console 2 (Full Equal Admin Rights)",
+            route = "HQ Admin Console 2",
             deviceId = "VJ-ADMIN-02"
         ),
         UserEntity(
             id = "USR-STAFF-01",
-            name = "Rajesh Kumar",
-            phone = "9826022222",
+            name = "Vijay",
+            phone = "",
             pin = "1111",
             role = UserRole.STAFF,
             route = "Line 1: Central Bazaar & Station Beat",
             deviceId = "VJ-LINE-01"
-        ),
-        UserEntity(
-            id = "USR-STAFF-02",
-            name = "Suresh Murugan",
-            phone = "9826033333",
-            pin = "2222",
-            role = UserRole.STAFF,
-            route = "Line 2: North Main Road & High School Beat",
-            deviceId = "VJ-LINE-02"
-        ),
-        UserEntity(
-            id = "USR-STAFF-03",
-            name = "Vijay Anand",
-            phone = "9826044444",
-            pin = "3333",
-            role = UserRole.STAFF,
-            route = "Line 3: South Bypass & Industrial Area Beat",
-            deviceId = "VJ-LINE-03"
-        ),
-        UserEntity(
-            id = "USR-STAFF-04",
-            name = "Karthik Raja",
-            phone = "9826055555",
-            pin = "4444",
-            role = UserRole.STAFF,
-            route = "Line 4: West Ring Road & Suburbs Beat",
-            deviceId = "VJ-LINE-04"
         )
     )
 }
@@ -531,7 +558,7 @@ fun getFranchiseShops(): List<ShopEntity> {
             address = "Shop 14, Main Bazaar, Near Old Bus Stand",
             route = "Line 1: Central Bazaar & Station Beat",
             registeredByStaffId = "USR-STAFF-01",
-            registeredByStaffName = "Rajesh Kumar"
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-002",
@@ -541,7 +568,7 @@ fun getFranchiseShops(): List<ShopEntity> {
             address = "Shop 5, Gandhi Chowk",
             route = "Line 1: Central Bazaar & Station Beat",
             registeredByStaffId = "USR-STAFF-01",
-            registeredByStaffName = "Rajesh Kumar"
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-003",
@@ -550,8 +577,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893034567",
             address = "82 Ring Road, South Extension",
             route = "Line 2: North Main Road & High School Beat",
-            registeredByStaffId = "USR-STAFF-02",
-            registeredByStaffName = "Suresh Murugan"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-004",
@@ -560,8 +587,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893045678",
             address = "Plot 11, Transport Nagar Market",
             route = "Line 2: North Main Road & High School Beat",
-            registeredByStaffId = "USR-STAFF-02",
-            registeredByStaffName = "Suresh Murugan"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-005",
@@ -570,8 +597,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893056789",
             address = "Plot 24, Industrial Estate Main Gate",
             route = "Line 3: South Bypass & Industrial Area Beat",
-            registeredByStaffId = "USR-STAFF-03",
-            registeredByStaffName = "Vijay Anand"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-006",
@@ -580,8 +607,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893067890",
             address = "Shop 9, Toll Plaza Junction, South Bypass",
             route = "Line 3: South Bypass & Industrial Area Beat",
-            registeredByStaffId = "USR-STAFF-03",
-            registeredByStaffName = "Vijay Anand"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-007",
@@ -590,8 +617,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893078901",
             address = "45 West Ring Road, Bypass Corner",
             route = "Line 4: West Ring Road & Suburbs Beat",
-            registeredByStaffId = "USR-STAFF-04",
-            registeredByStaffName = "Karthik Raja"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         ),
         ShopEntity(
             id = "SHP-008",
@@ -600,8 +627,8 @@ fun getFranchiseShops(): List<ShopEntity> {
             phone = "9893089012",
             address = "12 Suburb Junction, West Extension",
             route = "Line 4: West Ring Road & Suburbs Beat",
-            registeredByStaffId = "USR-STAFF-04",
-            registeredByStaffName = "Karthik Raja"
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
         )
     )
 }
@@ -611,7 +638,7 @@ suspend fun seedInitialVanInventoryIfEmpty(database: AppDatabase) {
     if (existingInventory.isEmpty()) {
         val arokyaProducts = getArokyaDairyProducts()
         val initialVanStocks = mutableListOf<com.example.data.model.VanInventoryEntity>()
-        val staffList = listOf("USR-STAFF-01", "USR-STAFF-02", "USR-STAFF-03", "USR-STAFF-04")
+        val staffList = listOf("USR-STAFF-01")
         for (staffId in staffList) {
             for (product in arokyaProducts.take(6)) {
                 initialVanStocks.add(
@@ -631,9 +658,8 @@ suspend fun seedInitialVanInventoryIfEmpty(database: AppDatabase) {
 }
 
 suspend fun populateInitialData(database: AppDatabase) {
-    // 1. Initial Accounts
-    val users = getFranchiseUsers()
-    database.userDao().insertUsers(users)
+    // 1. Initial Production Accounts
+    reconcileProductionUsers(database)
 
     // 2. Initial Retailer Shops
     val shops = getFranchiseShops()
@@ -646,9 +672,9 @@ suspend fun populateInitialData(database: AppDatabase) {
     database.auditLogDao().insertLog(
         AuditLogEntity(
             userId = "USR-ADMIN-01",
-            userName = "Vijay Sharma (Owner)",
+            userName = "Vijay Antony07",
             action = "VJ_AROKYA_SYSTEM_INIT",
-            details = "VJ Arokya Distribution Management System initialized for 6 devices (2 Admin Consoles & 4 Delivery Lines). Exclusively configured for Arokya Dairy products."
+            details = "VJ Agency Distribution Management System initialized with production Admin and Delivery Employee accounts."
         )
     )
 }

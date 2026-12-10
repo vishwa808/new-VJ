@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -75,10 +76,12 @@ import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
+import com.example.ui.theme.ArokyaGreenAccent
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
-import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.SoftSage
@@ -103,6 +106,7 @@ fun DailyCashClosingSummaryView(
         notes: String
     ) -> Unit,
     onGoogleSignedIn: () -> Unit,
+    onExportPdf: ((specificDateStr: String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -239,40 +243,84 @@ fun DailyCashClosingSummaryView(
                         SummaryKpiTile(
                             label = "Net Cash",
                             value = currencyFormat.format(totalNetCash),
-                            valueColor = SoftSage,
+                            valueColor = LightSoftSage,
                             modifier = Modifier.weight(1f)
                         )
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Button(
-                        onClick = { showAddExpenseDialog = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PureWhite,
-                            contentColor = ForestGreen
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag("add_expense_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            tint = ForestGreen,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Log Daily Route Expense",
-                            fontWeight = FontWeight.SemiBold,
-                            color = ForestGreen,
-                            fontSize = 14.sp
-                        )
-                    }
+                    ResponsiveTwoPaneRow(
+                        spacing = 8.dp,
+                        first = { mod ->
+                            Button(
+                                onClick = { showAddExpenseDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PureWhite,
+                                    contentColor = ForestGreen
+                                ),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = mod
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_expense_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    tint = ForestGreen,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Log Expense",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ForestGreen,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        second = { mod ->
+                            if (onExportPdf != null) {
+                                OutlinedButton(
+                                    onClick = { onExportPdf(null) },
+                                    border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.45f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite.copy(alpha = 0.14f),
+                                        contentColor = PureWhite
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = mod
+                                        .heightIn(min = 48.dp)
+                                        .testTag("closing_summary_export_pdf_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PictureAsPdf,
+                                        contentDescription = null,
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Export PDF",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PureWhite,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = mod)
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -387,7 +435,8 @@ fun DailyCashClosingSummaryView(
             items(summaries, key = { it.dateStr }) { summary ->
                 DailyCashClosingSummaryCard(
                     summary = summary,
-                    currencyFormat = currencyFormat
+                    currencyFormat = currencyFormat,
+                    onExportDayPdf = onExportPdf?.let { callback -> { callback(summary.dateStr) } }
                 )
             }
         }
@@ -443,7 +492,8 @@ private fun SummaryKpiTile(
 @Composable
 fun DailyCashClosingSummaryCard(
     summary: DailyCashClosingSummary,
-    currencyFormat: NumberFormat
+    currencyFormat: NumberFormat,
+    onExportDayPdf: (() -> Unit)? = null
 ) {
     var expanded by remember(summary.dateStr) { mutableStateOf(false) }
 
@@ -457,13 +507,16 @@ fun DailyCashClosingSummaryCard(
             .testTag("closing_summary_card_${summary.dateStr}")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Top Row: Date + Closing Lock Status
+            // Top Row: Date + Closing Lock Status + Per-Day PDF Export
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     AppleIconBadge(
                         icon = Icons.Outlined.Payments,
                         badgeSize = 34.dp,
@@ -474,16 +527,35 @@ fun DailyCashClosingSummaryCard(
                         text = summary.dateStr,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
-                        color = PrimaryInk
+                        color = PrimaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                AppleStatusPill(
-                    text = if (summary.isClosed) "LOCKED" else "OPEN DAY",
-                    containerColor = if (summary.isClosed) SoftSage else AlertAmberBg,
-                    contentColor = if (summary.isClosed) ForestGreen else AlertAmber,
-                    icon = if (summary.isClosed) Icons.Outlined.Lock else null
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppleStatusPill(
+                        text = if (summary.isClosed) "LOCKED" else "OPEN DAY",
+                        containerColor = if (summary.isClosed) SoftSage else AlertAmberBg,
+                        contentColor = if (summary.isClosed) ArokyaGreenAccent else AlertAmber,
+                        icon = if (summary.isClosed) Icons.Outlined.Lock else null
+                    )
+                    if (onExportDayPdf != null) {
+                        IconButton(
+                            onClick = onExportDayPdf,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("export_day_pdf_btn_${summary.dateStr}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureAsPdf,
+                                contentDescription = "Export ${summary.dateStr} PDF Report",
+                                tint = ArokyaGreenAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))

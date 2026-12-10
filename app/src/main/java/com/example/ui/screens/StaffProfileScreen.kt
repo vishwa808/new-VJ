@@ -23,10 +23,12 @@ import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +57,7 @@ import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.ApplePrimaryButton
 import com.example.ui.components.AppleStatusPill
+import com.example.ui.components.CashAndRoutePdfExportDialog
 import com.example.ui.components.ReportExportDialog
 import com.example.ui.components.ResponsiveThreeItemStrip
 import com.example.ui.components.ResponsiveTwoPaneRow
@@ -70,6 +73,7 @@ import com.example.ui.theme.SoftSage
 import com.example.ui.theme.ThemePreferenceManager
 import com.example.ui.theme.WarmOffWhite
 import com.example.ui.theme.agencyColors
+import com.example.util.CashAndRouteReportScope
 import com.example.util.ReportGeneratorEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,6 +100,7 @@ fun StaffProfileScreen(
     val myTodayCash = remember(myTodayOrders) { myTodayOrders.sumOf { it.totalAmount } }
     var showUniversalExportDialog by remember { mutableStateOf(false) }
     var activeUniversalReportPayload by remember { mutableStateOf<ReportGeneratorEngine.ReportPayload?>(null) }
+    var showCashRoutePdfDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -266,6 +271,30 @@ fun StaffProfileScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                Button(
+                    onClick = { showCashRoutePdfDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_staff_export_cash_route_pdf")
+                ) {
+                    Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = PureWhite, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Daily Cash Closing & Route PDF",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PureWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 ResponsiveThreeItemStrip(
                     spacing = 8.dp,
                     first = { mod ->
@@ -351,6 +380,57 @@ fun StaffProfileScreen(
             }
         }
 
+        // App Version & In-App OTA Update Check
+        item {
+            val isCheckingUpdate by viewModel.isCheckingOtaUpdate.collectAsStateWithLifecycle()
+            AppleCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppleIconBadge(icon = Icons.Outlined.SystemUpdate, badgeSize = 34.dp, iconSize = 18.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Updates",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
+                            color = PrimaryInk
+                        )
+                        Text(
+                            text = "Installed: v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
+                            fontSize = 11.5.sp,
+                            color = SecondaryMuted
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { viewModel.checkForAppUpdate(force = true) },
+                    enabled = !isCheckingUpdate,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("staff_settings_check_updates_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isCheckingUpdate) "Checking for Updates..." else "Check for Updates",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
         // Log out button
         item {
             ApplePrimaryButton(
@@ -377,6 +457,15 @@ fun StaffProfileScreen(
                 showUniversalExportDialog = false
                 activeUniversalReportPayload = null
             }
+        )
+    }
+
+    if (showCashRoutePdfDialog) {
+        CashAndRoutePdfExportDialog(
+            viewModel = viewModel,
+            initialScope = CashAndRouteReportScope.TODAY,
+            initialRouteFilter = currentUser.route,
+            onDismiss = { showCashRoutePdfDialog = false }
         )
     }
 }

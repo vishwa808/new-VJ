@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
@@ -71,8 +72,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import com.example.ui.components.CashAndRoutePdfExportDialog
 import com.example.ui.components.CategoryManagementDialog
 import com.example.ui.components.ReportExportDialog
+import com.example.util.CashAndRouteReportScope
 import com.example.util.ReportGeneratorEngine
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -257,6 +260,7 @@ fun AdminDashboardScreen(
     var showCategoryManagerDialog by remember { mutableStateOf(false) }
     var showUniversalExportDialog by remember { mutableStateOf(false) }
     var activeUniversalReportPayload by remember { mutableStateOf<ReportGeneratorEngine.ReportPayload?>(null) }
+    var showCashRoutePdfDialog by remember { mutableStateOf(false) }
 
     // Van Stock in Transit aggregates
     val totalTransitTrays = vanInventories.sumOf { it.trayStock }
@@ -878,8 +882,7 @@ fun AdminDashboardScreen(
                 Button(
                     onClick = {
                         AppSoundEffectManager.playClick()
-                        activeUniversalReportPayload = ReportGeneratorEngine.buildOrdersReportPayload(orders, effectiveAdmin)
-                        showUniversalExportDialog = true
+                        showCashRoutePdfDialog = true
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
                     shape = RoundedCornerShape(12.dp),
@@ -888,11 +891,45 @@ fun AdminDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .testTag("btn_admin_export_cash_route_pdf")
+                ) {
+                    Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Daily Cash Closing & Route Summary (PDF)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        activeUniversalReportPayload = ReportGeneratorEngine.buildOrdersReportPayload(orders, effectiveAdmin)
+                        showUniversalExportDialog = true
+                    },
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("btn_export_master_sales_pdf_excel")
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Download Master Sales Report (PDF / Excel)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Download Master Sales Report (PDF / Excel)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1806,6 +1843,15 @@ fun AdminDashboardScreen(
                 showUniversalExportDialog = false
                 activeUniversalReportPayload = null
             }
+        )
+    }
+
+    if (showCashRoutePdfDialog) {
+        CashAndRoutePdfExportDialog(
+            viewModel = viewModel,
+            initialScope = CashAndRouteReportScope.TODAY,
+            initialRouteFilter = "All Lines",
+            onDismiss = { showCashRoutePdfDialog = false }
         )
     }
 }

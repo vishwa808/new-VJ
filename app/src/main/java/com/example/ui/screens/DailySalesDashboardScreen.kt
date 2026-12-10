@@ -41,13 +41,16 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +87,7 @@ import com.example.ui.AgencyViewModel
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.AppleStatusPill
+import com.example.ui.components.CashAndRoutePdfExportDialog
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
 import com.example.ui.theme.CrimsonError
@@ -102,6 +106,7 @@ import com.example.ui.theme.SoftSage
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.theme.WarmOffWhite
 import com.example.util.AppSoundEffectManager
+import com.example.util.CashAndRouteReportScope
 import com.example.util.DailyRouteSalesCalculator
 import com.example.util.DailyRouteSalesPoint
 import java.util.Locale
@@ -150,6 +155,7 @@ fun DailySalesDashboardScreen(
     var chartStyle by remember { mutableStateOf(SalesChartStyle.BAR) }
     var metricMode by remember { mutableStateOf(SalesMetricMode.VOLUME_CRATES) }
     var selectedDayIndex by remember { mutableIntStateOf(6) } // Default to Today (index 6)
+    var showRoutePdfExportDialog by remember { mutableStateOf(false) }
 
     val summary = remember(orders, orderItems, shops, effectiveUser, selectedAdminRoute) {
         DailyRouteSalesCalculator.computeLast7Days(
@@ -232,6 +238,41 @@ fun DailySalesDashboardScreen(
                                 containerColor = PureWhite.copy(alpha = 0.16f),
                                 contentColor = PureWhite,
                                 icon = Icons.Outlined.CalendarMonth
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                AppSoundEffectManager.playClick()
+                                showRoutePdfExportDialog = true
+                            },
+                            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.42f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PureWhite.copy(alpha = 0.14f),
+                                contentColor = PureWhite
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("daily_sales_export_pdf_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureAsPdf,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Export Route & Cash Closing PDF",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -607,6 +648,15 @@ fun DailySalesDashboardScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showRoutePdfExportDialog) {
+        CashAndRoutePdfExportDialog(
+            viewModel = viewModel,
+            initialScope = CashAndRouteReportScope.LAST_7_DAYS,
+            initialRouteFilter = if (isAdminView) selectedAdminRoute else effectiveUser.route,
+            onDismiss = { showRoutePdfExportDialog = false }
+        )
     }
 }
 

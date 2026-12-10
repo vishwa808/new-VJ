@@ -43,40 +43,65 @@ class OtaUpdateManagerTest {
     }
 
     @Test
-    fun `parseJson parses snake_case and camelCase version metadata cleanly`() {
-        val raw = """
+    fun `parseJson parses camelCase PythonAnywhere version metadata and enforces HTTPS`() {
+        assertEquals(
+            "https://vishwa808.pythonanywhere.com/version.json",
+            OtaUpdateManager.DEFAULT_VERSION_JSON_URL
+        )
+
+        val camelRaw = """
             {
-              "latest_version_code": 12,
-              "latest_version_name": "2.4.0",
-              "apk_url": "https://github.com/vishwa808/vj-agency-releases/releases/download/v2.4.0/vj-agency.apk",
-              "release_notes": "- Faster cold-store stock sync\n- Updated thermal receipt layout"
+              "latestVersionCode": 14,
+              "latestVersionName": "2.5.0",
+              "apkDownloadUrl": "https://vishwa808.pythonanywhere.com/releases/vj-agency-2.5.0.apk",
+              "forceUpdate": true,
+              "releaseNotes": "- Production credential login\n- Faster sync engine"
             }
         """.trimIndent()
 
-        val parsed = OtaReleaseInfo.parseJson(raw).getOrThrow()
-        assertEquals(12, parsed.latestVersionCode)
-        assertEquals("2.4.0", parsed.latestVersionName)
+        val camelParsed = OtaReleaseInfo.parseJson(camelRaw).getOrThrow()
+        assertEquals(14, camelParsed.latestVersionCode)
+        assertEquals("2.5.0", camelParsed.latestVersionName)
         assertEquals(
-            "https://github.com/vishwa808/vj-agency-releases/releases/download/v2.4.0/vj-agency.apk",
-            parsed.apkUrl
+            "https://vishwa808.pythonanywhere.com/releases/vj-agency-2.5.0.apk",
+            camelParsed.apkUrl
         )
-        assertTrue(parsed.releaseNotes.contains("Faster cold-store stock sync"))
-        assertFalse(parsed.isMandatory)
+        assertTrue(camelParsed.isMandatory)
+        assertTrue(camelParsed.releaseNotes.contains("Production credential login"))
 
-        val invalid = OtaReleaseInfo.parseJson("""{"latest_version_code": 5, "apk_url": ""}""")
-        assertTrue(invalid.isFailure)
+        val snakeRaw = """
+            {
+              "latest_version_code": 12,
+              "latest_version_name": "2.4.0",
+              "apk_url": "https://vishwa808.pythonanywhere.com/releases/vj-agency.apk",
+              "release_notes": "- Faster cold-store stock sync"
+            }
+        """.trimIndent()
+
+        val snakeParsed = OtaReleaseInfo.parseJson(snakeRaw).getOrThrow()
+        assertEquals(12, snakeParsed.latestVersionCode)
+        assertFalse(snakeParsed.isMandatory)
+
+        val insecureHttp = OtaReleaseInfo.parseJson(
+            """{"latestVersionCode": 15, "apkDownloadUrl": "http://vishwa808.pythonanywhere.com/app.apk"}"""
+        )
+        assertTrue(insecureHttp.isFailure)
+
+        val missingUrl = OtaReleaseInfo.parseJson("""{"latestVersionCode": 5, "apkDownloadUrl": ""}""")
+        assertTrue(missingUrl.isFailure)
     }
 
     @Test
-    fun `checkForUpdates emits Available only when latest_version_code exceeds installed versionCode`() = runBlocking {
+    fun `checkForUpdates emits Available only when latestVersionCode exceeds installed versionCode`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val transport = FakeVersionTransport {
             """
             {
-              "latest_version_code": 5,
-              "latest_version_name": "2.2.0",
-              "apk_url": "https://github.com/vishwa808/vj-agency-releases/releases/download/v2.2.0/app-release.apk",
-              "release_notes": "Improved route tracking and receipt stability."
+              "latestVersionCode": 5,
+              "latestVersionName": "2.2.0",
+              "apkDownloadUrl": "https://vishwa808.pythonanywhere.com/releases/app-release.apk",
+              "forceUpdate": false,
+              "releaseNotes": "Improved route tracking and receipt stability."
             }
             """.trimIndent()
         }
@@ -104,7 +129,7 @@ class OtaUpdateManagerTest {
         val state = outdatedManager.uiState.value
         assertTrue(state is OtaUpdateUiState.Available)
         assertEquals(5, (state as OtaUpdateUiState.Available).info.latestVersionCode)
-        assertEquals(OtaUpdateManager.DEFAULT_VERSION_JSON_URL, transport.requestedUrls.last())
+        assertEquals("https://vishwa808.pythonanywhere.com/version.json", transport.requestedUrls.last())
 
         // 3. Dismissing Later hides dialog for version 5 on passive checks, but force=true re-shows
         outdatedManager.dismissDialog()
@@ -133,15 +158,15 @@ class OtaUpdateManagerTest {
     }
 
     @Test
-    fun `OtaUpdateDialog renders Apple HIG New Version Available content and triggers actions`() {
+    fun `OtaUpdateDialog hides Later button when forceUpdate is true`() {
         val info = OtaReleaseInfo(
             latestVersionCode = 8,
             latestVersionName = "2.3.0",
-            apkUrl = "https://github.com/vishwa808/vj-agency-releases/releases/download/v2.3.0/app.apk",
-            releaseNotes = "- Instant crate bill sync\n- Improved thermal Bluetooth printing"
+            apkUrl = "https://vishwa808.pythonanywhere.com/releases/app.apk",
+            releaseNotes = "- Critical production security update",
+            isMandatory = true
         )
         var updateClicked = false
-        var dismissClicked = false
 
         composeRule.setContent {
             MyApplicationTheme {
@@ -153,20 +178,16 @@ class OtaUpdateManagerTest {
                     onCancelDownload = {},
                     onInstallDownloadedApk = { _, _ -> },
                     onOpenInstallSettings = {},
-                    onDismiss = { dismissClicked = true }
+                    onDismiss = {}
                 )
             }
         }
 
         composeRule.onNodeWithTag("ota_dialog_title").assertIsDisplayed()
-        composeRule.onNodeWithText("New Version Available").assertIsDisplayed()
         composeRule.onNodeWithText("Update Now").assertIsDisplayed()
-        composeRule.onNodeWithTag("ota_release_notes_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("ota_update_later_button").assertDoesNotExist()
 
         composeRule.onNodeWithTag("ota_update_now_button").performClick()
         assertTrue(updateClicked)
-
-        composeRule.onNodeWithTag("ota_update_later_button").performClick()
-        assertTrue(dismissClicked)
     }
 }

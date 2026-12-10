@@ -160,9 +160,8 @@ fun SecureRoleLoginScreen(
     val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
     val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
-    val matchedEmployee by viewModel.matchedEmployeeForCloudEmail.collectAsStateWithLifecycle()
-    val lastRememberedStaffId by viewModel.lastRememberedStaffId.collectAsStateWithLifecycle()
-    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
+    val activeAdminSession by viewModel.activeAdminSession.collectAsStateWithLifecycle()
+    val activeStaffSession by viewModel.activeStaffSession.collectAsStateWithLifecycle()
     val keyboardController = LocalSoftwareKeyboardController.current
     var showDeviceRecoveryDialog by remember { mutableStateOf(false) }
     var showLegalPrivacyDialog by remember { mutableStateOf(false) }
@@ -170,19 +169,7 @@ fun SecureRoleLoginScreen(
     val context = LocalContext.current
     val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
     val currentSelectedRole = if (selectedRoleIndex == 0) UserRole.STAFF else UserRole.ADMIN
-
-    LaunchedEffect(selectedRoleIndex, matchedEmployee?.id, firebaseAuthRoleState.role, lastRememberedStaffId) {
-        if (selectedRoleIndex == 0 && matchedEmployee != null &&
-            (firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN ||
-                firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE)
-        ) {
-            if (identifierInput.isBlank() || identifierInput != matchedEmployee?.id) {
-                identifierInput = matchedEmployee?.id.orEmpty()
-            }
-        } else if (selectedRoleIndex == 0 && identifierInput.isBlank() && lastRememberedStaffId.isNotBlank()) {
-            identifierInput = lastRememberedStaffId
-        }
-    }
+    val hasActiveSession = activeAdminSession != null || activeStaffSession != null
 
     Column(
         modifier = Modifier
@@ -205,20 +192,24 @@ fun SecureRoleLoginScreen(
                 .fillMaxWidth()
                 .widthIn(max = 520.dp)
         ) {
-            IconButton(
-                onClick = {
-                    AppSoundEffectManager.playClick()
-                    onBackToHome()
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("login_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Back to Store",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
+            if (hasActiveSession) {
+                IconButton(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        onBackToHome()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("login_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back to Workspace",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.size(48.dp))
             }
 
             Surface(
@@ -362,53 +353,11 @@ fun SecureRoleLoginScreen(
                             text = if (selectedRoleIndex == 0) {
                                 "Access is scoped to your assigned delivery beat."
                             } else {
-                                "Full oversight across cold storage, all 4 delivery lines, and cash closings."
+                                "Full oversight across cold storage, delivery routes, and cash closings."
                             },
                             fontSize = 11.5.sp,
                             color = SecondaryMuted
                         )
-                    }
-                }
-            }
-
-            // Verified Worker Gmail Auto-Match Banner
-            if (selectedRoleIndex == 0 && isFirebaseCloudSignedIn && matchedEmployee != null &&
-                (firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN ||
-                    firebaseAuthRoleState.role == FirebaseAuthenticatedRole.EMPLOYEE)
-            ) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    color = SoftSage,
-                    border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.25f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("verified_worker_gmail_match_banner")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = ForestGreen,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Verified Staff Match: ${matchedEmployee?.name}",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                color = ForestGreen
-                            )
-                            Text(
-                                text = "Route: ${matchedEmployee?.route}. Enter your 4-digit Staff PIN below.",
-                                fontSize = 11.sp,
-                                color = PrimaryInk
-                            )
-                        }
                     }
                 }
             }
@@ -446,7 +395,7 @@ fun SecureRoleLoginScreen(
                 }
             }
 
-            // Input 1: Identifier
+            // Input 1: Username
             OutlinedTextField(
                 value = identifierInput,
                 onValueChange = {
@@ -454,14 +403,14 @@ fun SecureRoleLoginScreen(
                     errorMessage = null
                 },
                 label = {
-                    Text(if (selectedRoleIndex == 0) "Employee ID / Mobile / Email" else "Admin ID / Registered Mobile")
+                    Text(if (selectedRoleIndex == 0) "Employee Username" else "Admin Username")
                 },
                 placeholder = {
-                    Text(if (selectedRoleIndex == 0) "e.g. USR-STAFF-01 or 9826022222" else "e.g. USR-ADMIN-01 or 9826011111")
+                    Text("Enter your username")
                 },
                 leadingIcon = {
                     Icon(
-                        if (selectedRoleIndex == 0) Icons.Outlined.Phone else Icons.Outlined.Shield,
+                        if (selectedRoleIndex == 0) Icons.Outlined.AccountCircle else Icons.Outlined.Shield,
                         contentDescription = null,
                         tint = SecondaryMuted
                     )
@@ -476,16 +425,16 @@ fun SecureRoleLoginScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Input 2: Security PIN
+            // Input 2: Password / PIN
             OutlinedTextField(
                 value = passwordInput,
                 onValueChange = {
                     passwordInput = it
                     errorMessage = null
                 },
-                label = { Text("Security PIN / Password") },
+                label = { Text("Password / PIN") },
                 placeholder = {
-                    Text(if (selectedRoleIndex == 0) "Enter 4-digit PIN (e.g. 1111)" else "Enter Admin PIN (e.g. 1234)")
+                    Text("Enter your password")
                 },
                 leadingIcon = {
                     Icon(Icons.Outlined.Lock, contentDescription = null, tint = SecondaryMuted)
@@ -501,7 +450,7 @@ fun SecureRoleLoginScreen(
                 },
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
                 shape = RoundedCornerShape(12.dp),
                 colors = AgencyInputDefaults.inputColors(),
@@ -516,15 +465,20 @@ fun SecureRoleLoginScreen(
             Button(
                 onClick = {
                     keyboardController?.hide()
-                    if (passwordInput.isBlank()) {
+                    if (identifierInput.trim().isBlank()) {
                         AppSoundEffectManager.play(AppSoundEffectManager.SoundType.ALERT)
-                        errorMessage = "Please enter your Security PIN / Password."
+                        errorMessage = "Please enter your Username."
+                        return@Button
+                    }
+                    if (passwordInput.isEmpty()) {
+                        AppSoundEffectManager.play(AppSoundEffectManager.SoundType.ALERT)
+                        errorMessage = "Please enter your Password / PIN."
                         return@Button
                     }
                     errorMessage = null
 
                     viewModel.loginWithRoleAuth(
-                        identifier = identifierInput,
+                        identifier = identifierInput.trim(),
                         pinOrPassword = passwordInput,
                         role = currentSelectedRole,
                         onSuccess = { user ->
@@ -616,7 +570,7 @@ fun SecureRoleLoginScreen(
                         text = if (isAccountDeactivated) {
                             "Account Deactivated by Admin"
                         } else {
-                            "Instant PIN Login · Live Cloud & Webhook Ready"
+                            "Credential Login · Live Cloud & Webhook Ready"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -626,9 +580,9 @@ fun SecureRoleLoginScreen(
                         text = if (isAccountDeactivated) {
                             "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
                         } else if (selectedRoleIndex == 0) {
-                            "No Google account required. Enter your 4-digit Staff PIN to unlock your delivery beat & live Firestore sync."
+                            "Enter your assigned Employee Username and Password to open your delivery beat with live Firestore & Sheet sync."
                         } else {
-                            "No Google OAuth required. Sign in with Admin ID & PIN for live dashboard, Firestore, and Apps Script Sheet webhook sync."
+                            "Sign in with your authorized Admin Username and Password for live dashboard, Firestore, and Sheet webhook sync."
                         },
                         fontSize = 11.5.sp,
                         color = SecondaryMuted
@@ -639,93 +593,13 @@ fun SecureRoleLoginScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Quick Fleet Profiles + Device Recovery & Legal Card
+        // Help & Legal Card (no quick-access or demo login shortcuts)
         AppleCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 520.dp),
             contentPadding = 16.dp
         ) {
-            Text(
-                text = "Quick Fleet Profiles",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = PrimaryInk
-            )
-            Text(
-                text = "Tap a profile to pre-fill credentials",
-                fontSize = 11.5.sp,
-                color = SecondaryMuted
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (selectedRoleIndex == 0) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuickProfileChip(
-                        title = "Line 1: Rajesh Kumar (Central Bazaar)",
-                        subtitle = "ID: USR-STAFF-01 • PIN: 1111 • Van: VJ-LINE-01",
-                        onClick = {
-                            identifierInput = "USR-STAFF-01"
-                            passwordInput = "1111"
-                            errorMessage = null
-                        }
-                    )
-                    QuickProfileChip(
-                        title = "Line 2: Suresh Murugan (North Main Road)",
-                        subtitle = "ID: USR-STAFF-02 • PIN: 2222 • Van: VJ-LINE-02",
-                        onClick = {
-                            identifierInput = "USR-STAFF-02"
-                            passwordInput = "2222"
-                            errorMessage = null
-                        }
-                    )
-                    QuickProfileChip(
-                        title = "Line 3: Vijay Anand (South Bypass)",
-                        subtitle = "ID: USR-STAFF-03 • PIN: 3333 • Van: VJ-LINE-03",
-                        onClick = {
-                            identifierInput = "USR-STAFF-03"
-                            passwordInput = "3333"
-                            errorMessage = null
-                        }
-                    )
-                    QuickProfileChip(
-                        title = "Line 4: Karthik Raja (West Ring Road)",
-                        subtitle = "ID: USR-STAFF-04 • PIN: 4444 • Van: VJ-LINE-04",
-                        onClick = {
-                            identifierInput = "USR-STAFF-04"
-                            passwordInput = "4444"
-                            errorMessage = null
-                        }
-                    )
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuickProfileChip(
-                        title = "Admin 1: Vijay Sharma (Admin Console 1)",
-                        subtitle = "ID: USR-ADMIN-01 • PIN: 1234 • Console: VJ-ADMIN-01",
-                        onClick = {
-                            identifierInput = "USR-ADMIN-01"
-                            passwordInput = "1234"
-                            errorMessage = null
-                        }
-                    )
-                    QuickProfileChip(
-                        title = "Admin 2: Brother Sharma (Co-Admin / Admin Console 2)",
-                        subtitle = "ID: USR-ADMIN-02 • PIN: 1234 • Console: VJ-ADMIN-02",
-                        onClick = {
-                            identifierInput = "USR-ADMIN-02"
-                            passwordInput = "1234"
-                            errorMessage = null
-                        }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = HairlineBorder)
-            Spacer(modifier = Modifier.height(12.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -820,7 +694,7 @@ fun SecureRoleLoginScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "1. Select your Staff or Admin workspace and enter your 4-digit Staff/Admin PIN — no Google account login is needed.",
+                        text = "1. Select your Delivery Employee or Admin role and enter your exact Username and Password.",
                         fontSize = 12.5.sp,
                         color = PrimaryInk
                     )
@@ -830,7 +704,7 @@ fun SecureRoleLoginScreen(
                         color = PrimaryInk
                     )
                     Text(
-                        text = "3. Forgot your Staff ID or PIN? Tap a Quick Fleet Profile below or confirm your credentials with Admin.",
+                        text = "3. Forgot your Username or Password? Contact your VJ Agency Admin to verify or update your credentials.",
                         fontSize = 12.5.sp,
                         color = PrimaryInk
                     )
@@ -857,30 +731,5 @@ fun SecureRoleLoginScreen(
         LegalPrivacyNoticeDialog(
             onDismiss = { showLegalPrivacyDialog = false }
         )
-    }
-}
-
-@Composable
-private fun QuickProfileChip(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = WarmOffWhite,
-        border = BorderStroke(1.dp, HairlineBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                AppSoundEffectManager.playClick()
-                onClick()
-            }
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(text = title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = PrimaryInk)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(text = subtitle, fontSize = 11.sp, color = SecondaryMuted)
-        }
     }
 }

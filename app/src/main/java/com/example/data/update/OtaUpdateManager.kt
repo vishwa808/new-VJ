@@ -52,27 +52,38 @@ data class OtaReleaseInfo(
             return try {
                 val obj = JSONObject(rawJson)
                 val versionCode = when {
-                    obj.has("latest_version_code") -> obj.optInt("latest_version_code", 0)
                     obj.has("latestVersionCode") -> obj.optInt("latestVersionCode", 0)
-                    obj.has("version_code") -> obj.optInt("version_code", 0)
+                    obj.has("latest_version_code") -> obj.optInt("latest_version_code", 0)
                     obj.has("versionCode") -> obj.optInt("versionCode", 0)
+                    obj.has("version_code") -> obj.optInt("version_code", 0)
                     else -> 0
                 }
-                val apkUrl = listOf("apk_url", "apkUrl", "download_url", "downloadUrl")
+                val apkUrl = listOf(
+                    "apkDownloadUrl",
+                    "apk_download_url",
+                    "apk_url",
+                    "apkUrl",
+                    "download_url",
+                    "downloadUrl"
+                )
                     .firstNotNullOfOrNull { key -> obj.optString(key).trim().takeIf { it.isNotEmpty() } }
                     .orEmpty()
-                val versionName = listOf("latest_version_name", "latestVersionName", "version_name", "versionName")
+                val versionName = listOf("latestVersionName", "latest_version_name", "versionName", "version_name")
                     .firstNotNullOfOrNull { key -> obj.optString(key).trim().takeIf { it.isNotEmpty() } }
                     ?: "v$versionCode"
-                val releaseNotes = listOf("release_notes", "releaseNotes", "changelog", "notes")
+                val releaseNotes = listOf("releaseNotes", "release_notes", "changelog", "notes")
                     .firstNotNullOfOrNull { key -> obj.optString(key).trim().takeIf { it.isNotEmpty() } }
                     ?: "Bug fixes, live sync reliability, and performance improvements."
-                val mandatory = obj.optBoolean("mandatory", obj.optBoolean("force_update", false))
+                val mandatory = when {
+                    obj.has("forceUpdate") -> obj.optBoolean("forceUpdate", false)
+                    obj.has("force_update") -> obj.optBoolean("force_update", false)
+                    else -> obj.optBoolean("mandatory", false)
+                }
 
                 if (versionCode <= 0) {
                     Result.failure(IllegalArgumentException("Invalid remote version code in version.json"))
-                } else if (!apkUrl.startsWith("https://", ignoreCase = true) && !apkUrl.startsWith("http://", ignoreCase = true)) {
-                    Result.failure(IllegalArgumentException("Invalid or missing apk_url in version.json"))
+                } else if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+                    Result.failure(IllegalArgumentException("Invalid or non-HTTPS apkDownloadUrl in version.json"))
                 } else {
                     Result.success(
                         OtaReleaseInfo(
@@ -198,19 +209,24 @@ class OtaUpdateManager(
                     .get()
                     .await()
                 if (!doc.exists()) return@runCatching null
-                val code = (doc.get("latest_version_code") as? Number)?.toInt()
-                    ?: (doc.get("latestVersionCode") as? Number)?.toInt()
+                val code = (doc.get("latestVersionCode") as? Number)?.toInt()
+                    ?: (doc.get("latest_version_code") as? Number)?.toInt()
                     ?: 0
-                val apkUrl = doc.getString("apk_url")?.trim()
+                val apkUrl = doc.getString("apkDownloadUrl")?.trim()
+                    ?: doc.getString("apk_url")?.trim()
                     ?: doc.getString("apkUrl")?.trim().orEmpty()
-                val versionName = doc.getString("latest_version_name")?.trim()
+                val versionName = doc.getString("latestVersionName")?.trim()
+                    ?: doc.getString("latest_version_name")?.trim()
                     ?: doc.getString("version_name")?.trim()
                     ?: "v$code"
-                val notes = doc.getString("release_notes")?.trim()
-                    ?: doc.getString("releaseNotes")?.trim()
+                val notes = doc.getString("releaseNotes")?.trim()
+                    ?: doc.getString("release_notes")?.trim()
                     ?: "New release available."
-                val mandatory = doc.getBoolean("mandatory") ?: false
-                if (code > 0 && (apkUrl.startsWith("https://") || apkUrl.startsWith("http://"))) {
+                val mandatory = doc.getBoolean("forceUpdate")
+                    ?: doc.getBoolean("force_update")
+                    ?: doc.getBoolean("mandatory")
+                    ?: false
+                if (code > 0 && apkUrl.startsWith("https://", ignoreCase = true)) {
                     OtaReleaseInfo(
                         latestVersionCode = code,
                         latestVersionName = versionName,
@@ -303,9 +319,8 @@ class OtaUpdateManager(
     }
 
     fun startDownloadAndInstall(info: OtaReleaseInfo) {
-        val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (dm == null) {
-            _uiState.value = OtaUpdateUiState.Failed(info, "DownloadManager is unavailable on this device.")
+        if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
+            _uiState.value = OtaUpdateUiState.Failed(info, "Blocked insecure APK download URL.")
             return
         }
 
@@ -320,7 +335,7 @@ class OtaUpdateManager(
             downloadsDir.mkdirs()
         }
 
-        // Remove stale update APKs so DownloadManager writes cleanly to the exact target filename
+        // Remove stale update APKs so downloads write cleanly to the exact target filename
         downloadsDir.listFiles()
             ?.filter { it.name.startsWith("vj-agency-v") && it.name.endsWith(".apk") }
             ?.forEach { runCatching { it.delete() } }
@@ -328,6 +343,12 @@ class OtaUpdateManager(
         val targetFileName = "vj-agency-v${info.latestVersionCode}.apk"
         val targetFile = File(downloadsDir, targetFileName)
         pendingApkFile = targetFile
+
+        val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        if (dm == null) {
+            startOkHttpFallbackDownload(info, targetFile)
+            return
+        }
 
         try {
             val request = DownloadManager.Request(Uri.parse(info.apkUrl)).apply {
@@ -353,10 +374,91 @@ class OtaUpdateManager(
             registerCompletionReceiver(dm, downloadId, info, targetFile)
             startProgressPolling(dm, downloadId, info, targetFile)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to enqueue APK download", e)
-            _uiState.value = OtaUpdateUiState.Failed(
+            Log.w(TAG, "DownloadManager enqueue failed (${e.message}); falling back to OkHttp stream")
+            startOkHttpFallbackDownload(info, targetFile)
+        }
+    }
+
+    private fun startOkHttpFallbackDownload(info: OtaReleaseInfo, targetFile: File) {
+        progressJob = scope.launch {
+            _uiState.value = OtaUpdateUiState.Downloading(
                 info = info,
-                message = e.message ?: "Unable to start APK download."
+                downloadId = -1L,
+                progressPercent = 0,
+                downloadedBytes = 0L,
+                totalBytes = -1L
+            )
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(60, TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build()
+                    val req = Request.Builder()
+                        .url(info.apkUrl)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("HTTP ${response.code} downloading update APK")
+                        }
+                        val body = response.body ?: throw IllegalStateException("Empty APK response body")
+                        val totalBytes = body.contentLength()
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        body.byteStream().use { input ->
+                            targetFile.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (isActive) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitMs >= 200L) {
+                                        lastEmitMs = now
+                                        val pct = if (totalBytes > 0L) {
+                                            ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                        } else {
+                                            0
+                                        }
+                                        _uiState.value = OtaUpdateUiState.Downloading(
+                                            info = info,
+                                            downloadId = -1L,
+                                            progressPercent = pct,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                    }
+                    targetFile
+                }
+            }
+
+            result.fold(
+                onSuccess = { file ->
+                    if (!file.exists() || file.length() <= 0L) {
+                        _uiState.value = OtaUpdateUiState.Failed(info, "Downloaded APK file is incomplete.")
+                    } else {
+                        launchPackageInstaller(info, file)
+                    }
+                },
+                onFailure = { err ->
+                    if (err !is CancellationException) {
+                        runCatching { targetFile.delete() }
+                        _uiState.value = OtaUpdateUiState.Failed(
+                            info = info,
+                            message = err.message ?: "APK download failed. Please check your connection and retry."
+                        )
+                    }
+                }
             )
         }
     }
@@ -548,7 +650,7 @@ class OtaUpdateManager(
     companion object {
         private const val TAG = "OtaUpdateManager"
         const val DEFAULT_VERSION_JSON_URL =
-            "https://raw.githubusercontent.com/vishwa808/vj-agency-releases/main/version.json"
+            "https://vishwa808.pythonanywhere.com/version.json"
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val CHECK_THROTTLE_MS = 5 * 60 * 1000L
 

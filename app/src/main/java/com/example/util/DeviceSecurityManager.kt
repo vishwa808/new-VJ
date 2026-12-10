@@ -19,13 +19,10 @@ import java.nio.charset.StandardCharsets
  *
  * Enforces:
  * 1. Hardware Keystore Keypair generation and binding.
- * 2. Strict terminal device identity matching for the 6 franchise terminals:
- *    - VJ-ADMIN-01: HQ Admin Console (Vijay Sharma - Owner)
- *    - VJ-ADMIN-02: HQ Admin Console (Brother Sharma - Co-Admin)
- *    - VJ-LINE-01: Line 1 Van Terminal (Rajesh Kumar)
- *    - VJ-LINE-02: Line 2 Van Terminal (Suresh Murugan)
- *    - VJ-LINE-03: Line 3 Van Terminal (Vijay Anand)
- *    - VJ-LINE-04: Line 4 Van Terminal (Karthik Raja)
+ * 2. Strict terminal device identity matching for VJ Agency terminals:
+ *    - VJ-ADMIN-01: HQ Admin Console 1 (Vijay Antony07)
+ *    - VJ-ADMIN-02: HQ Admin Console 2 (Vishwa Muthulingam)
+ *    - VJ-LINE-01: Line 1 Van Terminal (Vijay)
  * 3. Salted SHA-256 PIN cryptography.
  * 4. Inactivity auto-lockdown and tamper detection.
  */
@@ -42,12 +39,12 @@ object DeviceSecurityManager {
 
     // Recognized authorized hardware terminals
     val AUTHORIZED_TERMINALS = mapOf(
-        "VJ-ADMIN-01" to TerminalConfig("VJ-ADMIN-01", "HQ Admin Console 1 (Equal Admin Rights)", isAdmin = true, route = "HQ Console"),
-        "VJ-ADMIN-02" to TerminalConfig("VJ-ADMIN-02", "HQ Admin Console 2 (Co-Admin - Equal Admin Rights)", isAdmin = true, route = "HQ Console"),
-        "VJ-LINE-01" to TerminalConfig("VJ-LINE-01", "Line 1 Van (Rajesh Kumar)", isAdmin = false, route = "Line 1: Central Bazaar"),
-        "VJ-LINE-02" to TerminalConfig("VJ-LINE-02", "Line 2 Van (Suresh Murugan)", isAdmin = false, route = "Line 2: North Main Rd"),
-        "VJ-LINE-03" to TerminalConfig("VJ-LINE-03", "Line 3 Van (Vijay Anand)", isAdmin = false, route = "Line 3: South Bypass"),
-        "VJ-LINE-04" to TerminalConfig("VJ-LINE-04", "Line 4 Van (Karthik Raja)", isAdmin = false, route = "Line 4: West Ring Rd")
+        "VJ-ADMIN-01" to TerminalConfig("VJ-ADMIN-01", "HQ Admin Console 1 (Vijay Antony07)", isAdmin = true, route = "HQ Console"),
+        "VJ-ADMIN-02" to TerminalConfig("VJ-ADMIN-02", "HQ Admin Console 2 (Vishwa Muthulingam)", isAdmin = true, route = "HQ Console"),
+        "VJ-LINE-01" to TerminalConfig("VJ-LINE-01", "Line 1 Van (Vijay)", isAdmin = false, route = "Line 1: Central Bazaar & Station Beat"),
+        "VJ-LINE-02" to TerminalConfig("VJ-LINE-02", "Line 2 Delivery Van", isAdmin = false, route = "Line 2: North Main Road & High School Beat"),
+        "VJ-LINE-03" to TerminalConfig("VJ-LINE-03", "Line 3 Delivery Van", isAdmin = false, route = "Line 3: South Bypass & Industrial Area Beat"),
+        "VJ-LINE-04" to TerminalConfig("VJ-LINE-04", "Line 4 Delivery Van", isAdmin = false, route = "Line 4: West Ring Road & Suburbs Beat")
     )
 
     data class TerminalConfig(

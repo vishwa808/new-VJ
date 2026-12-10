@@ -182,26 +182,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _activePrintedReceipt = MutableStateFlow<ThermalReceiptPrinter.FormattedReceipt?>(null)
     val activePrintedReceipt: StateFlow<ThermalReceiptPrinter.FormattedReceipt?> = _activePrintedReceipt.asStateFlow()
 
-    // Authentication State: Strict Admin vs Staff separate sessions
-    private val _isLoggedIn = MutableStateFlow(true)
+    // Authentication State: Strict Admin vs Staff separate sessions (unauthenticated until explicit login)
+    private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
 
     // Dedicated Admin Session: strictly null until authenticated via Admin Login
     private val _activeAdminSession = MutableStateFlow<UserEntity?>(null)
     val activeAdminSession: StateFlow<UserEntity?> = _activeAdminSession.asStateFlow()
 
-    // Dedicated Staff Session: initial test staff user
-    private val _activeStaffSession = MutableStateFlow<UserEntity?>(
-        UserEntity(
-            id = "USR-STAFF-01",
-            name = "Rajesh Kumar",
-            phone = "9826022222",
-            pin = "1111",
-            role = UserRole.STAFF,
-            route = "Route 1: Central Bazaar & Station Beat",
-            deviceId = "VJ-STAFF-TAB-01"
-        )
-    )
+    // Dedicated Staff Session: strictly null until authenticated via Delivery Employee Login
+    private val _activeStaffSession = MutableStateFlow<UserEntity?>(null)
     val activeStaffSession: StateFlow<UserEntity?> = _activeStaffSession.asStateFlow()
 
     // Central AuthenticationManager for route authorization and interception
@@ -210,18 +200,18 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         staffSessionFlow = _activeStaffSession
     )
 
-    // Current active user for operational flow (defaults to active staff session)
-    private val _currentUser = MutableStateFlow<UserEntity>(
-        _activeStaffSession.value ?: UserEntity(
-            id = "USR-STAFF-01",
-            name = "Rajesh Kumar",
-            phone = "9826022222",
-            pin = "1111",
-            role = UserRole.STAFF,
-            route = "Route 1: Central Bazaar & Station Beat",
-            deviceId = "VJ-STAFF-TAB-01"
-        )
+    private val unauthenticatedUserPlaceholder = UserEntity(
+        id = "",
+        name = "",
+        phone = "",
+        pin = "",
+        role = UserRole.STAFF,
+        route = "",
+        deviceId = ""
     )
+
+    // Current active user for operational flow (updated with exact logged-in Username upon login)
+    private val _currentUser = MutableStateFlow<UserEntity>(unauthenticatedUserPlaceholder)
     val currentUser: StateFlow<UserEntity> = _currentUser.asStateFlow()
 
     // Loading indicator state during authentication
@@ -232,12 +222,27 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
 
-    // Remembered last verified Staff Employee ID for fast morning PIN-only re-entry
-    private val staffQuickLoginPrefs = application.getSharedPreferences("vj_staff_quick_login", android.content.Context.MODE_PRIVATE)
-    private val _lastRememberedStaffId = MutableStateFlow(
-        staffQuickLoginPrefs.getString("last_staff_id", "") ?: ""
+    // Persisted active session metadata (exact Username, ID, and Role for audit/sync attribution)
+    private val authSessionPrefs = application.getSharedPreferences("vj_auth_session_prefs", android.content.Context.MODE_PRIVATE)
+    private val _persistedSessionUsername = MutableStateFlow(
+        authSessionPrefs.getString("session_username", "") ?: ""
     )
-    val lastRememberedStaffId: StateFlow<String> = _lastRememberedStaffId.asStateFlow()
+    val persistedSessionUsername: StateFlow<String> = _persistedSessionUsername.asStateFlow()
+
+    private fun persistAuthenticatedSession(user: UserEntity) {
+        authSessionPrefs.edit()
+            .putString("session_user_id", user.id)
+            .putString("session_username", user.name)
+            .putString("session_role", user.role.name)
+            .putString("session_route", user.route)
+            .apply()
+        _persistedSessionUsername.value = user.name
+    }
+
+    private fun clearPersistedSession() {
+        authSessionPrefs.edit().clear().apply()
+        _persistedSessionUsername.value = ""
+    }
 
     // Feedback messages
     private val _uiMessage = MutableStateFlow<UiMessage?>(null)
@@ -735,6 +740,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         runCatching { repository.attachFirestore(application) }
+        // Clear any legacy quick-login auto-fill preference from previous builds
+        runCatching {
+            application.getSharedPreferences("vj_staff_quick_login", android.content.Context.MODE_PRIVATE)
+                .edit().clear().apply()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _deviceSecurityStatus.value = DeviceSecurityManager.initializeHardwareSecurity(application)
             repository.ensureCsvCatalogComplete()
@@ -1984,13 +1994,17 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 val result = repository.authenticateAdmin(identifier, pin)
                 result.onSuccess { admin ->
                     _activeAdminSession.value = admin
+                    _activeStaffSession.value = null
+                    _currentUser.value = admin
+                    _isLoggedIn.value = true
+                    persistAuthenticatedSession(admin)
                     if (isFirebaseConfigured()) {
                         startCloudRealtimeSyncChannels()
                     }
                     _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
                     onSuccess(admin)
                 }.onFailure { err ->
-                    val errorMsg = err.message ?: "Admin authentication failed"
+                    val errorMsg = err.message ?: "Invalid credentials for selected role"
                     _uiMessage.value = UiMessage.Error(errorMsg)
                     onError(errorMsg)
                 }
@@ -2001,8 +2015,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Dedicated Staff Login entry point with Mobile/ID and PIN/password verification.
-     * Enforces role policy and rejects Admin accounts from using Staff portal.
+     * Dedicated Staff Login entry point with Username and exact Password verification.
+     * Enforces role policy and rejects Admin accounts from using Employee portal.
      */
     fun loginAsStaffWithCredentials(
         identifier: String,
@@ -2016,15 +2030,17 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 val result = repository.authenticateStaff(identifier, pin)
                 result.onSuccess { staff ->
                     _activeStaffSession.value = staff
+                    _activeAdminSession.value = null
                     _currentUser.value = staff
                     _isLoggedIn.value = true
+                    persistAuthenticatedSession(staff)
                     if (isFirebaseConfigured()) {
                         startCloudRealtimeSyncChannels()
                     }
                     _uiMessage.value = UiMessage.Success("Welcome, ${staff.name} (${staff.route})")
                     onSuccess(staff)
                 }.onFailure { err ->
-                    val errorMsg = err.message ?: "Staff authentication failed"
+                    val errorMsg = err.message ?: "Invalid credentials for selected role"
                     _uiMessage.value = UiMessage.Error(errorMsg)
                     onError(errorMsg)
                 }
@@ -2035,8 +2051,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Unified secure login supporting separate roles ('Admin' and 'Delivery Employee').
-     * Works immediately with local PIN credentials (0ms) without requiring Google OAuth login.
+     * Unified strict credential login supporting separate roles ('Admin' and 'Delivery Employee').
+     * Enforces case-insensitive trimmed Username, exact Password, and strict role isolation.
      */
     fun loginWithRoleAuth(
         identifier: String,
@@ -2048,12 +2064,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _authLoading.value = true
             try {
-
                 if (role == UserRole.ADMIN) {
                     val result = repository.authenticateAdmin(identifier, pinOrPassword)
                     result.onSuccess { admin ->
                         _activeAdminSession.value = admin
+                        _activeStaffSession.value = null
+                        _currentUser.value = admin
                         _isLoggedIn.value = true
+                        persistAuthenticatedSession(admin)
                         if (isFirebaseConfigured()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()?.let { fbUser ->
                                 firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
@@ -2066,7 +2084,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                     matchedUserId = admin.id,
                                     matchedUserName = admin.name,
                                     matchedRoute = admin.route,
-                                    resolutionSource = "PIN_VERIFIED_ADMIN_BINDING"
+                                    resolutionSource = "CREDENTIAL_VERIFIED_ADMIN_BINDING"
                                 )
                                 startAdminDirectorySyncChannel(admin)
                             }
@@ -2079,10 +2097,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         }
                         syncOrdersWithGoogleSheetSilentlyIfReady()
-                        _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name} (Full Dashboard Oversight)")
+                        _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
                         onSuccess(admin)
                     }.onFailure { err ->
-                        val errorMsg = err.message ?: "Admin authentication failed"
+                        val errorMsg = err.message ?: "Invalid credentials for selected role"
                         _uiMessage.value = UiMessage.Error(errorMsg)
                         onError(errorMsg)
                     }
@@ -2090,8 +2108,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     val result = repository.authenticateStaff(identifier, pinOrPassword)
                     result.onSuccess { staff ->
                         _activeStaffSession.value = staff
+                        _activeAdminSession.value = null
                         _currentUser.value = staff
                         _isLoggedIn.value = true
+                        persistAuthenticatedSession(staff)
                         val fbUser = if (isFirebaseConfigured()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
                         } else null
@@ -2105,18 +2125,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                 matchedUserId = staff.id,
                                 matchedUserName = staff.name,
                                 matchedRoute = staff.route,
-                                resolutionSource = "PIN_VERIFIED_EMPLOYEE_BINDING"
+                                resolutionSource = "CREDENTIAL_VERIFIED_EMPLOYEE_BINDING"
                             )
                         }
                         if (isFirebaseConfigured()) {
                             startCloudRealtimeSyncChannels()
                         }
-                        staffQuickLoginPrefs.edit().putString("last_staff_id", staff.id).apply()
-                        _lastRememberedStaffId.value = staff.id
                         _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}")
                         onSuccess(staff)
                     }.onFailure { err ->
-                        val errorMsg = err.message ?: "Staff authentication failed"
+                        val errorMsg = err.message ?: "Invalid credentials for selected role"
                         _uiMessage.value = UiMessage.Error(errorMsg)
                         onError(errorMsg)
                     }
@@ -2288,6 +2306,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun logoutAdmin() {
         _activeAdminSession.value = null
+        if (_activeStaffSession.value == null) {
+            _currentUser.value = unauthenticatedUserPlaceholder
+            _isLoggedIn.value = false
+            clearPersistedSession()
+        } else {
+            _activeStaffSession.value?.let {
+                _currentUser.value = it
+                persistAuthenticatedSession(it)
+            }
+        }
         clearNewInboundOrderAlert()
         val currentFbUser = if (isFirebaseConfigured()) {
             runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -2310,7 +2338,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         if (_isFirebaseCloudSignedIn.value) {
             startCloudRealtimeSyncChannels()
         }
-        _uiMessage.value = UiMessage.Info("Admin session closed securely. Admin Login required for Admin & Inward.")
+        _uiMessage.value = UiMessage.Info("Admin session closed securely.")
     }
 
     /**
@@ -2318,6 +2346,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun logoutStaff() {
         _activeStaffSession.value = null
+        if (_activeAdminSession.value == null) {
+            _currentUser.value = unauthenticatedUserPlaceholder
+            _isLoggedIn.value = false
+            clearPersistedSession()
+        } else {
+            _activeAdminSession.value?.let {
+                _currentUser.value = it
+                persistAuthenticatedSession(it)
+            }
+        }
         _uiMessage.value = UiMessage.Info("Staff session logged out safely.")
     }
 
@@ -2328,7 +2366,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun logout() {
         _activeAdminSession.value = null
         _activeStaffSession.value = null
+        _currentUser.value = unauthenticatedUserPlaceholder
         _isLoggedIn.value = false
+        clearPersistedSession()
         _cartItems.value = emptyList()
         clearNewInboundOrderAlert()
         _uiMessage.value = UiMessage.Info("Logged out safely from VJ Agency session.")

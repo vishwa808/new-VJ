@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -77,16 +78,19 @@ import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.ApplePrimaryButton
 import com.example.ui.components.AppleStatusPill
+import com.example.ui.components.CashAndRoutePdfExportDialog
 import com.example.ui.components.DailyCashClosingSummaryView
 import com.example.ui.components.ReportExportDialog
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
+import com.example.ui.theme.ArokyaGreenAccent
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CrimsonErrorBg
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KpiNumberMediumStyle
+import com.example.ui.theme.LightSoftSage
 import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
@@ -95,6 +99,7 @@ import com.example.ui.theme.TabularAmountStyle
 import androidx.compose.material3.MaterialTheme
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.WarmOffWhite
+import com.example.util.CashAndRouteReportScope
 import com.example.util.ReportGeneratorEngine
 import com.example.util.WhatsAppHelper
 import java.text.SimpleDateFormat
@@ -159,6 +164,9 @@ fun DailyClosingScreen(
     var notes by remember { mutableStateOf("") }
     var showUniversalExportDialog by remember { mutableStateOf(false) }
     var activeUniversalReportPayload by remember { mutableStateOf<ReportGeneratorEngine.ReportPayload?>(null) }
+    var showCashRoutePdfDialog by remember { mutableStateOf(false) }
+    var cashRoutePdfSpecificDate by remember { mutableStateOf<String?>(null) }
+    var cashRoutePdfInitialScope by remember { mutableStateOf(CashAndRouteReportScope.TODAY) }
     var closingPendingAdminPin by remember { mutableStateOf<DailyClosingEntity?>(null) }
     var adminPinInput by remember { mutableStateOf("") }
     var adminVerifyNotes by remember { mutableStateOf("") }
@@ -234,6 +242,15 @@ fun DailyClosingScreen(
                     viewModel.addDailyRouteExpense(dateStr, title, category, amount, mode, expNotes)
                 },
                 onGoogleSignedIn = { viewModel.restartFirestoreSummaryAfterAuth() },
+                onExportPdf = { dateFilter ->
+                    cashRoutePdfSpecificDate = dateFilter
+                    cashRoutePdfInitialScope = if (dateFilter != null) {
+                        CashAndRouteReportScope.TODAY
+                    } else {
+                        CashAndRouteReportScope.LAST_7_DAYS
+                    }
+                    showCashRoutePdfDialog = true
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -271,7 +288,7 @@ fun DailyClosingScreen(
                                     Text(
                                         text = targetStaff.route,
                                         fontSize = 11.5.sp,
-                                        color = SoftSage
+                                        color = LightSoftSage
                                     )
                                 }
                                 Icon(
@@ -296,6 +313,42 @@ fun DailyClosingScreen(
                                     Text("Total Expected Cash", fontSize = 11.5.sp, color = PureWhite.copy(alpha = 0.8f))
                                     Text("₹$totalExpectedCash", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            OutlinedButton(
+                                onClick = {
+                                    cashRoutePdfSpecificDate = null
+                                    cashRoutePdfInitialScope = CashAndRouteReportScope.TODAY
+                                    showCashRoutePdfDialog = true
+                                },
+                                border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = PureWhite.copy(alpha = 0.14f),
+                                    contentColor = PureWhite
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_export_cash_route_pdf_banner")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = null,
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Export Cash Closing & Route PDF",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -830,14 +883,34 @@ fun DailyClosingScreen(
                                 },
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("btn_whatsapp_handover_slip_${closing.id}")
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(15.dp), tint = ForestGreen)
+                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(15.dp), tint = ArokyaGreenAccent)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Send Slip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                                Text("Send Slip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ArokyaGreenAccent, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    cashRoutePdfSpecificDate = closing.dateStr
+                                    cashRoutePdfInitialScope = CashAndRouteReportScope.TODAY
+                                    showCashRoutePdfDialog = true
+                                },
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_export_closing_pdf_${closing.id}")
+                            ) {
+                                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp), tint = ArokyaGreenAccent)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("PDF Report", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ArokyaGreenAccent, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
 
                             if (!isVerifiedClosing && currentUser.role == com.example.data.model.UserRole.ADMIN) {
@@ -960,6 +1033,19 @@ fun DailyClosingScreen(
             onDismiss = {
                 showUniversalExportDialog = false
                 activeUniversalReportPayload = null
+            }
+        )
+    }
+
+    if (showCashRoutePdfDialog) {
+        CashAndRoutePdfExportDialog(
+            viewModel = viewModel,
+            initialScope = cashRoutePdfInitialScope,
+            specificDateStr = cashRoutePdfSpecificDate,
+            initialRouteFilter = if (currentUser.role == com.example.data.model.UserRole.ADMIN) "All Lines" else currentUser.route,
+            onDismiss = {
+                showCashRoutePdfDialog = false
+                cashRoutePdfSpecificDate = null
             }
         )
     }

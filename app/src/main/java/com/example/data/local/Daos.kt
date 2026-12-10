@@ -27,6 +27,9 @@ interface UserDao {
     @Query("SELECT * FROM users")
     fun getAllUsersFlow(): Flow<List<UserEntity>>
 
+    @Query("SELECT * FROM users")
+    suspend fun getAllUsersList(): List<UserEntity>
+
     @Query("SELECT * FROM users WHERE id = :userId LIMIT 1")
     suspend fun getUserById(userId: String): UserEntity?
 
@@ -36,11 +39,11 @@ interface UserDao {
     @Query("SELECT * FROM users WHERE pin = :pin LIMIT 1")
     suspend fun getUserByPinAnyStatus(pin: String): UserEntity?
 
-    @Query("SELECT * FROM users WHERE (LOWER(id) = LOWER(:identifier) OR phone = :identifier OR LOWER(name) = LOWER(:identifier) OR (email != '' AND LOWER(email) = LOWER(:identifier))) AND pin = :pin AND isActive = 1 LIMIT 1")
-    suspend fun authenticateUser(identifier: String, pin: String): UserEntity?
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM(:username)) AND pin = :password AND isActive = 1 LIMIT 1")
+    suspend fun authenticateUser(username: String, password: String): UserEntity?
 
-    @Query("SELECT * FROM users WHERE (LOWER(id) = LOWER(:identifier) OR phone = :identifier OR LOWER(name) = LOWER(:identifier) OR (email != '' AND LOWER(email) = LOWER(:identifier))) AND pin = :pin LIMIT 1")
-    suspend fun authenticateUserAnyStatus(identifier: String, pin: String): UserEntity?
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM(:username)) AND pin = :password LIMIT 1")
+    suspend fun authenticateUserAnyStatus(username: String, password: String): UserEntity?
 
     @Query("SELECT * FROM users WHERE (LOWER(id) = LOWER(:identifier) OR phone = :identifier OR (email != '' AND LOWER(email) = LOWER(:identifier))) AND isActive = 1 LIMIT 1")
     suspend fun getUserByIdOrPhone(identifier: String): UserEntity?
@@ -56,6 +59,9 @@ interface UserDao {
 
     @Query("DELETE FROM users WHERE id = :userId")
     suspend fun deleteUser(userId: String)
+
+    @Query("DELETE FROM users WHERE id IN (:userIds)")
+    suspend fun deleteUsersByIds(userIds: List<String>)
 
     @Query("UPDATE users SET name = :name, phone = :phone, pin = :pin, route = :route, deviceId = :deviceId WHERE id = :id")
     suspend fun updateUser(id: String, name: String, phone: String, pin: String, route: String, deviceId: String)

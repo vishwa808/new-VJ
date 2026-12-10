@@ -844,6 +844,18 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     suspend fun registerEmployeeWithValidation(user: UserEntity): Result<UserEntity> {
+        val cleanName = user.name.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a valid employee username."))
+        }
+        val existingByName = userDao.getAllUsersList().firstOrNull {
+            it.id != user.id && it.name.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (existingByName != null) {
+            return Result.failure(
+                IllegalArgumentException("Username '$cleanName' is already assigned to another account.")
+            )
+        }
         val cleanEmail = user.email.trim().lowercase()
         if (cleanEmail.isNotBlank()) {
             if (!isValidEmailAddress(cleanEmail)) {
@@ -856,7 +868,7 @@ class AgencyRepository(private val database: AppDatabase) {
                 )
             }
         }
-        val normalizedUser = user.copy(email = cleanEmail)
+        val normalizedUser = user.copy(name = cleanName, email = cleanEmail)
         addEmployee(normalizedUser)
         return Result.success(normalizedUser)
     }
@@ -1054,20 +1066,20 @@ class AgencyRepository(private val database: AppDatabase) {
     suspend fun getShopById(id: String): ShopEntity? = shopDao.getShopById(id)
 
     /**
-     * Authenticates an Admin account strictly.
-     * If a Staff account attempts to log in as Admin, logs a security violation and rejects with SecurityException.
+     * Authenticates an Admin account strictly using case-insensitive trimmed Username
+     * and exact Password matching. Blocks Employee credentials with a clear role mismatch error.
      */
     suspend fun authenticateAdmin(identifier: String, pin: String): Result<UserEntity> {
-        val cleanPin = pin.trim()
-        val cleanId = identifier.trim()
-        val user = if (cleanId.isBlank()) {
-            userDao.getUserByPin(cleanPin)
-        } else {
-            userDao.authenticateUser(cleanId, cleanPin)
+        val cleanUsername = identifier.trim()
+        if (cleanUsername.isBlank() || pin.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please enter both Username and Password."))
         }
 
-        if (user == null) {
-            return Result.failure(IllegalArgumentException("Invalid Admin ID or Security PIN."))
+        com.example.data.local.reconcileProductionUsers(database)
+        val user = userDao.authenticateUserAnyStatus(cleanUsername, pin)
+
+        if (user == null || user.pin != pin) {
+            return Result.failure(IllegalArgumentException("Invalid username or password."))
         }
 
         if (user.role != UserRole.ADMIN) {
@@ -1075,9 +1087,19 @@ class AgencyRepository(private val database: AppDatabase) {
                 userId = user.id,
                 userName = user.name,
                 action = "ADMIN_PORTAL_BREACH_ATTEMPT",
-                details = "Staff user '${user.name}' (${user.id}) attempted unauthorized authentication into Admin Panel."
+                details = "Employee user '${user.name}' (${user.id}) attempted login on the Admin tab."
             )
-            return Result.failure(SecurityException("ACCESS DENIED: Staff account is not authorized for Admin Panel. This violation has been logged."))
+            return Result.failure(SecurityException("Invalid credentials for selected role"))
+        }
+
+        if (!user.isActive) {
+            logSecurityViolation(
+                userId = user.id,
+                userName = user.name,
+                action = "DEACTIVATED_ADMIN_LOGIN_BLOCKED",
+                details = "Deactivated Admin '${user.name}' (${user.id}) was blocked from logging in."
+            )
+            return Result.failure(SecurityException("This Admin account has been deactivated."))
         }
 
         auditLogDao.insertLog(
@@ -1092,24 +1114,30 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     /**
-     * Authenticates a Staff account strictly for Delivery Executive portal.
-     * If an Admin account attempts to log in as Staff, enforces role policy and guides them to Admin & Inward.
+     * Authenticates a Delivery Employee account strictly using case-insensitive trimmed Username
+     * and exact Password matching. Blocks Admin credentials with a clear role mismatch error.
      */
     suspend fun authenticateStaff(identifier: String, pin: String): Result<UserEntity> {
-        val cleanPin = pin.trim()
-        val cleanId = identifier.trim()
-        val userAny = if (cleanId.isBlank()) {
-            userDao.getUserByPinAnyStatus(cleanPin)
-        } else {
-            userDao.authenticateUserAnyStatus(cleanId, cleanPin)
+        val cleanUsername = identifier.trim()
+        if (cleanUsername.isBlank() || pin.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please enter both Username and Password."))
         }
 
-        if (userAny == null) {
-            return Result.failure(IllegalArgumentException("Invalid Staff Mobile/ID or Security PIN."))
+        com.example.data.local.reconcileProductionUsers(database)
+        val userAny = userDao.authenticateUserAnyStatus(cleanUsername, pin)
+
+        if (userAny == null || userAny.pin != pin) {
+            return Result.failure(IllegalArgumentException("Invalid username or password."))
         }
 
-        if (userAny.role == UserRole.ADMIN) {
-            return Result.failure(IllegalStateException("Admin account detected. Admin credentials cannot be used for Staff Login. Please access the Admin Panel via Admin & Inward."))
+        if (userAny.role != UserRole.STAFF) {
+            logSecurityViolation(
+                userId = userAny.id,
+                userName = userAny.name,
+                action = "EMPLOYEE_PORTAL_ROLE_MISMATCH",
+                details = "Admin user '${userAny.name}' (${userAny.id}) attempted login on the Delivery Employee tab."
+            )
+            return Result.failure(SecurityException("Invalid credentials for selected role"))
         }
 
         if (!userAny.isActive) {
@@ -1127,7 +1155,7 @@ class AgencyRepository(private val database: AppDatabase) {
                 userId = userAny.id,
                 userName = userAny.name,
                 action = "STAFF_LOGIN_SUCCESS",
-                details = "Staff '${userAny.name}' logged in for Arokya milk beat: '${userAny.route}'."
+                details = "Staff '${userAny.name}' logged in for delivery beat: '${userAny.route}'."
             )
         )
         return Result.success(userAny)
