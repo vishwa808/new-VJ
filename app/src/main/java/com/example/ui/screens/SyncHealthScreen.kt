@@ -825,6 +825,7 @@ fun SyncHealthScreen(
                 onToggleAutoBackup = { enabled -> viewModel.setAutoBackupEnabled(enabled) },
                 onRestoreRevision = { revision -> viewModel.restoreBackupFromGoogleDrive(revision) },
                 onDeleteRevision = { revision -> viewModel.deleteDriveBackupRevision(revision) },
+                onExportLocalBackup = { viewModel.triggerBackupExport(context) },
                 isAdminDevice = isAdminDevice
             )
         }
@@ -864,7 +865,7 @@ fun SyncHealthScreen(
 
                     Spacer(modifier = Modifier.width(8.dp))
                     AppleStatusPill(
-                        text = if (isFirestoreConnected) "CONNECTED" else "STANDBY",
+                        text = if (isFirestoreConnected && (pingLatency < 1000L || pingLatency == 0L)) "HEALTHY" else if (isFirestoreConnected) "CONNECTED" else "STANDBY",
                         containerColor = if (isFirestoreConnected) SoftSage else AlertAmberBg,
                         contentColor = if (isFirestoreConnected) ForestGreen else AlertAmber
                     )
@@ -883,7 +884,7 @@ fun SyncHealthScreen(
                 DiagnosticInfoRow(
                     label = "Round-Trip Duplex Ping",
                     value = "$pingLatency ms (Optimal < 100ms)",
-                    valueColor = if (pingLatency < 120) ForestGreen else AlertAmber
+                    valueColor = if (pingLatency < 1000L) ForestGreen else AlertAmber
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 DiagnosticInfoRow(

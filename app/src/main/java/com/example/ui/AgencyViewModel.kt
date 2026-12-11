@@ -5275,74 +5275,88 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     sheetWebhookUrl = webhookUrl
                 )
             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Syncing(wbBase)
-            return try {
-                val localOrders = repository.getAllOrdersSnapshot()
-                val alreadySynced = googleSheetsSyncRepository.getSyncedOrderIds()
-                var pushedCount = 0
-                var lastErr: Throwable? = null
-                for (ord in localOrders.sortedBy { it.createdAt }) {
-                    if (ord.id !in alreadySynced) {
-                        val ordItems = repository.getOrderItems(ord.id)
-                        val route = repository.getShopById(ord.shopId)?.route ?: "Assigned Beat"
-                        val postRes = googleSheetsSyncRepository.postOrderToWebhook(
-                            order = ord,
-                            items = ordItems,
-                            route = route,
-                            overrideUrl = webhookUrl
+            val timeoutRes = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                try {
+                    val localOrders = repository.getAllOrdersSnapshot()
+                    val alreadySynced = googleSheetsSyncRepository.getSyncedOrderIds()
+                    var pushedCount = 0
+                    var lastErr: Throwable? = null
+                    for (ord in localOrders.sortedBy { it.createdAt }) {
+                        if (ord.id !in alreadySynced) {
+                            val ordItems = repository.getOrderItems(ord.id)
+                            val route = repository.getShopById(ord.shopId)?.route ?: "Assigned Beat"
+                            val postRes = googleSheetsSyncRepository.postOrderToWebhook(
+                                order = ord,
+                                items = ordItems,
+                                route = route,
+                                overrideUrl = webhookUrl
+                            )
+                            if (postRes.isSuccess) pushedCount++ else lastErr = postRes.exceptionOrNull()
+                        }
+                    }
+                    if (pushedCount == 0 && localOrders.isNotEmpty() && lastErr != null) {
+                        val err = lastErr ?: IllegalStateException("Webhook sync failed")
+                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                            message = err.localizedMessage ?: "Apps Script Webhook error",
+                            workbook = wbBase
                         )
-                        if (postRes.isSuccess) pushedCount++ else lastErr = postRes.exceptionOrNull()
+                        if (!silent) {
+                            _uiMessage.value = UiMessage.Error("Sheet Webhook sync failed: ${err.localizedMessage}")
+                        }
+                        return@withTimeoutOrNull Result.failure(err)
                     }
-                }
-                if (pushedCount == 0 && localOrders.isNotEmpty() && lastErr != null) {
-                    val err = lastErr ?: IllegalStateException("Webhook sync failed")
-                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
-                        message = err.localizedMessage ?: "Apps Script Webhook error",
-                        workbook = wbBase
+                    _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                    val updatedWb = wbBase.copy(
+                        syncedOrderCount = _syncedSheetOrderIds.value.size,
+                        updatedAt = System.currentTimeMillis(),
+                        sheetWebhookUrl = webhookUrl
                     )
-                    if (!silent) {
-                        _uiMessage.value = UiMessage.Error("Sheet Webhook sync failed: ${err.localizedMessage}")
-                    }
-                    return Result.failure(err)
-                }
-                _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
-                val updatedWb = wbBase.copy(
-                    syncedOrderCount = _syncedSheetOrderIds.value.size,
-                    updatedAt = System.currentTimeMillis(),
-                    sheetWebhookUrl = webhookUrl
-                )
-                googleSheetsSyncRepository.saveSharedWorkbook(updatedWb)
-                _googleSheetsWorkbook.value = updatedWb
-                val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
-                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
-                    workbook = updatedWb,
-                    lastSyncAt = System.currentTimeMillis(),
-                    latencyMs = latency
-                )
-                if (isFirebaseConfigured()) {
-                    firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
-                }
-                firestoreSyncManager.logSyncEvent(
-                    "OUTBOUND_GOOGLE_SHEETS",
-                    "GOOGLE_SHEETS",
-                    "Webhook synced +$pushedCount orders (${updatedWb.syncedOrderCount} mirrored)",
-                    latency,
-                    true
-                )
-                if (!silent) {
-                    _uiMessage.value = UiMessage.Success("Sheet Webhook synced (+$pushedCount new orders mirrored)")
-                }
-                Result.success(
-                    com.example.data.sheets.GoogleSheetsSyncSummary(
+                    googleSheetsSyncRepository.saveSharedWorkbook(updatedWb)
+                    _googleSheetsWorkbook.value = updatedWb
+                    val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
                         workbook = updatedWb,
-                        pushedCount = pushedCount,
-                        pulledRows = emptyList(),
-                        totalSheetOrders = updatedWb.syncedOrderCount,
+                        lastSyncAt = System.currentTimeMillis(),
                         latencyMs = latency
                     )
-                )
-            } finally {
-                _isSheetSyncing.value = false
+                    if (isFirebaseConfigured()) {
+                        firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
+                    }
+                    firestoreSyncManager.logSyncEvent(
+                        "OUTBOUND_GOOGLE_SHEETS",
+                        "GOOGLE_SHEETS",
+                        "Webhook synced +$pushedCount orders (${updatedWb.syncedOrderCount} mirrored)",
+                        latency,
+                        true
+                    )
+                    if (!silent) {
+                        _uiMessage.value = UiMessage.Success("Sheet Webhook synced (+$pushedCount new orders mirrored)")
+                    }
+                    Result.success(
+                        com.example.data.sheets.GoogleSheetsSyncSummary(
+                            workbook = updatedWb,
+                            pushedCount = pushedCount,
+                            pulledRows = emptyList(),
+                            totalSheetOrders = updatedWb.syncedOrderCount,
+                            latencyMs = latency
+                        )
+                    )
+                } finally {
+                    _isSheetSyncing.value = false
+                }
             }
+            if (timeoutRes == null) {
+                _isSheetSyncing.value = false
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                    message = "Sync timed out after 10s. Local records are safe.",
+                    workbook = wbBase
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Error("Google Sheets sync timed out after 10s")
+                }
+                return Result.failure(java.util.concurrent.TimeoutException("Sync timed out"))
+            }
+            return timeoutRes
         }
 
         if (token.isNullOrBlank()) {

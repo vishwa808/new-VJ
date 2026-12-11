@@ -83,11 +83,13 @@ fun GoogleDriveBackupCard(
     onToggleAutoBackup: (Boolean) -> Unit,
     onRestoreRevision: (DriveBackupRevision) -> Unit,
     onDeleteRevision: (DriveBackupRevision) -> Unit = {},
+    onExportLocalBackup: () -> Unit = {},
     isAdminDevice: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var pendingRestoreRevision by remember { mutableStateOf<DriveBackupRevision?>(null) }
     var pendingDeleteRevision by remember { mutableStateOf<DriveBackupRevision?>(null) }
+    var showOAuthNoticeDialog by remember { mutableStateOf(false) }
     val dateFormatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()) }
 
     val folder = when (driveState) {
@@ -299,7 +301,15 @@ fun GoogleDriveBackupCard(
                 ) {
                     Button(
                         onClick = {
-                            if (folder == null) onConnectWorkspace() else onBackupNow()
+                            if (folder == null) {
+                                try {
+                                    onConnectWorkspace()
+                                } catch (e: Exception) {
+                                    showOAuthNoticeDialog = true
+                                }
+                            } else {
+                                onBackupNow()
+                            }
                         },
                         enabled = !isBusy,
                         colors = ButtonDefaults.buttonColors(
@@ -592,6 +602,63 @@ fun GoogleDriveBackupCard(
                 }
             },
             modifier = Modifier.testTag("dialog_confirm_drive_delete")
+        )
+    }
+
+    if (showOAuthNoticeDialog) {
+        AlertDialog(
+            onDismissRequest = { showOAuthNoticeDialog = false },
+            containerColor = CardSurface,
+            shape = RoundedCornerShape(20.dp),
+            icon = {
+                AppleIconBadge(
+                    icon = Icons.Outlined.Key,
+                    containerColor = AlertAmberBg,
+                    iconTint = AlertAmber
+                )
+            },
+            title = {
+                Text(
+                    text = "Google Drive OAuth Notice",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                    color = PrimaryInk
+                )
+            },
+            text = {
+                Text(
+                    text = "Google Drive OAuth requires SHA-1 registration in Google Cloud Console. Local JSON Backup & Google Sheets Webhook are active and ready.",
+                    fontSize = 12.5.sp,
+                    color = SecondaryMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showOAuthNoticeDialog = false
+                        onExportLocalBackup()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ForestGreen,
+                        contentColor = PureWhite
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Export Local Backup Now", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showOAuthNoticeDialog = false },
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close", color = PrimaryInk)
+                }
+            },
+            modifier = Modifier.testTag("dialog_oauth_notice")
         )
     }
 }
