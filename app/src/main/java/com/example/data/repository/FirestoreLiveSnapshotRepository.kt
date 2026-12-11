@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
-import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.extractMapList
 import com.example.data.firestore.handleFirestoreError
@@ -39,9 +38,7 @@ class FirestoreLiveSnapshotRepository(
     private val localRepository: AgencyRepository
 ) {
     constructor(context: Context, localRepository: AgencyRepository) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ).apply {
+        db = FirebaseFirestore.getInstance().apply {
             runCatching {
                 firestoreSettings = FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())

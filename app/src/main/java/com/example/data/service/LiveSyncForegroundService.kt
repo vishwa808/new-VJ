@@ -248,8 +248,7 @@ class LiveSyncForegroundService : Service() {
     private fun getSafeFirestore(): FirebaseFirestore? {
         if (!isFirebaseConfigured()) return null
         return try {
-            val dbId = applicationContext.getString(R.string.firestore_database_id)
-            FirebaseFirestore.getInstance(dbId).apply {
+            FirebaseFirestore.getInstance().apply {
                 runCatching {
                     firestoreSettings = FirebaseFirestoreSettings.Builder()
                         .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())

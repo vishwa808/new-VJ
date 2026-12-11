@@ -2,7 +2,6 @@ package com.example.data.firestore
 
 import android.content.Context
 import android.util.Log
-import com.example.R
 import com.example.data.model.DailyClosingEntity
 import com.example.data.model.OrderEntity
 import com.google.firebase.Firebase
@@ -102,7 +101,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
     private val tag = "FirestoreCashClosing"
 
     private val db: FirebaseFirestore by lazy {
-        FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id)).apply {
+        FirebaseFirestore.getInstance().apply {
             runCatching {
                 firestoreSettings = FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())

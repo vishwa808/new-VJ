@@ -314,7 +314,7 @@ class CloudHeartbeatProber(
                     serviceName = "Firebase",
                     status = CloudServiceProbeStatus.ONLINE,
                     latencyMs = latencyMs,
-                    detail = "Firestore DB verified (${latencyMs}ms)",
+                    detail = "Cloud Firestore (default) verified (${latencyMs}ms)",
                     checkedAtMs = System.currentTimeMillis()
                 )
             } else {

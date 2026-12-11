@@ -875,8 +875,8 @@ fun SyncHealthScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 DiagnosticInfoRow(
-                    label = "Named Database ID",
-                    value = viewModel.firestoreSyncManager.databaseId,
+                    label = "Firestore Database",
+                    value = "Cloud Firestore (default)",
                     isMono = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))

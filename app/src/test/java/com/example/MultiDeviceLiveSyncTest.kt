@@ -839,9 +839,7 @@ class MultiDeviceLiveSyncTest {
             runCatching { com.google.firebase.FirebaseApp.initializeApp(app) }
         }
         val firestoreDb = if (com.google.firebase.FirebaseApp.getApps(app).isNotEmpty()) {
-            com.google.firebase.firestore.FirebaseFirestore.getInstance(
-                app.getString(R.string.firestore_database_id)
-            )
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
         } else {
             return@runBlocking
         }

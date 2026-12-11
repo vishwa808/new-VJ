@@ -1424,11 +1424,10 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `verify FirestoreSyncManager initializes with named database and supports multi-device sync`() {
+    fun `verify FirestoreSyncManager initializes with default database and supports multi-device sync`() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val syncManager = com.example.data.firestore.FirestoreSyncManager(app)
-        val expectedDbId = app.getString(R.string.firestore_database_id)
-        assertEquals("ai-studio-android-vjagency-12b8a6e3-b3e3-4ca4-919a-d59bb89793b1", expectedDbId)
+        assertEquals("(default)", syncManager.databaseId)
 
         // Verify listeners can start and stop gracefully
         syncManager.startRealtimeListeners(

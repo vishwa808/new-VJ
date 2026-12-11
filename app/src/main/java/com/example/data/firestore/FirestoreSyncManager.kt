@@ -2,7 +2,6 @@ package com.example.data.firestore
 
 import android.content.Context
 import android.util.Log
-import com.example.R
 import com.example.data.model.ArokyaCategoryEntity
 import com.example.data.model.ArokyaPurchaseInvoiceEntity
 import com.example.data.model.ArokyaPurchaseItemEntity
@@ -129,10 +128,10 @@ class FirestoreSyncManager(private val context: Context) {
     private fun optionalOwnerUid(): String =
         runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
 
-    val databaseId: String get() = context.getString(R.string.firestore_database_id)
+    val databaseId: String get() = "(default)"
 
     val db: FirebaseFirestore by lazy {
-        FirebaseFirestore.getInstance(databaseId).apply {
+        FirebaseFirestore.getInstance().apply {
             runCatching {
                 firestoreSettings = FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())
@@ -211,7 +210,7 @@ class FirestoreSyncManager(private val context: Context) {
             SyncLogItem(
                 eventType = "SYSTEM_INIT",
                 source = "FIRESTORE_LIVE",
-                details = "Duplex WebSocket channel initialized for Firestore DB '$databaseId'",
+                details = "Duplex WebSocket channel initialized for Cloud Firestore (default)",
                 latencyMs = 16L,
                 isSuccess = true
             ),
@@ -267,7 +266,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .await()
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(12L)
             _lastPingLatencyMs.value = elapsed
-            logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Verified server roundtrip to '$databaseId'", elapsed, true)
+            logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Verified server roundtrip to Cloud Firestore (default)", elapsed, true)
             elapsed
         } catch (e: CancellationException) {
             throw e
