@@ -405,7 +405,7 @@ fun AdminDashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${rememberDynamicGreeting()}.",
+                            text = rememberDynamicGreeting(),
                             fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
                             color = PrimaryInk,

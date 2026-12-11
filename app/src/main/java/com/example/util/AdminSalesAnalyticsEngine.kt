@@ -20,25 +20,30 @@ enum class SalesAnalyticsPeriod(val label: String) {
     ALL_TIME("All Time")
 }
 
-fun getDynamicGreeting(): String {
-    val now = java.time.LocalTime.now()
-    val totalMins = now.hour * 60 + now.minute
-    return when {
-        totalMins in 300..719 -> "Good morning"     // 05:00 to 11:59
-        totalMins in 720..1019 -> "Good afternoon"  // 12:00 to 16:59
-        totalMins in 1020..1259 -> "Good evening"   // 17:00 to 20:59
-        else -> "Good night"                          // 21:00 to 04:59
+object TimeGreeting {
+    fun current(): String {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return when (hour) {
+            in 5..11 -> "Good morning."
+            in 12..16 -> "Good afternoon."
+            in 17..20 -> "Good evening."
+            else -> "Good night."
+        }
     }
+}
+
+fun getDynamicGreeting(): String {
+    return TimeGreeting.current()
 }
 
 @androidx.compose.runtime.Composable
 fun rememberDynamicGreeting(): String {
-    var greeting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(getDynamicGreeting()) }
+    var greeting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TimeGreeting.current()) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                greeting = getDynamicGreeting()
+                greeting = TimeGreeting.current()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -47,7 +52,7 @@ fun rememberDynamicGreeting(): String {
     androidx.compose.runtime.LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(60_000)
-            greeting = getDynamicGreeting()
+            greeting = TimeGreeting.current()
         }
     }
     return greeting
