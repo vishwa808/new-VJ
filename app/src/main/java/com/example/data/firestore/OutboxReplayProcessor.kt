@@ -40,24 +40,18 @@ object OutboxReplayProcessor {
         val appContext = context.applicationContext
         val firebaseReady = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
         val isPlaceholder = firebaseReady && isPlaceholderGoogleServices(appContext)
-        val hasFirebaseUser = firebaseReady && !isPlaceholder && isFirebaseCloudUserSignedIn(appContext)
+        val canUseFirestore = firebaseReady && !isPlaceholder
         val sheetsRepo = GoogleSheetsSyncRepository(appContext)
         val webhookConfigured = sheetsRepo.getSheetWebhookUrl().isNotBlank()
 
         val database = AppDatabase.getDatabase(appContext)
         val repository = AgencyRepository(database)
 
-        if (!hasFirebaseUser && !webhookConfigured) {
+        if (!canUseFirestore && !webhookConfigured) {
             val pendingCount = runCatching { database.syncOutboxDao().getPendingEvents().size }.getOrDefault(0)
             val statusMessage = when {
                 isPlaceholder ->
                     "Placeholder google-services detected ($PLACEHOLDER_FIREBASE_PROJECT_ID). Working offline with local Room ($pendingCount pending)."
-                firebaseReady ->
-                    if (pendingCount > 0) {
-                        "Cloud sync paused: Google sign-in required ($pendingCount record(s) saved locally in Room)"
-                    } else {
-                        "Cloud sync paused: Google sign-in required"
-                    }
                 else ->
                     if (pendingCount > 0) {
                         "$pendingCount record(s) queued locally in Room until cloud or Sheet webhook is active"
@@ -74,12 +68,12 @@ object OutboxReplayProcessor {
         }
 
         flushMutex.withLock {
-            val syncManager = if (hasFirebaseUser) {
+            val syncManager = if (canUseFirestore) {
                 FirestoreSyncManager(appContext).also { it.ensureNetworkEnabled() }
             } else {
                 null
             }
-            val cashClosingRepo = if (hasFirebaseUser) {
+            val cashClosingRepo = if (canUseFirestore) {
                 FirestoreCashClosingRepository(appContext)
             } else {
                 null

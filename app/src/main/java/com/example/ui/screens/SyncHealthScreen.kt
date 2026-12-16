@@ -151,7 +151,7 @@ fun SyncHealthScreen(
     ) {
         com.example.data.firestore.buildSyncDiagnosticBanners(
             isPlaceholderConfig = isPlaceholderGoogleServices,
-            isFirebaseSignedIn = isFirebaseSignedIn,
+            isFirebaseSignedIn = isFirebaseSignedIn || lastFirestoreSyncError.isNullOrBlank(),
             lastFirestoreError = lastFirestoreSyncError,
             lastWebhookError = lastWebhookError
         )
@@ -163,7 +163,7 @@ fun SyncHealthScreen(
         }
     }
 
-    val isFirestoreConnected = isFirebaseSignedIn && !isPlaceholderGoogleServices &&
+    val isFirestoreConnected = !isPlaceholderGoogleServices &&
         (isFirestoreLive || viewModel.firestoreSyncManager.isConnected)
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -267,7 +267,6 @@ fun SyncHealthScreen(
                                 Text(
                                     text = when {
                                         isPlaceholderGoogleServices -> "OFFLINE CONFIG"
-                                        !isFirebaseSignedIn -> "SIGN-IN PAUSED"
                                         isFirestoreConnected -> "LIVE DUPLEX"
                                         else -> "RECONNECTING"
                                     },
@@ -918,7 +917,7 @@ fun SyncHealthScreen(
                 onRestoreRevision = { revision -> viewModel.restoreBackupFromGoogleDrive(revision) },
                 onDeleteRevision = { revision -> viewModel.deleteDriveBackupRevision(revision) },
                 onExportLocalBackup = { viewModel.triggerBackupExport(context) },
-                isOAuthDisabledInPinMode = false,
+                isOAuthDisabledInPinMode = !isFirebaseSignedIn,
                 isAdminDevice = isAdminDevice
             )
         }

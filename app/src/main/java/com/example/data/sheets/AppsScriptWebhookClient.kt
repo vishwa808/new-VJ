@@ -194,11 +194,25 @@ class AppsScriptWebhookClient(
             }
             if (response.statusCode in 200..299 || response.statusCode == 302) {
                 val parsedJson = runCatching { JSONObject(response.responseBody.trim()) }.getOrNull()
-                if (parsedJson != null && parsedJson.has("ok") && !parsedJson.optBoolean("ok", true)) {
-                    val serverError = parsedJson.optString("error").ifBlank { "Apps Script rejected request" }
-                    return@withContext Result.failure(
-                        AppsScriptWebhookException(statusCode = response.statusCode, message = serverError)
-                    )
+                if (parsedJson != null) {
+                    val hasOk = parsedJson.has("ok")
+                    val okValue = parsedJson.optBoolean("ok", false)
+                    val statusValue = parsedJson.optString("status", "").trim()
+                    val isExplicitSuccess = (hasOk && okValue) ||
+                        statusValue.equals("success", ignoreCase = true) ||
+                        statusValue.equals("ok", ignoreCase = true)
+                    val isExplicitFailure = (hasOk && !okValue) ||
+                        (parsedJson.has("status") &&
+                            !statusValue.equals("success", ignoreCase = true) &&
+                            !statusValue.equals("ok", ignoreCase = true))
+                    if (isExplicitFailure && !isExplicitSuccess) {
+                        val serverError = parsedJson.optString("error")
+                            .ifBlank { parsedJson.optString("message") }
+                            .ifBlank { "Apps Script rejected request" }
+                        return@withContext Result.failure(
+                            AppsScriptWebhookException(statusCode = response.statusCode, message = serverError)
+                        )
+                    }
                 }
                 Result.success(response)
             } else {

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
@@ -29,7 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [33])
 class CustomerOrdersRoomTest {
 
     @get:Rule
@@ -133,8 +134,8 @@ class CustomerOrdersRoomTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Lakshmi Milk Point").assertIsDisplayed()
-        composeRule.onNodeWithText("Qty: 8").assertIsDisplayed()
-        composeRule.onNodeWithText("Confirmed").assertIsDisplayed()
+        composeRule.onNodeWithText("Lakshmi Milk Point").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Qty: 8").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Confirmed").performScrollTo().assertIsDisplayed()
     }
 }

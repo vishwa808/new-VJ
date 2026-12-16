@@ -65,7 +65,10 @@ android {
     buildConfigField(
       "String",
       "SHEET_WEBHOOK_URL",
-      quotedBuildConfigString("SHEET_WEBHOOK_URL", "UNSET")
+      quotedBuildConfigString(
+        "SHEET_WEBHOOK_URL",
+        "https://script.google.com/macros/s/AKfycbznalmbmPSs3UsdrrTLPEDmynRPmrklGsmxXQKaVXukT6loFcsikHWBSahLKGZlba_tTQ/exec"
+      )
     )
     buildConfigField(
       "String",

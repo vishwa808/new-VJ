@@ -3,7 +3,7 @@ const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
 
 const PROJECT_ID = "demo-no-project";
-const DATABASE_ID = "ai-studio-android-vjagency-12b8a6e3-b3e3-4ca4-919a-d59bb89793b1";
+const DATABASE_ID = "(default)";
 const ADMIN_EMAIL = "capvishwavs360d@gmail.com";
 const STAFF_EMAIL = "rajesh.line1@gmail.com";
 const STAFF2_EMAIL = "suresh.line2@gmail.com";

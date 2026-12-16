@@ -309,14 +309,6 @@ class CloudHeartbeatProber(
                     checkedAtMs = now
                 )
             }
-            if (!com.example.data.firestore.isFirebaseCloudUserSignedIn(context.applicationContext)) {
-                return CloudServiceProbeResult(
-                    serviceName = "Firebase",
-                    status = CloudServiceProbeStatus.STANDBY,
-                    detail = "Cloud sync paused: Google sign-in required",
-                    checkedAtMs = now
-                )
-            }
 
             val syncManager = FirestoreSyncManager(context.applicationContext)
             val networkReady = syncManager.ensureNetworkEnabled()

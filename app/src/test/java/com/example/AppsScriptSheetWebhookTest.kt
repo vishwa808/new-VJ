@@ -16,6 +16,7 @@ import com.example.data.model.UserRole
 import com.example.data.repository.AgencyRepository
 import com.example.data.sheets.AppsScriptWebhookClient
 import com.example.data.sheets.AppsScriptWebhookPayload
+import com.example.data.sheets.GoogleSheetsConfig
 import com.example.data.sheets.GoogleSheetsOAuthHelper
 import com.example.data.sheets.GoogleSheetsPreferences
 import com.example.data.sheets.GoogleSheetsSyncRepository
@@ -251,7 +252,8 @@ class AppsScriptSheetWebhookTest {
     fun `GoogleSheetsPreferences persists sheetWebhookUrl and builds virtual workbook`() {
         val prefs = GoogleSheetsPreferences(appContext)
         val repo = GoogleSheetsSyncRepository(appContext, preferences = prefs)
-        assertEquals("", repo.getSheetWebhookUrl())
+        assertEquals(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, repo.getSheetWebhookUrl())
+        assertEquals(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, BuildConfig.SHEET_WEBHOOK_URL)
 
         val url = "https://script.google.com/macros/s/AKfycbyCustomSheetUrl/exec"
 
@@ -266,6 +268,18 @@ class AppsScriptSheetWebhookTest {
 
         repo.saveSheetWebhookUrl("")
         assertEquals("", repo.getSheetWebhookUrl())
+    }
+
+    @Test
+    fun `Apps Script webhook accepts both ok true and status success JSON responses`() = runBlocking {
+        val okClient = AppsScriptWebhookClient(FakeWebhookTransport(statusCode = 200, responseBody = """{"ok":true}"""))
+        val statusSuccessClient = AppsScriptWebhookClient(FakeWebhookTransport(statusCode = 200, responseBody = """{"status":"success","row":12}"""))
+        val errorStatusClient = AppsScriptWebhookClient(FakeWebhookTransport(statusCode = 200, responseBody = """{"status":"error","message":"Denied"}"""))
+        val payload = AppsScriptWebhookPayload(action = "ORDER_CONFIRMED", branchId = "VJ-HQ")
+
+        assertTrue(okClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isSuccess)
+        assertTrue(statusSuccessClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isSuccess)
+        assertTrue(errorStatusClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isFailure)
     }
 
     @Test

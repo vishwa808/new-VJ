@@ -2190,35 +2190,102 @@ fun MobileOrderProductCard(
                 }
             }
 
-            // Row 3: Quick Tray (+1T = N pcs), Quick Piece (+1 Pc), and Custom Entry buttons
-            Row(
+            // Row 3: Quick Tray (+1T = N pcs) and Custom/Cart Entry side-by-side with generous >= 100dp widths
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (product.stockQty > 0 && product.isRateConfigured) {
-                    OutlinedButton(
-                        onClick = onQuickTrayClick,
-                        enabled = product.isRateConfigured && product.stockQty > 0,
-                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("quick_tray_${product.id}")
-                    ) {
-                        Text(
-                            text = "+1T (${product.safeTrayCount})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ForestGreen,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (product.stockQty > 0 && product.isRateConfigured) {
+                        OutlinedButton(
+                            onClick = onQuickTrayClick,
+                            enabled = product.isRateConfigured && product.stockQty > 0,
+                            border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quick_tray_${product.id}")
+                        ) {
+                            Text(
+                                text = "+1T (${product.safeTrayCount})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ForestGreen,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
+                    if (currentQty > 0) {
+                        Button(
+                            onClick = onCardClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = SoftSage),
+                            border = BorderStroke(1.dp, ForestGreen),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("edit_cart_${product.id}")
+                        ) {
+                            Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(14.dp), tint = ForestGreen)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${productCartItems.sumOf { it.qtyPieces }} pcs",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ForestGreen,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onCardClick,
+                            enabled = product.isRateConfigured && (product.stockQty > 0 || prodVariants.any { it.stockQty > 0 }),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ForestGreen,
+                                disabledContainerColor = HairlineBorder
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("add_to_cart_${product.id}")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (product.isRateConfigured) PureWhite else SecondaryMuted
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (product.isRateConfigured) "Qty" else "Rate Pending",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (product.isRateConfigured) PureWhite else SecondaryMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (product.stockQty > 0 && product.isRateConfigured) {
                     OutlinedButton(
                         onClick = onQuickPieceClick,
                         enabled = product.isRateConfigured && product.stockQty > 0,
@@ -2226,75 +2293,15 @@ fun MobileOrderProductCard(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(0.85f)
+                            .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("quick_piece_${product.id}")
                     ) {
                         Text(
-                            text = "+1 Pc",
+                            text = "+1 Loose Piece",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = PrimaryInk,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (currentQty > 0) {
-                    Button(
-                        onClick = onCardClick,
-                        colors = ButtonDefaults.buttonColors(containerColor = SoftSage),
-                        border = BorderStroke(1.dp, ForestGreen),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("edit_cart_${product.id}")
-                    ) {
-                        Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(14.dp), tint = ForestGreen)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${productCartItems.sumOf { it.qtyPieces }} pcs",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ForestGreen,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = onCardClick,
-                        enabled = product.isRateConfigured && (product.stockQty > 0 || prodVariants.any { it.stockQty > 0 }),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ForestGreen,
-                            disabledContainerColor = HairlineBorder
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .heightIn(min = 48.dp)
-                            .testTag("add_to_cart_${product.id}")
-                    ) {
-                        Icon(
-                            Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (product.isRateConfigured) PureWhite else SecondaryMuted
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (product.isRateConfigured) "Qty" else "Rate Pending",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (product.isRateConfigured) PureWhite else SecondaryMuted,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -2402,7 +2409,7 @@ fun MobileAuthorizedBillCard(
                     onClick = onRequestReplacement,
                     border = BorderStroke(1.dp, HairlineBorder),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -2414,6 +2421,7 @@ fun MobileAuthorizedBillCard(
                         color = PrimaryInk,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -2422,7 +2430,7 @@ fun MobileAuthorizedBillCard(
                     onClick = onViewBill,
                     border = BorderStroke(1.dp, HairlineBorder),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -2436,6 +2444,7 @@ fun MobileAuthorizedBillCard(
                         color = PrimaryInk,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -2449,7 +2458,7 @@ fun MobileAuthorizedBillCard(
                     onClick = onPrint,
                     border = BorderStroke(1.dp, HairlineBorder),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -2463,6 +2472,7 @@ fun MobileAuthorizedBillCard(
                         color = ForestGreen,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -2472,7 +2482,7 @@ fun MobileAuthorizedBillCard(
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -2486,6 +2496,7 @@ fun MobileAuthorizedBillCard(
                         color = PureWhite,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

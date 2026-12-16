@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 import java.net.UnknownHostException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [33])
 class HardeningSecurityAndSyncTest {
 
     @Test

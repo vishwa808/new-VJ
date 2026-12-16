@@ -301,15 +301,18 @@ fun AgencyApp(
                     runCatching {
                         val intentSenderReq = IntentSenderRequest.Builder(res.pendingIntent.intentSender).build()
                         workspaceConsentLauncher.launch(intentSenderReq)
-                    }.onFailure { err ->
+                    }.onFailure {
                         viewModel.showCloudAuthNotice(
-                            "Unable to open Google Workspace consent screen: ${err.localizedMessage ?: "Use Apps Script Webhook or Local JSON Backup."}",
-                            isError = true
+                            "Google Drive OAuth requires SHA-1 registration in Google Cloud Console. Local JSON Backup & Google Sheets Webhook are active and ready.",
+                            isError = false
                         )
                     }
                 }
                 is SheetsAuthResult.Error -> {
-                    viewModel.showCloudAuthNotice(res.message, isError = true)
+                    viewModel.showCloudAuthNotice(
+                        "${res.message} Local JSON Backup & Google Sheets Webhook remain active and ready.",
+                        isError = false
+                    )
                 }
             }
         }

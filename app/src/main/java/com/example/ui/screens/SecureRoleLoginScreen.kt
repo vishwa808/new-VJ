@@ -588,7 +588,7 @@ fun SecureRoleLoginScreen(
                             isAccountDeactivated -> "Account Deactivated by Admin"
                             isPlaceholderGoogleServices -> "Placeholder google-services detected"
                             isFirebaseCloudSignedIn -> "Cloud Sync Active (${firebaseUserEmail.ifBlank { "Google Account" }})"
-                            else -> "Cloud sync paused: Google sign-in required"
+                            else -> "PIN-Only Cloud & Local Mode Ready"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -604,7 +604,7 @@ fun SecureRoleLoginScreen(
                             isAccountDeactivated -> "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
                             isPlaceholderGoogleServices -> "Offline build detected (vj-agency-offline). PIN login and local Room storage work fully offline."
                             isFirebaseCloudSignedIn -> "Signed in for real-time Cloud Firestore sync across Admin and Employee devices."
-                            else -> "Sign in with Google to enable Cloud Firestore sync, or continue offline with local Room data."
+                            else -> "Log in directly with your username and PIN. Cloud Firestore (default) & Google Sheets Webhook sync automatically."
                         },
                         fontSize = 11.5.sp,
                         color = SecondaryMuted

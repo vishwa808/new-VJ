@@ -207,14 +207,14 @@ class SupplierInwardPurchaseTest {
         composeRule.onNodeWithTag("inward_crate_count_input").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("add_item_to_inward_btn").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("inward_form_validation_error").assertTextContains("positive crate quantity", substring = true)
+        composeRule.onNodeWithTag("inward_form_validation_error").assertTextContains("positive quantity", substring = true)
 
         // 3. Add first batch & quantity
         composeRule.onNodeWithTag("inward_crate_count_input").performScrollTo().performTextInput("30")
         composeRule.onNodeWithTag("add_item_to_inward_btn").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("inward_manifest_item_0").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Batch: BCH-LOT-901").assertIsDisplayed()
+        composeRule.onNodeWithText("Batch: BCH-LOT-901", substring = true).performScrollTo().assertIsDisplayed()
 
         // 4. Add second distinct batch for same SKU
         composeRule.onNodeWithTag("inward_batch_number_input").performScrollTo().performTextClearance()
@@ -245,7 +245,7 @@ class SupplierInwardPurchaseTest {
     }
 
     @Test
-    fun `SupplierInwardFirestoreStatusBanner displays Sign-In button when signed out and Synced pill when live`() {
+    fun `SupplierInwardFirestoreStatusBanner displays Live Sync info when signed out and Synced pill when live`() {
         composeRule.setContent {
             MyApplicationTheme {
                 Column {
@@ -269,7 +269,9 @@ class SupplierInwardPurchaseTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("inward_google_signin_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("inward_google_signin_btn").assertDoesNotExist()
+        composeRule.onNodeWithText("Live Firestore Sync", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Real-Time Firestore Inventory Sync Active").assertIsDisplayed()
         composeRule.onNodeWithTag("inward_sync_success_pill").assertIsDisplayed()
         composeRule.onNodeWithText("BCH-LIVE-1", substring = true).assertIsDisplayed()
     }

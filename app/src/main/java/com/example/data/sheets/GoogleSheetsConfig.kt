@@ -11,7 +11,8 @@ object GoogleSheetsConfig {
 
     const val DEFAULT_WORKBOOK_TITLE = "VJ Agency Live Orders"
     const val UNSET_VALUE = "UNSET"
-    const val DEFAULT_SHEET_WEBHOOK_URL = ""
+    const val DEFAULT_SHEET_WEBHOOK_URL =
+        "https://script.google.com/macros/s/AKfycbznalmbmPSs3UsdrrTLPEDmynRPmrklGsmxXQKaVXukT6loFcsikHWBSahLKGZlba_tTQ/exec"
     const val CONFIG_DOC_ID = "google_sheets"
     const val ORDERS_TAB = "Orders"
     const val ORDER_ITEMS_TAB = "Order_Items"
@@ -138,7 +139,7 @@ class GoogleSheetsPreferences(context: Context) {
         ) {
             return buildConfigUrl
         }
-        return ""
+        return GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL
     }
 
     fun isWebhookConfigured(): Boolean = getSheetWebhookUrl().isNotBlank()

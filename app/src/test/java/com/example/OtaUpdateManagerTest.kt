@@ -1,12 +1,12 @@
 package com.example
 
 import android.content.Context
-import android.os.Environment
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.update.OtaReleaseInfo
 import com.example.data.update.OtaUpdateManager
@@ -15,9 +15,11 @@ import com.example.data.update.OtaVersionTransport
 import com.example.ui.components.OtaUpdateDialog
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +33,16 @@ class OtaUpdateManagerTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Before
+    @After
+    fun resetFileProviderStaticCache() {
+        runCatching {
+            val field = FileProvider::class.java.getDeclaredField("sCache")
+            field.isAccessible = true
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
+    }
 
     private class FakeVersionTransport(
         private val responseProvider: (String) -> String
@@ -143,9 +155,10 @@ class OtaUpdateManagerTest {
     @Test
     fun `buildFileProviderApkUri generates valid content URI for downloaded APK`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)!!
-        if (!downloadsDir.exists()) downloadsDir.mkdirs()
-        val fakeApk = File(downloadsDir, "vj-agency-v9.apk").apply {
+        val exportCacheDir = File(context.cacheDir, "exports").apply {
+            if (!exists()) mkdirs()
+        }
+        val fakeApk = File(exportCacheDir, "vj-agency-v9.apk").apply {
             writeText("dummy-apk")
         }
 

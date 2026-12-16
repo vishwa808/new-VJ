@@ -346,7 +346,7 @@ fun AppleStatusPill(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
         ) {
             if (icon != null) {
                 Icon(
@@ -360,6 +360,7 @@ fun AppleStatusPill(
             Text(
                 text = text,
                 fontSize = 11.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = resolvedContent,
                 maxLines = 1,

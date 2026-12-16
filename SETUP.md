@@ -100,10 +100,9 @@ Install the Firebase CLI (`npm install -g firebase-tools`), sign in (`firebase l
 firebase deploy --only firestore:rules
 ```
 
-> **Important (`(default)` vs Named Database):**
-> - The Android Kotlin code connects to **`Cloud Firestore (default)`** via `FirebaseFirestore.getInstance()` (per the Spark free-tier setup).
-> - `firebase.json` and `app/src/main/res/values/firebase_applet_config.xml` retain the named database ID `ai-studio-android-vjagency-12b8a6e3-b3e3-4ca4-919a-d59bb89793b1`, so `firebase deploy --only firestore:rules` deploys to that named database only.
-> - **Make sure you also publish the contents of `firestore.rules` to your `(default)` database** in **Firebase Console → Firestore Database → `(default)` → Rules** (unless you switch the app back to the named database).
+> **Important (`(default)` Spark Plan Database):**
+> - All Firestore connections across the Android app, `firebase.json`, `app/src/main/res/values/firebase_applet_config.xml`, and `firestore.test.js` target the standard **`(default)`** Cloud Firestore database so the app runs on Firebase's free Spark plan.
+> - Running `firebase deploy --only firestore:rules` deploys `firestore.rules` directly to `(default)`.
 
 ### 3.4 Restrict the Firebase API Key in Google Cloud Console
 1. Open **Google Cloud Console -> APIs & Services -> Credentials**.
