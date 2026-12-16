@@ -84,6 +84,7 @@ fun GoogleDriveBackupCard(
     onRestoreRevision: (DriveBackupRevision) -> Unit,
     onDeleteRevision: (DriveBackupRevision) -> Unit = {},
     onExportLocalBackup: () -> Unit = {},
+    isOAuthDisabledInPinMode: Boolean = false,
     isAdminDevice: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -302,10 +303,14 @@ fun GoogleDriveBackupCard(
                     Button(
                         onClick = {
                             if (folder == null) {
-                                try {
-                                    onConnectWorkspace()
-                                } catch (e: Exception) {
+                                if (isOAuthDisabledInPinMode) {
                                     showOAuthNoticeDialog = true
+                                } else {
+                                    try {
+                                        onConnectWorkspace()
+                                    } catch (e: Exception) {
+                                        showOAuthNoticeDialog = true
+                                    }
                                 }
                             } else {
                                 onBackupNow()
@@ -619,7 +624,7 @@ fun GoogleDriveBackupCard(
             },
             title = {
                 Text(
-                    text = "Google Drive OAuth Notice",
+                    text = "Google Drive OAuth Disabled",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 17.sp,
                     color = PrimaryInk
@@ -627,7 +632,7 @@ fun GoogleDriveBackupCard(
             },
             text = {
                 Text(
-                    text = "Google Drive OAuth requires SHA-1 registration in Google Cloud Console. Local JSON Backup & Google Sheets Webhook are active and ready.",
+                    text = "Google Sign-In OAuth is disabled in PIN-only mode (requires SHA-1 registration in Google Cloud Console). Cloud Firestore (default), Google Sheets Webhook, and Local JSON Backup are active and ready.",
                     fontSize = 12.5.sp,
                     color = SecondaryMuted
                 )
@@ -643,9 +648,11 @@ fun GoogleDriveBackupCard(
                         contentColor = PureWhite
                     ),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_export_local_json_backup")
                 ) {
-                    Text("Export Local Backup Now", fontWeight = FontWeight.SemiBold)
+                    Text("Export Local JSON Backup", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {

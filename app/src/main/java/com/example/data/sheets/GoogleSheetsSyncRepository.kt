@@ -22,7 +22,8 @@ class GoogleSheetsSyncRepository(
     fun getSheetWebhookUrl(): String = preferences.getSheetWebhookUrl()
 
     fun saveSheetWebhookUrl(url: String): GoogleSheetsWorkbookConfig? {
-        val clean = url.trim()
+        val trimmed = url.trim()
+        val clean = if (trimmed.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) "" else trimmed
         preferences.saveSheetWebhookUrl(clean)
         if (clean.isBlank()) {
             return preferences.getWorkbookConfig()
@@ -52,7 +53,7 @@ class GoogleSheetsSyncRepository(
         overrideUrl: String? = null
     ): Result<WebhookPostResult> {
         val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
-        if (webhookUrl.isBlank()) {
+        if (webhookUrl.isBlank() || webhookUrl.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
             return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
         }
         val json = runCatching { JSONObject(event.payloadJson) }.getOrNull() ?: JSONObject()
@@ -274,7 +275,7 @@ class GoogleSheetsSyncRepository(
         overrideUrl: String? = null
     ): Result<WebhookPostResult> {
         val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
-        if (webhookUrl.isBlank()) {
+        if (webhookUrl.isBlank() || webhookUrl.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
             return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
         }
         val itemsJson = JSONArray().apply {
@@ -327,7 +328,7 @@ class GoogleSheetsSyncRepository(
 
     suspend fun testWebhookConnection(overrideUrl: String? = null): Result<WebhookPostResult> {
         val webhookUrl = (overrideUrl ?: getSheetWebhookUrl()).trim()
-        if (webhookUrl.isBlank()) {
+        if (webhookUrl.isBlank() || webhookUrl.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
             return Result.success(WebhookPostResult(skipped = true, statusCode = 0))
         }
         val pingPayload = AppsScriptWebhookPayload(

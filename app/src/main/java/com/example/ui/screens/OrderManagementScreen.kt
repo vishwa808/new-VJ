@@ -589,9 +589,15 @@ private fun ShopSelectionView(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
+                                text = com.example.util.rememberDynamicGreeting(),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = ForestGreen
+                            )
+                            Text(
                                 text = "Beat · $currentUserRoute",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontSize = 13.5.sp,
                                 color = PrimaryInk
                             )
                             Text(

@@ -853,7 +853,11 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     suspend fun addEmployee(user: UserEntity) {
-        val normalizedUser = user.copy(email = user.email.trim().lowercase())
+        val hashedPin = com.example.util.DeviceSecurityManager.hashPinIfPlaintext(user.pin)
+        val normalizedUser = user.copy(
+            email = user.email.trim().lowercase(),
+            pin = hashedPin
+        )
         userDao.insertUser(normalizedUser)
         auditLogDao.insertLog(
             AuditLogEntity(
@@ -897,7 +901,12 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     suspend fun updateEmployee(id: String, name: String, phone: String, pin: String, route: String, deviceId: String) {
-        userDao.updateUser(id, name, phone, pin, route, deviceId)
+        val effectivePin = if (pin.isBlank()) {
+            userDao.getUserById(id)?.pin.orEmpty()
+        } else {
+            com.example.util.DeviceSecurityManager.hashPinIfPlaintext(pin)
+        }
+        userDao.updateUser(id, name, phone, effectivePin, route, deviceId)
     }
 
     suspend fun getUserByEmail(email: String): UserEntity? {
@@ -967,7 +976,7 @@ class AgencyRepository(private val database: AppDatabase) {
             id = cleanId,
             name = name.trim().ifBlank { existing?.name ?: cleanId },
             phone = phone.trim().ifBlank { existing?.phone ?: "" },
-            pin = existing?.pin ?: "1111",
+            pin = existing?.pin ?: "",
             role = role,
             route = route.trim().ifBlank { existing?.route ?: "Line 1: Central Bazaar & Station Beat" },
             isActive = isActive,
@@ -1090,7 +1099,8 @@ class AgencyRepository(private val database: AppDatabase) {
 
     /**
      * Authenticates an Admin account strictly using case-insensitive trimmed Username
-     * and exact Password matching. Blocks Employee credentials with a clear role mismatch error.
+     * and PIN verification (migrating legacy plaintext PINs on first successful login).
+     * Blocks Employee credentials with a clear role mismatch error.
      */
     suspend fun authenticateAdmin(identifier: String, pin: String): Result<UserEntity> {
         val cleanUsername = identifier.trim()
@@ -1099,9 +1109,15 @@ class AgencyRepository(private val database: AppDatabase) {
         }
 
         com.example.data.local.reconcileProductionUsers(database)
-        val user = userDao.authenticateUserAnyStatus(cleanUsername, pin)
+        val user = userDao.getUserByUsernameAnyStatus(cleanUsername)
+            ?: return Result.failure(IllegalArgumentException("Invalid username or password."))
 
-        if (user == null || user.pin != pin) {
+        if (user.pin.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid username or password."))
+        }
+
+        val verification = com.example.util.DeviceSecurityManager.verifyPinAgainstStored(pin, user.pin)
+        if (!verification.matched) {
             return Result.failure(IllegalArgumentException("Invalid username or password."))
         }
 
@@ -1125,20 +1141,29 @@ class AgencyRepository(private val database: AppDatabase) {
             return Result.failure(SecurityException("This Admin account has been deactivated."))
         }
 
+        val finalUser = if (verification.needsMigration) {
+            val migratedHash = com.example.util.DeviceSecurityManager.hashPinSalted(pin)
+            userDao.updateUserPin(user.id, migratedHash)
+            user.copy(pin = migratedHash)
+        } else {
+            user
+        }
+
         auditLogDao.insertLog(
             AuditLogEntity(
-                userId = user.id,
-                userName = user.name,
+                userId = finalUser.id,
+                userName = finalUser.name,
                 action = "ADMIN_LOGIN_SUCCESS",
-                details = "Admin '${user.name}' authenticated into Admin Panel."
+                details = "Admin '${finalUser.name}' authenticated into Admin Panel."
             )
         )
-        return Result.success(user)
+        return Result.success(finalUser)
     }
 
     /**
      * Authenticates a Delivery Employee account strictly using case-insensitive trimmed Username
-     * and exact Password matching. Blocks Admin credentials with a clear role mismatch error.
+     * and salted PIN verification (migrating legacy plaintext PINs on first successful login).
+     * Blocks Admin credentials with a clear role mismatch error.
      */
     suspend fun authenticateStaff(identifier: String, pin: String): Result<UserEntity> {
         val cleanUsername = identifier.trim()
@@ -1147,9 +1172,19 @@ class AgencyRepository(private val database: AppDatabase) {
         }
 
         com.example.data.local.reconcileProductionUsers(database)
-        val userAny = userDao.authenticateUserAnyStatus(cleanUsername, pin)
+        val userAny = userDao.getUserByUsernameAnyStatus(cleanUsername)
+            ?: return Result.failure(IllegalArgumentException("Invalid username or password."))
 
-        if (userAny == null || userAny.pin != pin) {
+        if (userAny.pin.isBlank()) {
+            return if (userAny.role == UserRole.STAFF) {
+                Result.failure(IllegalStateException("Employee PIN is not configured yet. Ask your Admin to assign your PIN in Staff Management."))
+            } else {
+                Result.failure(SecurityException("Invalid credentials for selected role"))
+            }
+        }
+
+        val verification = com.example.util.DeviceSecurityManager.verifyPinAgainstStored(pin, userAny.pin)
+        if (!verification.matched) {
             return Result.failure(IllegalArgumentException("Invalid username or password."))
         }
 
@@ -1173,15 +1208,23 @@ class AgencyRepository(private val database: AppDatabase) {
             return Result.failure(SecurityException("ACCESS BLOCKED: Your employee account has been deactivated by Admin. Please contact your agency supervisor."))
         }
 
+        val finalUser = if (verification.needsMigration) {
+            val migratedHash = com.example.util.DeviceSecurityManager.hashPinSalted(pin)
+            userDao.updateUserPin(userAny.id, migratedHash)
+            userAny.copy(pin = migratedHash)
+        } else {
+            userAny
+        }
+
         auditLogDao.insertLog(
             AuditLogEntity(
-                userId = userAny.id,
-                userName = userAny.name,
+                userId = finalUser.id,
+                userName = finalUser.name,
                 action = "STAFF_LOGIN_SUCCESS",
-                details = "Staff '${userAny.name}' logged in for delivery beat: '${userAny.route}'."
+                details = "Staff '${finalUser.name}' logged in for delivery beat: '${finalUser.route}'."
             )
         )
-        return Result.success(userAny)
+        return Result.success(finalUser)
     }
 
     suspend fun logSecurityViolation(userId: String, userName: String, action: String, details: String) {
@@ -1200,16 +1243,19 @@ class AgencyRepository(private val database: AppDatabase) {
         if (requester.role != UserRole.ADMIN) {
             return Result.failure(IllegalAccessException("Only Admin can create staff accounts"))
         }
-        userDao.insertUser(newUser)
+        val securedUser = newUser.copy(
+            pin = com.example.util.DeviceSecurityManager.hashPinIfPlaintext(newUser.pin)
+        )
+        userDao.insertUser(securedUser)
         auditLogDao.insertLog(
             AuditLogEntity(
                 userId = requester.id,
                 userName = requester.name,
                 action = "CREATE_STAFF_ACCOUNT",
-                details = "Created staff account for ${newUser.name} (${newUser.phone}) on Arokya milk beat: ${newUser.route}"
+                details = "Created staff account for ${securedUser.name} (${securedUser.phone}) on Arokya milk beat: ${securedUser.route}"
             )
         )
-        return Result.success(newUser)
+        return Result.success(securedUser)
     }
 
     // Shop Registration with instant activation and duplicate detection

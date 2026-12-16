@@ -39,37 +39,54 @@ object OutboxReplayProcessor {
     ): SyncResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val firebaseReady = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
+        val isPlaceholder = firebaseReady && isPlaceholderGoogleServices(appContext)
+        val hasFirebaseUser = firebaseReady && !isPlaceholder && isFirebaseCloudUserSignedIn(appContext)
         val sheetsRepo = GoogleSheetsSyncRepository(appContext)
         val webhookConfigured = sheetsRepo.getSheetWebhookUrl().isNotBlank()
 
         val database = AppDatabase.getDatabase(appContext)
         val repository = AgencyRepository(database)
 
-        if (!firebaseReady && !webhookConfigured) {
+        if (!hasFirebaseUser && !webhookConfigured) {
             val pendingCount = runCatching { database.syncOutboxDao().getPendingEvents().size }.getOrDefault(0)
+            val statusMessage = when {
+                isPlaceholder ->
+                    "Placeholder google-services detected ($PLACEHOLDER_FIREBASE_PROJECT_ID). Working offline with local Room ($pendingCount pending)."
+                firebaseReady ->
+                    if (pendingCount > 0) {
+                        "Cloud sync paused: Google sign-in required ($pendingCount record(s) saved locally in Room)"
+                    } else {
+                        "Cloud sync paused: Google sign-in required"
+                    }
+                else ->
+                    if (pendingCount > 0) {
+                        "$pendingCount record(s) queued locally in Room until cloud or Sheet webhook is active"
+                    } else {
+                        "All VJ local records ready (local-first mode)"
+                    }
+            }
             return@withContext SyncResult(
                 totalProcessed = pendingCount,
                 successCount = 0,
                 failedCount = pendingCount,
-                message = if (pendingCount > 0) {
-                    "$pendingCount record(s) queued locally in Room until cloud or Sheet webhook is active"
-                } else {
-                    "All VJ local records ready (local-first mode)"
-                }
+                message = statusMessage
             )
         }
 
         flushMutex.withLock {
-            val syncManager = if (firebaseReady) {
+            val syncManager = if (hasFirebaseUser) {
                 FirestoreSyncManager(appContext).also { it.ensureNetworkEnabled() }
             } else {
                 null
             }
-            val cashClosingRepo = if (firebaseReady) {
+            val cashClosingRepo = if (hasFirebaseUser) {
                 FirestoreCashClosingRepository(appContext)
             } else {
                 null
             }
+
+            var sawPermissionDenied = false
+            var sawHtmlWebhookResponse = false
 
             val result = repository.syncPendingOutbox { event ->
                 var firestoreFailure: Throwable? = null
@@ -83,8 +100,11 @@ object OutboxReplayProcessor {
                     )
                     if (fsRes.isFailure) {
                         val err = fsRes.exceptionOrNull()
-                        val isPermissionDenied = (err as? FirebaseFirestoreException)?.code ==
-                            FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        val isPermissionDenied = isPermissionDeniedError(err)
+                        if (isPermissionDenied) {
+                            sawPermissionDenied = true
+                            Log.w(TAG, "Firestore PERMISSION_DENIED on ${event.eventType}: ${err?.message}")
+                        }
                         if (isPermissionDenied && webhookConfigured) {
                             Log.w(TAG, "Firestore PERMISSION_DENIED on ${event.eventType}; continuing with Apps Script webhook")
                         } else {
@@ -95,8 +115,12 @@ object OutboxReplayProcessor {
 
                 val webhookRes = sheetsRepo.postOutboxEventToWebhook(event, repository)
                 if (webhookRes.isFailure) {
+                    val webhookErr = webhookRes.exceptionOrNull()
+                    if (webhookErr is com.example.data.sheets.AppsScriptHtmlResponseException) {
+                        sawHtmlWebhookResponse = true
+                    }
                     return@syncPendingOutbox Result.failure(
-                        webhookRes.exceptionOrNull() ?: IllegalStateException("Apps Script webhook sync failed")
+                        webhookErr ?: IllegalStateException("Apps Script webhook sync failed")
                     )
                 }
 
@@ -107,10 +131,21 @@ object OutboxReplayProcessor {
                 }
             }
 
-            if (result.failedCount > 0) {
+            val enrichedResult = when {
+                sawPermissionDenied -> result.copy(
+                    message = "Cloud Firestore PERMISSION_DENIED: verify authorized Google account and deployed firestore.rules."
+                )
+                sawHtmlWebhookResponse -> result.copy(
+                    message = com.example.data.sheets.AppsScriptHtmlResponseException.HTML_RESPONSE_ERROR_MESSAGE
+                )
+                else -> result
+            }
+
+            // Do not schedule background retry loops on deterministic auth/config failures
+            if (enrichedResult.failedCount > 0 && !sawPermissionDenied && !sawHtmlWebhookResponse) {
                 BackgroundOutboxSyncWorker.enqueueConnectedFlush(appContext)
             }
-            result
+            enrichedResult
         }
     }
 

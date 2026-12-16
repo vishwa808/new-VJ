@@ -263,7 +263,8 @@ class LiveSyncForegroundService : Service() {
 
     private fun getSignedInUid(): String? {
         if (!isFirebaseConfigured()) return null
-        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
+        if (com.example.data.firestore.isPlaceholderGoogleServices(applicationContext)) return null
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     private fun isWebhookConfigured(): Boolean = runCatching {

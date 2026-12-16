@@ -1,6 +1,7 @@
 package com.example.data.sheets
 
 import android.util.Log
+import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,6 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppsScriptWebhookPayload(
     val action: String,
@@ -22,10 +24,12 @@ data class AppsScriptWebhookPayload(
     val items: JSONArray = JSONArray(),
     val totalAmount: Double = 0.0,
     val staffName: String = "",
-    val extras: Map<String, Any?> = emptyMap()
+    val extras: Map<String, Any?> = emptyMap(),
+    val token: String = ""
 ) {
     fun toJsonString(): String {
         val isoFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US)
+        val cleanToken = token.trim()
         return JSONObject().apply {
             put("action", action)
             put("branchId", branchId.ifBlank { "VJ-HQ" })
@@ -34,6 +38,9 @@ data class AppsScriptWebhookPayload(
             put("items", items)
             put("totalAmount", totalAmount)
             put("staffName", staffName.ifBlank { "VJ Staff" })
+            if (cleanToken.isNotBlank() && !cleanToken.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
+                put("token", cleanToken)
+            }
             for ((key, value) in extras) {
                 if (key !in RESERVED_KEYS && value != null) {
                     put(key, value)
@@ -43,7 +50,16 @@ data class AppsScriptWebhookPayload(
     }
 
     companion object {
-        private val RESERVED_KEYS = setOf("action", "branchId", "timestamp", "timestampMs", "items", "totalAmount", "staffName")
+        private val RESERVED_KEYS = setOf(
+            "action",
+            "branchId",
+            "timestamp",
+            "timestampMs",
+            "items",
+            "totalAmount",
+            "staffName",
+            "token"
+        )
     }
 }
 
@@ -60,9 +76,10 @@ interface WebhookTransport {
 
 class OkHttpWebhookTransport(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -78,30 +95,66 @@ class OkHttpWebhookTransport(
             .header("Accept", "application/json, text/plain, */*")
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            WebhookPostResult(
-                skipped = false,
-                statusCode = response.code,
-                responseBody = body,
-                latencyMs = latency
-            )
+        val call = client.newCall(request)
+        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWith(Result.failure(e))
+                    }
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    try {
+                        response.use { res ->
+                            val body = res.body?.string().orEmpty()
+                            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                            val result = WebhookPostResult(
+                                skipped = false,
+                                statusCode = res.code,
+                                responseBody = body,
+                                latencyMs = latency
+                            )
+                            if (continuation.isActive) {
+                                continuation.resumeWith(Result.success(result))
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resumeWith(Result.failure(e))
+                        }
+                    }
+                }
+            })
         }
     }
 }
 
 class AppsScriptWebhookException(val statusCode: Int, message: String) : IllegalStateException(message)
 
+class AppsScriptHtmlResponseException(
+    val statusCode: Int,
+    message: String = HTML_RESPONSE_ERROR_MESSAGE
+) : IllegalStateException(message) {
+    companion object {
+        const val HTML_RESPONSE_ERROR_MESSAGE =
+            "Apps Script webhook returned HTML instead of JSON. Check the Web App deployment URL and set 'Who has access' to 'Anyone'."
+    }
+}
+
 /**
- * Zero-OAuth HTTP POST JSON client for syncing Bills, Cash Collections, and Stock Updates
+ * HTTP POST JSON client for syncing Bills, Cash Collections, and Stock Updates
  * directly to a configurable Google Apps Script Web App URL (`sheetWebhookUrl`).
  *
- * When `sheetWebhookUrl` is blank, all sync calls complete silently with `skipped = true`
- * without triggering any OAuth consent UI or error popups.
+ * When `sheetWebhookUrl` is blank or `"UNSET"`, all sync calls complete cleanly with `skipped = true`
+ * and log a single warning without crashing.
  */
 class AppsScriptWebhookClient(
-    private val transport: WebhookTransport = OkHttpWebhookTransport()
+    private val transport: WebhookTransport = OkHttpWebhookTransport(),
+    private val defaultTokenProvider: () -> String = { BuildConfig.SHEET_WEBHOOK_TOKEN }
 ) {
     private val tag = "AppsScriptWebhook"
 
@@ -110,7 +163,10 @@ class AppsScriptWebhookClient(
         payload: AppsScriptWebhookPayload
     ): Result<WebhookPostResult> = withContext(Dispatchers.IO) {
         val cleanUrl = webhookUrl.trim()
-        if (cleanUrl.isBlank()) {
+        if (cleanUrl.isBlank() || cleanUrl.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
+            if (warnedUnsetWebhook.compareAndSet(false, true)) {
+                Log.w(tag, "SHEET_WEBHOOK_URL is UNSET — Google Sheets webhook sync is disabled.")
+            }
             return@withContext Result.success(WebhookPostResult(skipped = true, statusCode = 0))
         }
         if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
@@ -119,9 +175,31 @@ class AppsScriptWebhookClient(
             )
         }
         return@withContext try {
-            val bodyJson = payload.toJsonString()
+            val effectiveToken = payload.token.trim()
+                .ifBlank { defaultTokenProvider().trim() }
+                .takeIf { it.isNotBlank() && !it.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true) }
+                .orEmpty()
+            val payloadWithToken = if (effectiveToken.isNotBlank() && payload.token != effectiveToken) {
+                payload.copy(token = effectiveToken)
+            } else {
+                payload
+            }
+            val bodyJson = payloadWithToken.toJsonString()
             val response = transport.postJson(cleanUrl, bodyJson)
+            if (isHtmlResponse(response.responseBody)) {
+                Log.w(tag, "Webhook returned HTML (HTTP ${response.statusCode}) instead of JSON")
+                return@withContext Result.failure(
+                    AppsScriptHtmlResponseException(statusCode = response.statusCode)
+                )
+            }
             if (response.statusCode in 200..299 || response.statusCode == 302) {
+                val parsedJson = runCatching { JSONObject(response.responseBody.trim()) }.getOrNull()
+                if (parsedJson != null && parsedJson.has("ok") && !parsedJson.optBoolean("ok", true)) {
+                    val serverError = parsedJson.optString("error").ifBlank { "Apps Script rejected request" }
+                    return@withContext Result.failure(
+                        AppsScriptWebhookException(statusCode = response.statusCode, message = serverError)
+                    )
+                }
                 Result.success(response)
             } else {
                 val snippet = response.responseBody.take(180)
@@ -138,6 +216,23 @@ class AppsScriptWebhookClient(
         } catch (e: Exception) {
             Log.w(tag, "Webhook POST failed: ${e.message}")
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val warnedUnsetWebhook = AtomicBoolean(false)
+
+        fun isHtmlResponse(body: String): Boolean {
+            val trimmed = body.trimStart()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase(Locale.US)
+            return lower.startsWith("<!doctype html") ||
+                lower.startsWith("<html") ||
+                lower.startsWith("<head") ||
+                lower.startsWith("<body") ||
+                lower.startsWith("<title") ||
+                lower.contains("accounts.google.com/servicelogin") ||
+                (lower.startsWith("<") && (lower.contains("<html") || lower.contains("</html>")))
         }
     }
 }

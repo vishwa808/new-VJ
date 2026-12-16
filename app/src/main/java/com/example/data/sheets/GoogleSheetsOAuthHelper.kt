@@ -117,10 +117,56 @@ object GoogleSheetsOAuthHelper {
         request: AuthorizationRequest
     ): SheetsAuthResult {
         getCachedTokenOrNull()?.let { return SheetsAuthResult.Authorized(it) }
-        Log.i(TAG, "Google Workspace OAuth bypassed in zero-restriction mode; use Apps Script Webhook URL.")
-        return SheetsAuthResult.Error(
-            "Google OAuth bypassed to avoid 'This app is blocked'. Configure Apps Script Webhook URL in Sync Settings."
-        )
+        if (com.example.data.firestore.isPlaceholderGoogleServices(context)) {
+            return SheetsAuthResult.Error(
+                "Placeholder google-services.json detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID}). Replace google-services.json to enable Google Workspace OAuth."
+            )
+        }
+        return try {
+            val authResult: AuthorizationResult = Identity.getAuthorizationClient(context)
+                .authorize(request)
+                .await()
+            if (authResult.hasResolution()) {
+                val pendingIntent = authResult.pendingIntent
+                if (pendingIntent != null) {
+                    SheetsAuthResult.NeedsConsent(pendingIntent)
+                } else {
+                    SheetsAuthResult.Error("Google Workspace consent resolution was unavailable.")
+                }
+            } else {
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    cacheToken(token, authResult.grantedScopes.orEmpty())
+                    SheetsAuthResult.Authorized(token)
+                } else {
+                    SheetsAuthResult.Error("Google Workspace authorization did not return an access token.")
+                }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: com.google.android.gms.common.api.ApiException) {
+            Log.w(TAG, "Google Workspace OAuth ApiException (${e.statusCode}): ${e.message}")
+            val msg = when (e.statusCode) {
+                7 -> "No network connection. Connect to the internet to authorize Google Drive & Sheets."
+                10, 12500 -> "App blocked or OAuth SHA-1/test user not configured in Google Cloud Console. Local JSON Backup & Apps Script Webhook remain active."
+                12501, 16 -> "Google Workspace authorization cancelled."
+                else -> "Google Workspace authorization error (code ${e.statusCode}): ${e.localizedMessage ?: "Try again"}"
+            }
+            SheetsAuthResult.Error(msg)
+        } catch (e: Exception) {
+            Log.w(TAG, "Google Workspace OAuth error: ${e.message}")
+            val lower = e.message.orEmpty().lowercase()
+            val msg = when {
+                lower.contains("network") || lower.contains("unable to resolve host") ->
+                    "No network connection. Connect to the internet to authorize Google Drive & Sheets."
+                lower.contains("blocked") || lower.contains("access_denied") || lower.contains("test user") ->
+                    "App blocked or account not added as an OAuth test user in Google Cloud Console."
+                lower.contains("cancel") ->
+                    "Google Workspace authorization cancelled."
+                else -> e.localizedMessage ?: "Google Workspace authorization failed"
+            }
+            SheetsAuthResult.Error(msg)
+        }
     }
 
     /**

@@ -158,6 +158,8 @@ fun SecureRoleLoginScreen(
 
     val authLoading by viewModel.authLoading.collectAsStateWithLifecycle()
     val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
+    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
+    val isPlaceholderGoogleServices by viewModel.isPlaceholderGoogleServices.collectAsStateWithLifecycle()
     val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
     val activeAdminSession by viewModel.activeAdminSession.collectAsStateWithLifecycle()
@@ -230,7 +232,11 @@ fun SecureRoleLoginScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isFirebaseCloudSignedIn) "Cloud Live" else "Instant PIN + Live Sync",
+                        text = when {
+                            isPlaceholderGoogleServices -> "Offline Config"
+                            isFirebaseCloudSignedIn -> "Cloud Live"
+                            else -> "Offline · Sign-In Paused"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -539,18 +545,20 @@ fun SecureRoleLoginScreen(
 
         val syncCardBg = when {
             isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonErrorBg
+            isPlaceholderGoogleServices -> AlertAmberBg
             isFirebaseCloudSignedIn -> SoftSage
             else -> PureWhite
         }
         val syncCardBorder = when {
             isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonError.copy(alpha = 0.35f)
+            isPlaceholderGoogleServices -> AlertAmber.copy(alpha = 0.4f)
             isFirebaseCloudSignedIn -> ForestGreen.copy(alpha = 0.25f)
             else -> HairlineBorder
         }
 
         AppleCard(
-            containerColor = SoftSage,
-            borderColor = ForestGreen.copy(alpha = 0.25f),
+            containerColor = syncCardBg,
+            borderColor = syncCardBorder,
             contentPadding = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -559,34 +567,95 @@ fun SecureRoleLoginScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (isAccountDeactivated) Icons.Outlined.WarningAmber else Icons.Outlined.CloudDone,
+                    imageVector = when {
+                        isAccountDeactivated || isPlaceholderGoogleServices -> Icons.Outlined.WarningAmber
+                        isFirebaseCloudSignedIn -> Icons.Outlined.CloudDone
+                        else -> Icons.Outlined.CloudSync
+                    },
                     contentDescription = null,
-                    tint = if (isAccountDeactivated) CrimsonError else ForestGreen,
+                    tint = when {
+                        isAccountDeactivated -> CrimsonError
+                        isPlaceholderGoogleServices -> AlertAmber
+                        isFirebaseCloudSignedIn -> ForestGreen
+                        else -> PrimaryInk
+                    },
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isAccountDeactivated) {
-                            "Account Deactivated by Admin"
-                        } else {
-                            "Credential Login · Live Cloud & Webhook Ready"
+                        text = when {
+                            isAccountDeactivated -> "Account Deactivated by Admin"
+                            isPlaceholderGoogleServices -> "Placeholder google-services detected"
+                            isFirebaseCloudSignedIn -> "Cloud Sync Active (${firebaseUserEmail.ifBlank { "Google Account" }})"
+                            else -> "Cloud sync paused: Google sign-in required"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isAccountDeactivated) CrimsonError else ForestGreen
+                        color = when {
+                            isAccountDeactivated -> CrimsonError
+                            isPlaceholderGoogleServices -> AlertAmber
+                            isFirebaseCloudSignedIn -> ForestGreen
+                            else -> PrimaryInk
+                        }
                     )
                     Text(
-                        text = if (isAccountDeactivated) {
-                            "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
-                        } else if (selectedRoleIndex == 0) {
-                            "Enter your assigned Employee Username and Password to open your delivery beat with live Firestore & Sheet sync."
-                        } else {
-                            "Sign in with your authorized Admin Username and Password for live dashboard, Firestore, and Sheet webhook sync."
+                        text = when {
+                            isAccountDeactivated -> "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
+                            isPlaceholderGoogleServices -> "Offline build detected (vj-agency-offline). PIN login and local Room storage work fully offline."
+                            isFirebaseCloudSignedIn -> "Signed in for real-time Cloud Firestore sync across Admin and Employee devices."
+                            else -> "Sign in with Google to enable Cloud Firestore sync, or continue offline with local Room data."
                         },
                         fontSize = 11.5.sp,
                         color = SecondaryMuted
                     )
+                }
+            }
+
+            if (!isPlaceholderGoogleServices) {
+                Spacer(modifier = Modifier.height(10.dp))
+                if (isFirebaseCloudSignedIn) {
+                    OutlinedButton(
+                        onClick = {
+                            AppSoundEffectManager.playClick()
+                            onSwitchGoogleAccount()
+                        },
+                        enabled = !isCloudSignInInProgress,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_login_switch_google_account")
+                    ) {
+                        Icon(Icons.Outlined.SwitchAccount, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Switch Google Account", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            AppSoundEffectManager.playClick()
+                            onActivateCloudSignIn()
+                        },
+                        enabled = !isCloudSignInInProgress,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_login_google_signin")
+                    ) {
+                        if (isCloudSignInInProgress) {
+                            CircularProgressIndicator(color = ForestGreen, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Signing in...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                        } else {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Sign in with Google for Cloud Sync", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                        }
+                    }
                 }
             }
         }

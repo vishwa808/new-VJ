@@ -151,14 +151,114 @@ object DeviceSecurityManager {
         return AUTHORIZED_TERMINALS[id] ?: TerminalConfig(id, "Terminal $id", false, "Standard Route")
     }
 
+    private const val SALTED_HASH_PREFIX = "v2$"
+    private const val PBKDF2_ITERATIONS = 10_000
+    private const val PBKDF2_KEY_BITS = 256
+
+    data class PinVerificationResult(
+        val matched: Boolean,
+        val needsMigration: Boolean
+    )
+
     /**
-     * Salted SHA-256 PIN hashing to guarantee stored PINs are irreversible.
+     * Legacy static-salt SHA-256 helper retained for backwards-compatible verification.
+     * Prefer [hashPinSalted] for all newly stored PINs.
      */
     fun hashPin(pin: String, salt: String = "VJ_AROKYA_2026_SALT"): String {
         val md = MessageDigest.getInstance("SHA-256")
         val input = "$salt:$pin"
         val bytes = md.digest(input.toByteArray(StandardCharsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun isSaltedPinHash(storedPin: String): Boolean = storedPin.startsWith(SALTED_HASH_PREFIX)
+
+    /**
+     * Generates a per-user random 16-byte salt and derives an irreversible PBKDF2-HMAC-SHA256
+     * digest encoded as `v2$<saltHex>$<digestHex>`.
+     */
+    fun hashPinSalted(pin: String): String {
+        val saltBytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(saltBytes)
+        val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+        val digestHex = deriveSaltedDigestHex(pin, saltBytes)
+        return "$SALTED_HASH_PREFIX$saltHex$$digestHex"
+    }
+
+    fun hashPinIfPlaintext(pin: String): String {
+        val trimmed = pin.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (isSaltedPinHash(trimmed)) trimmed else hashPinSalted(trimmed)
+    }
+
+    /**
+     * Verifies [enteredPin] against [storedPin]. Supports:
+     * 1. New per-user salted hashes (`v2$<saltHex>$<digestHex>`) — no migration needed.
+     * 2. Legacy plaintext PINs or legacy static-salt hashes on existing installs — sets `needsMigration = true`.
+     */
+    fun verifyPinAgainstStored(enteredPin: String, storedPin: String): PinVerificationResult {
+        if (enteredPin.isEmpty() || storedPin.isBlank()) {
+            return PinVerificationResult(matched = false, needsMigration = false)
+        }
+        if (isSaltedPinHash(storedPin)) {
+            val parts = storedPin.split('$')
+            if (parts.size != 3) return PinVerificationResult(matched = false, needsMigration = false)
+            val saltBytes = hexToBytesOrNull(parts[1]) ?: return PinVerificationResult(matched = false, needsMigration = false)
+            val expectedHex = parts[2]
+            val actualHex = deriveSaltedDigestHex(enteredPin, saltBytes)
+            val matched = MessageDigest.isEqual(
+                actualHex.toByteArray(StandardCharsets.UTF_8),
+                expectedHex.toByteArray(StandardCharsets.UTF_8)
+            )
+            return PinVerificationResult(matched = matched, needsMigration = false)
+        }
+
+        // Legacy plaintext or legacy static-salt hash on existing installs
+        val directMatch = MessageDigest.isEqual(
+            enteredPin.toByteArray(StandardCharsets.UTF_8),
+            storedPin.toByteArray(StandardCharsets.UTF_8)
+        )
+        val legacyHashMatch = if (!directMatch && storedPin.length == 64) {
+            MessageDigest.isEqual(
+                hashPin(enteredPin).toByteArray(StandardCharsets.UTF_8),
+                storedPin.toByteArray(StandardCharsets.UTF_8)
+            )
+        } else {
+            false
+        }
+        val matched = directMatch || legacyHashMatch
+        return PinVerificationResult(matched = matched, needsMigration = matched)
+    }
+
+    private fun deriveSaltedDigestHex(pin: String, saltBytes: ByteArray): String {
+        return try {
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val spec = javax.crypto.spec.PBEKeySpec(
+                pin.toCharArray(),
+                saltBytes,
+                PBKDF2_ITERATIONS,
+                PBKDF2_KEY_BITS
+            )
+            val derived = factory.generateSecret(spec).encoded
+            spec.clearPassword()
+            derived.joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(saltBytes)
+            md.update(pin.toByteArray(StandardCharsets.UTF_8))
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun hexToBytesOrNull(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        return try {
+            ByteArray(hex.length / 2) { idx ->
+                hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -169,7 +269,7 @@ object DeviceSecurityManager {
         val isLocked = prefs.getBoolean(PREF_IS_LOCKED, false)
         if (isLocked) return false
 
-        val matches = (enteredPin == expectedPin) || (hashPin(enteredPin) == hashPin(expectedPin))
+        val matches = verifyPinAgainstStored(enteredPin, expectedPin).matched
 
         if (matches) {
             prefs.edit()

@@ -57,9 +57,6 @@ android {
       return "\"$escaped\""
     }
 
-    val defaultSheetWebhookUrl =
-      "https://script.google.com/macros/s/AKfycbxUFCGLWdbf2V5pS9GWE67oWaQHOFZP0AXzVC1E9RGyStTq9t036kItj6RL-JR2rqVv-w/exec"
-
     buildConfigField("String", "API_KEY", quotedBuildConfigString("API_KEY"))
     buildConfigField("String", "FIREBASE_API_KEY", quotedBuildConfigString("FIREBASE_API_KEY"))
     buildConfigField("String", "FIREBASE_PROJECT_ID", quotedBuildConfigString("FIREBASE_PROJECT_ID"))
@@ -68,7 +65,12 @@ android {
     buildConfigField(
       "String",
       "SHEET_WEBHOOK_URL",
-      quotedBuildConfigString("SHEET_WEBHOOK_URL", defaultSheetWebhookUrl)
+      quotedBuildConfigString("SHEET_WEBHOOK_URL", "UNSET")
+    )
+    buildConfigField(
+      "String",
+      "SHEET_WEBHOOK_TOKEN",
+      quotedBuildConfigString("SHEET_WEBHOOK_TOKEN", "UNSET")
     )
   }
 
@@ -139,7 +141,8 @@ secrets {
       "FIREBASE_PROJECT_ID",
       "GOOGLE_DRIVE_CLIENT_ID",
       "GOOGLE_SHEETS_CLIENT_ID",
-      "SHEET_WEBHOOK_URL"
+      "SHEET_WEBHOOK_URL",
+      "SHEET_WEBHOOK_TOKEN"
     )
   )
 }

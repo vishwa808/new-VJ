@@ -26,12 +26,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Setup Google Services Config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. Using offline placeholder (project_id: vj-agency-offline) — Cloud Firestore sync and Google Sign-In will NOT work with this build."
             PKG=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-            [ -z "$PKG" ] && PKG="com.example.vjagency"
+            [ -z "$PKG" ] && PKG="com.aistudio.ganonoraagency.gvordx"
             cat <<EOF > app/google-services.json
           {
             "project_info": {
@@ -64,31 +67,80 @@ jobs:
           }
           EOF
           fi
+          python3 -c "import json;json.load(open('app/google-services.json'))"
+
+      - name: Ensure Debug Keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run Unit Tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest
 
       - name: Generate or Restore Release Keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/vj_agency_release.jks
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::KEYSTORE_BASE64 is set, so KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets must all be configured."
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/vj_agency_release.jks
+            echo "generated_temp=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "EFFECTIVE_STORE_PASS=$KEYSTORE_PASSWORD"
+              echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS"
+              echo "EFFECTIVE_KEY_PASS=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
           else
+            echo "::warning::KEYSTORE_BASE64 secret is missing. Generating a temporary signing keystore — APKs from this build will NOT install as updates over previous builds."
+            TEMP_PASS=$(openssl rand -hex 16)
+            echo "::add-mask::$TEMP_PASS"
+            TEMP_ALIAS="vj_agency_temp"
             keytool -genkeypair -v \
               -keystore app/vj_agency_release.jks \
-              -alias vj_agency_key \
+              -alias "$TEMP_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 9125 \
-              -storepass "VJAgency@2026" \
-              -keypass "VJAgency@2026" \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
               -dname "CN=VJ Agency, OU=Dairy Distribution, O=A Square Innovations, L=Oddanchatram, ST=Tamil Nadu, C=IN"
+            echo "generated_temp=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "EFFECTIVE_STORE_PASS=$TEMP_PASS"
+              echo "EFFECTIVE_KEY_ALIAS=$TEMP_ALIAS"
+              echo "EFFECTIVE_KEY_PASS=$TEMP_PASS"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Build Signed Release APK
+        env:
+          SHEET_WEBHOOK_URL: ${{ secrets.SHEET_WEBHOOK_URL }}
+          SHEET_WEBHOOK_TOKEN: ${{ secrets.SHEET_WEBHOOK_TOKEN }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file=$(pwd)/app/vj_agency_release.jks \
-            -Pandroid.injected.signing.store.password="VJAgency@2026" \
-            -Pandroid.injected.signing.key.alias="vj_agency_key" \
-            -Pandroid.injected.signing.key.password="VJAgency@2026"
+            -PversionCode="${{ github.run_number }}" \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/vj_agency_release.jks" \
+            -Pandroid.injected.signing.store.password="$EFFECTIVE_STORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$EFFECTIVE_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$EFFECTIVE_KEY_PASS"
 
-      - name: Upload Keystore Backup Artifact
+      - name: Upload Temporary Keystore Backup Artifact
+        if: steps.keystore.outputs.generated_temp == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: VJ-Agency-Keystore-BACKUP

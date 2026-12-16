@@ -58,6 +58,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -489,8 +490,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isSheetSyncing.value = true
             try {
-                val res = googleSheetsSyncRepository.testWebhookConnection(target)
-                if (res.isSuccess) {
+                val res = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                    googleSheetsSyncRepository.testWebhookConnection(target)
+                }
+                if (res == null) {
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = "Webhook check timed out after 10s. Local records are safe.",
+                        workbook = _googleSheetsWorkbook.value
+                    )
+                    _uiMessage.value = UiMessage.Error("Google Sheets webhook timed out after 10s")
+                } else if (res.isSuccess) {
                     val info = res.getOrThrow()
                     val wb = googleSheetsSyncRepository.saveSheetWebhookUrl(target)
                     _sheetWebhookUrl.value = target
@@ -513,6 +522,45 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 _isSheetSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * Single serialized manual sync entry point for the Google Sheets Webhook card.
+     * Saves the URL, runs sync under a strict 10-second timeout, and always resets
+     * `_isSheetSyncing` and `_googleSheetsState` so the button never spins infinitely.
+     */
+    fun testAndSyncSheetWebhookNow(rawUrl: String) {
+        val target = rawUrl.trim()
+        saveSheetWebhookUrl(target)
+        if (target.isBlank()) return
+        if (_isSheetSyncing.value) return
+        viewModelScope.launch {
+            _isSheetSyncing.value = true
+            try {
+                val completed = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                    syncOrdersWithGoogleSheetNowInternal(silent = false)
+                }
+                if (completed == null) {
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = "Sync timed out after 10s. Local records are safe.",
+                        workbook = _googleSheetsWorkbook.value
+                    )
+                    _uiMessage.value = UiMessage.Error("Google Sheets sync timed out after 10s")
+                }
+            } finally {
+                _isSheetSyncing.value = false
+                if (_googleSheetsState.value is com.example.data.sheets.GoogleSheetsConnectionState.Syncing ||
+                    _googleSheetsState.value is com.example.data.sheets.GoogleSheetsConnectionState.Connecting
+                ) {
+                    val wb = _googleSheetsWorkbook.value
+                    _googleSheetsState.value = if (wb != null) {
+                        com.example.data.sheets.GoogleSheetsConnectionState.Connected(wb)
+                    } else {
+                        com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
+                    }
+                }
             }
         }
     }
@@ -613,9 +661,44 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _isTestingPing = MutableStateFlow(false)
     val isTestingPing: StateFlow<Boolean> = _isTestingPing.asStateFlow()
 
+    private val _isPlaceholderGoogleServices = MutableStateFlow(
+        com.example.data.firestore.isPlaceholderGoogleServices(application)
+    )
+    val isPlaceholderGoogleServices: StateFlow<Boolean> = _isPlaceholderGoogleServices.asStateFlow()
+
+    private val _lastFirestoreSyncError = MutableStateFlow<String?>(null)
+    val lastFirestoreSyncError: StateFlow<String?> = _lastFirestoreSyncError.asStateFlow()
+
+    fun showCloudAuthNotice(message: String, isError: Boolean = false) {
+        _uiMessage.value = if (isError) UiMessage.Error(message) else UiMessage.Info(message)
+    }
+
+    private fun isFirebaseCloudSyncAllowed(): Boolean {
+        val placeholder = com.example.data.firestore.isPlaceholderGoogleServices(getApplication())
+        _isPlaceholderGoogleServices.value = placeholder
+        return isFirebaseConfigured() &&
+            !placeholder &&
+            runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+    }
+
     fun testCloudPing() {
         viewModelScope.launch {
             _isTestingPing.value = true
+            if (com.example.data.firestore.isPlaceholderGoogleServices(getApplication())) {
+                _isPlaceholderGoogleServices.value = true
+                _isFirestoreConnected.value = false
+                _isTestingPing.value = false
+                _uiMessage.value = UiMessage.Info(
+                    "Placeholder google-services detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID}). Replace google-services.json for Cloud Firestore."
+                )
+                return@launch
+            }
+            if (!isFirebaseCloudSyncAllowed()) {
+                _isFirestoreConnected.value = false
+                _isTestingPing.value = false
+                _uiMessage.value = UiMessage.Info("Cloud sync paused: Google sign-in required")
+                return@launch
+            }
             firestoreSyncManager.ensureNetworkEnabled()
             val latency = firestoreSyncManager.measureFirestorePingLatency()
             _isFirestoreConnected.value = firestoreSyncManager.isConnected
@@ -654,7 +737,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _cloudWatchdogState.value = _cloudWatchdogState.value.copy(isRecovering = true)
             try {
                 networkMonitor.refreshSnapshot()
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
+                val isPlaceholder = _isPlaceholderGoogleServices.value
                 val webhookReady = _sheetWebhookUrl.value.isNotBlank()
                 val deviceOnline = networkMonitor.isNetworkOnline.value
 
@@ -663,9 +747,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
                         isHeartbeatActive = false,
                         activeListenerCount = firestoreSyncManager.activeListenerCount,
-                        lastRecoveryReason = "CLOUD_UNCONFIGURED",
+                        lastRecoveryReason = when {
+                            isPlaceholder -> "PLACEHOLDER_GOOGLE_SERVICES"
+                            isFirebaseConfigured() -> "GOOGLE_SIGN_IN_REQUIRED"
+                            else -> "CLOUD_UNCONFIGURED"
+                        },
                         isRecovering = false
                     )
+                    if (showFeedback) {
+                        _uiMessage.value = UiMessage.Info(
+                            when {
+                                isPlaceholder -> "Placeholder google-services detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID}). Local offline Room active."
+                                isFirebaseConfigured() -> "Cloud sync paused: Google sign-in required"
+                                else -> "Offline local mode active (Room database)."
+                            }
+                        )
+                    }
                     return@launch
                 }
 
@@ -685,7 +782,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // 1. Firebase Firestore + Webhook self-healing (unrestricted, no OAuth required)
+                // 1. Firebase Firestore self-healing (requires authenticated Firebase user)
                 var listenersWereIncomplete = false
                 if (firebaseReady) {
                     firestoreSyncManager.ensureNetworkEnabled()
@@ -703,7 +800,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         startCloudRealtimeSyncChannels()
                     }
                 }
-                syncPendingOutboxWithFirestoreInternal()
+                val outboxRes = syncPendingOutboxWithFirestoreInternal()
+                if (outboxRes.message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    _lastFirestoreSyncError.value = outboxRes.message
+                }
                 if (firebaseReady) {
                     flushLocalOrdersToFirestoreInternal()
                     val completedAt = System.currentTimeMillis()
@@ -717,7 +817,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // 2. Apps Script Sheet Webhook sync (skips silently if blank; no OAuth required)
+                // 2. Apps Script Sheet Webhook sync (skips cleanly if UNSET/blank)
                 val refreshedTokenTs = _cloudWatchdogState.value.lastTokenRefreshAtMs
                 if (webhookReady && !_isSheetSyncing.value && (reason == "NETWORK_SWITCH" || reason == "RESUME" || isManual)) {
                     syncOrdersWithGoogleSheetSilentlyIfReady()
@@ -1166,10 +1266,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startCloudRealtimeSyncChannels() {
+        if (!isFirebaseCloudSyncAllowed()) {
+            _isFirestoreConnected.value = false
+            return
+        }
         val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
         LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
         val fgsRunning = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning
-        if (!fgsRunning && isFirebaseConfigured()) {
+        if (!fgsRunning && isFirebaseCloudSyncAllowed()) {
             LiveSyncForegroundService.start(getApplication(), reason = "CHANNEL_START")
         }
         repoOrdersSnapshotJob?.cancel()
@@ -1209,6 +1313,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             },
             onLiveInboundOrderAlert = { _ -> },
             onOrdersListenerError = { errMsg ->
+                _lastFirestoreSyncError.value = errMsg
                 _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
                     isOrdersListenerActive = firestoreSyncManager.isOrdersListening,
                     lastSnapshotError = errMsg
@@ -1338,7 +1443,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun ensureAdminOrdersSnapshotListenerActive() {
         val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
         val expectedKey = "$isAdminScope|$scopedStaffId|$scopedRoute"
-        if (isFirebaseConfigured() &&
+        if (isFirebaseCloudSyncAllowed() &&
             (!firestoreSyncManager.isOrdersListening || firestoreSyncManager.activeSyncScopeKey != expectedKey)
         ) {
             startCloudRealtimeSyncChannels()
@@ -1532,7 +1637,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                             id = rec.staffId,
                             name = rec.displayName.ifBlank { rec.staffId },
                             phone = "",
-                            pin = "1111",
+                            pin = "",
                             role = UserRole.STAFF,
                             route = rec.route.ifBlank { "Line 1: Central Bazaar & Station Beat" },
                             isActive = true,
@@ -1632,10 +1737,15 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshFirebaseCloudAuthState() {
-        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val placeholder = com.example.data.firestore.isPlaceholderGoogleServices(getApplication())
+        _isPlaceholderGoogleServices.value = placeholder
+        val user = if (isFirebaseConfigured() && !placeholder) {
+            runCatching { Firebase.auth.currentUser }.getOrNull()
+        } else null
         _isFirebaseCloudSignedIn.value = user != null
         _firebaseUserEmail.value = user?.email.orEmpty()
         if (user != null) {
+            _lastFirestoreSyncError.value = null
             startSelfAuthorizedEmailObserver(user)
             resolveAndApplyFirebaseUserRole(user)
         } else {
@@ -1643,16 +1753,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _cloudDirectoryChecked.value = false
             _matchedEmployeeForCloudEmail.value = null
             _isCloudEmailVerifiedForSync.value = false
+            _isFirestoreConnected.value = false
             _firebaseAuthRoleState.value = FirebaseAuthRoleResolver.resolveRole(null, null, null)
         }
     }
 
     fun onFirebaseCloudAuthenticated(showFeedback: Boolean = true) {
-        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val placeholder = com.example.data.firestore.isPlaceholderGoogleServices(getApplication())
+        _isPlaceholderGoogleServices.value = placeholder
+        val user = if (isFirebaseConfigured() && !placeholder) {
+            runCatching { Firebase.auth.currentUser }.getOrNull()
+        } else null
         _isFirebaseCloudSignedIn.value = user != null
         _firebaseUserEmail.value = user?.email.orEmpty()
         _isCloudSignInInProgress.value = false
         if (user == null) return
+        _lastFirestoreSyncError.value = null
 
         startSelfAuthorizedEmailObserver(user)
         resolveAndApplyFirebaseUserRole(user)
@@ -1858,7 +1974,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun refetchProductCacheAuthoritative(onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                if (!isFirebaseConfigured()) {
+                if (!isFirebaseCloudSyncAllowed()) {
                     onComplete()
                     return@launch
                 }
@@ -2066,7 +2182,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Unified strict credential login supporting separate roles ('Admin' and 'Delivery Employee').
-     * Enforces case-insensitive trimmed Username, exact Password, and strict role isolation.
+     * Enforces case-insensitive trimmed Username, salted PIN verification, and strict role isolation.
      */
     fun loginWithRoleAuth(
         identifier: String,
@@ -2086,7 +2202,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         _currentUser.value = admin
                         _isLoggedIn.value = true
                         persistAuthenticatedSession(admin)
-                        if (isFirebaseConfigured()) {
+                        if (isFirebaseCloudSyncAllowed()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()?.let { fbUser ->
                                 firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
                                 _isCloudEmailVerifiedForSync.value = true
@@ -2126,7 +2242,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         _currentUser.value = staff
                         _isLoggedIn.value = true
                         persistAuthenticatedSession(staff)
-                        val fbUser = if (isFirebaseConfigured()) {
+                        val fbUser = if (isFirebaseCloudSyncAllowed()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
                         } else null
                         if (fbUser != null) {
@@ -2141,8 +2257,6 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                                 matchedRoute = staff.route,
                                 resolutionSource = "CREDENTIAL_VERIFIED_EMPLOYEE_BINDING"
                             )
-                        }
-                        if (isFirebaseConfigured()) {
                             startCloudRealtimeSyncChannels()
                         }
                         _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}")
@@ -4717,7 +4831,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun triggerCloudSync() {
         viewModelScope.launch {
             _syncInProgress.value = true
-            val firebaseReady = isFirebaseConfigured()
+            val firebaseReady = isFirebaseCloudSyncAllowed()
             val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
             LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
             if (firebaseReady && !firestoreSyncManager.isConnected) {
@@ -4727,24 +4841,31 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "TRIGGER_CLOUD_SYNC")
             }
             val result = syncPendingOutboxWithFirestoreInternal()
+            if (result.message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                _lastFirestoreSyncError.value = result.message
+            } else if (result.failedCount == 0 && firebaseReady) {
+                _lastFirestoreSyncError.value = null
+            }
             if (firebaseReady) {
                 flushLocalOrdersToFirestoreInternal()
                 refetchProductCacheAuthoritative()
                 runCatching { firestoreSyncManager.measureFirestorePingLatency() }
             }
-            _isFirestoreConnected.value = firestoreSyncManager.isConnected
+            _isFirestoreConnected.value = firebaseReady && firestoreSyncManager.isConnected
             if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank()) {
                 syncOrdersWithGoogleSheetNowInternal(silent = true)
             }
             _lastSyncResult.value = result
             _syncInProgress.value = false
-            _uiMessage.value = UiMessage.Success(
-                if (firebaseReady || _sheetWebhookUrl.value.isNotBlank()) {
-                    result.message
-                } else {
-                    "Saved locally (${outboxEvents.value.count { it.status != "SYNCED" }} pending in queue)"
-                }
-            )
+            _uiMessage.value = when {
+                result.message.contains("PERMISSION_DENIED", ignoreCase = true) ||
+                    com.example.data.firestore.isAppsScriptHtmlErrorMessage(result.message) ->
+                    UiMessage.Error(result.message)
+                firebaseReady || _sheetWebhookUrl.value.isNotBlank() ->
+                    UiMessage.Success(result.message)
+                else ->
+                    UiMessage.Info(result.message)
+            }
         }
     }
 
@@ -4760,12 +4881,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val startedAt = System.currentTimeMillis()
             try {
                 networkMonitor.refreshSnapshot()
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
 
                 // Re-evaluate live stock & low-stock alerts immediately from current catalog
                 stockMonitoringService.onProductsSnapshot(
                     products = products.value,
-                    isRealtimeActive = firestoreSyncManager.isConnected
+                    isRealtimeActive = firebaseReady && firestoreSyncManager.isConnected
                 )
                 _lastRealtimePing.value = System.currentTimeMillis()
 
@@ -4780,20 +4901,23 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     val syncResult = syncPendingOutboxWithFirestoreInternal()
+                    if (syncResult.message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                        _lastFirestoreSyncError.value = syncResult.message
+                    }
                     if (firebaseReady) {
                         flushLocalOrdersToFirestoreInternal()
                         refetchProductCacheAuthoritative()
                         runCatching { firestoreSyncManager.measureFirestorePingLatency() }
                         runCatching { firestoreCashClosingRepository.refreshOnce() }
                     }
-                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                    _isFirestoreConnected.value = firebaseReady && firestoreSyncManager.isConnected
                     _lastSyncResult.value = syncResult
 
                     if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank()) {
                         syncOrdersWithGoogleSheetNowInternal(silent = true)
                     }
                 } else {
-                    _isFirestoreConnected.value = firestoreSyncManager.isConnected
+                    _isFirestoreConnected.value = firebaseReady && firestoreSyncManager.isConnected
                 }
 
                 val elapsed = System.currentTimeMillis() - startedAt
@@ -5381,113 +5505,127 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         _googleSheetsWorkbook.value?.let { wb ->
             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Syncing(wb)
         }
-        return try {
-            val localOrders = repository.getAllOrdersSnapshot()
-            val summaryRes = googleSheetsSyncRepository.syncAllOrdersWithSheet(
-                context = getApplication(),
-                localOrders = localOrders,
-                itemsProvider = { orderId -> repository.getOrderItems(orderId) },
-                routeResolver = { shopId -> repository.getShopById(shopId)?.route ?: "Assigned Beat" },
-                stockFlows = stockFlowSnapshot.value.productFlows,
-                closings = closings.value,
-                connectedEmail = _googleSheetsWorkbook.value?.connectedEmail.orEmpty(),
-                explicitAccessToken = token
-            )
-            if (summaryRes.isFailure) {
-                val err = summaryRes.exceptionOrNull() ?: IllegalStateException("Sync failed")
+        val oauthResult = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+            try {
+                val localOrders = repository.getAllOrdersSnapshot()
+                val summaryRes = googleSheetsSyncRepository.syncAllOrdersWithSheet(
+                    context = getApplication(),
+                    localOrders = localOrders,
+                    itemsProvider = { orderId -> repository.getOrderItems(orderId) },
+                    routeResolver = { shopId -> repository.getShopById(shopId)?.route ?: "Assigned Beat" },
+                    stockFlows = stockFlowSnapshot.value.productFlows,
+                    closings = closings.value,
+                    connectedEmail = _googleSheetsWorkbook.value?.connectedEmail.orEmpty(),
+                    explicitAccessToken = token
+                )
+                if (summaryRes.isFailure) {
+                    val err = summaryRes.exceptionOrNull() ?: IllegalStateException("Sync failed")
+                    _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                        message = err.localizedMessage ?: "Google Sheets sync error",
+                        workbook = _googleSheetsWorkbook.value
+                    )
+                    if (!silent) {
+                        _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Google Sheets sync failed")
+                    }
+                    return@withTimeoutOrNull summaryRes
+                }
+
+                val summary = summaryRes.getOrThrow()
+                val localById = localOrders.associateBy { it.id }
+                var pulledNewCount = 0
+                var reconciledCount = 0
+
+                for (row in summary.pulledRows) {
+                    val existingLocal = localById[row.orderId]
+                    if (existingLocal == null) {
+                        val createdMs = parseSheetTimestamp(row.orderDateTime)
+                        val importedOrder = OrderEntity(
+                            id = row.orderId,
+                            shopId = row.shopId.ifBlank { "SHP-SHEET" },
+                            shopName = row.shopName.ifBlank { "Sheet Retailer" },
+                            staffId = row.staffId.ifBlank { "USR-STAFF-SHEET" },
+                            staffName = row.staffName.ifBlank { "Field Staff" },
+                            status = row.orderStatus,
+                            totalAmount = row.totalAmount,
+                            totalRetailerMargin = 0.0,
+                            paymentMode = row.paymentMode,
+                            cashReceived = row.cashCollected,
+                            deliveryStatus = row.deliveryStatus,
+                            isLocked = true,
+                            idempotencyKey = row.orderId,
+                            createdAt = createdMs
+                        )
+                        repository.upsertStreamedOrder(importedOrder, emptyList())
+                        firestoreSyncManager.pushOrder(importedOrder, emptyList())
+                        pulledNewCount++
+                    } else if (
+                        existingLocal.status != row.orderStatus ||
+                        existingLocal.deliveryStatus != row.deliveryStatus ||
+                        kotlin.math.abs(existingLocal.cashReceived - row.cashCollected) > 0.01
+                    ) {
+                        repository.updateOrderStatusAndCash(
+                            orderId = row.orderId,
+                            status = row.orderStatus,
+                            deliveryStatus = row.deliveryStatus,
+                            cashReceived = row.cashCollected
+                        )
+                        firestoreSyncManager.pushOrderStatusUpdate(
+                            orderId = row.orderId,
+                            status = row.orderStatus,
+                            deliveryStatus = row.deliveryStatus,
+                            cashReceived = row.cashCollected,
+                            fallbackOrder = existingLocal
+                        )
+                        reconciledCount++
+                    }
+                }
+
+                _googleSheetsWorkbook.value = summary.workbook
+                _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
+                    workbook = summary.workbook,
+                    lastSyncAt = System.currentTimeMillis(),
+                    latencyMs = summary.latencyMs
+                )
+                firestoreSyncManager.saveGoogleSheetsConfig(summary.workbook)
+                firestoreSyncManager.logSyncEvent(
+                    "OUTBOUND_GOOGLE_SHEETS",
+                    "GOOGLE_SHEETS",
+                    "Sheet synced: +${summary.pushedCount} pushed, +$pulledNewCount pulled, $reconciledCount updated (${summary.totalSheetOrders} total)",
+                    summary.latencyMs,
+                    true
+                )
+                if (!silent) {
+                    _uiMessage.value = UiMessage.Success(
+                        "Google Sheet synced (${summary.totalSheetOrders} rows • +${summary.pushedCount} sent, +$pulledNewCount pulled)"
+                    )
+                }
+                summaryRes
+            } catch (e: Exception) {
                 _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
-                    message = err.localizedMessage ?: "Google Sheets sync error",
+                    message = e.localizedMessage ?: "Google Sheets sync failed",
                     workbook = _googleSheetsWorkbook.value
                 )
                 if (!silent) {
-                    _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Google Sheets sync failed")
+                    _uiMessage.value = UiMessage.Error("Google Sheets sync failed: ${e.localizedMessage}")
                 }
-                return summaryRes
+                Result.failure(e)
+            } finally {
+                _isSheetSyncing.value = false
             }
-
-            val summary = summaryRes.getOrThrow()
-            val localById = localOrders.associateBy { it.id }
-            var pulledNewCount = 0
-            var reconciledCount = 0
-
-            for (row in summary.pulledRows) {
-                val existingLocal = localById[row.orderId]
-                if (existingLocal == null) {
-                    val createdMs = parseSheetTimestamp(row.orderDateTime)
-                    val importedOrder = OrderEntity(
-                        id = row.orderId,
-                        shopId = row.shopId.ifBlank { "SHP-SHEET" },
-                        shopName = row.shopName.ifBlank { "Sheet Retailer" },
-                        staffId = row.staffId.ifBlank { "USR-STAFF-SHEET" },
-                        staffName = row.staffName.ifBlank { "Field Staff" },
-                        status = row.orderStatus,
-                        totalAmount = row.totalAmount,
-                        totalRetailerMargin = 0.0,
-                        paymentMode = row.paymentMode,
-                        cashReceived = row.cashCollected,
-                        deliveryStatus = row.deliveryStatus,
-                        isLocked = true,
-                        idempotencyKey = row.orderId,
-                        createdAt = createdMs
-                    )
-                    repository.upsertStreamedOrder(importedOrder, emptyList())
-                    firestoreSyncManager.pushOrder(importedOrder, emptyList())
-                    pulledNewCount++
-                } else if (
-                    existingLocal.status != row.orderStatus ||
-                    existingLocal.deliveryStatus != row.deliveryStatus ||
-                    kotlin.math.abs(existingLocal.cashReceived - row.cashCollected) > 0.01
-                ) {
-                    repository.updateOrderStatusAndCash(
-                        orderId = row.orderId,
-                        status = row.orderStatus,
-                        deliveryStatus = row.deliveryStatus,
-                        cashReceived = row.cashCollected
-                    )
-                    firestoreSyncManager.pushOrderStatusUpdate(
-                        orderId = row.orderId,
-                        status = row.orderStatus,
-                        deliveryStatus = row.deliveryStatus,
-                        cashReceived = row.cashCollected,
-                        fallbackOrder = existingLocal
-                    )
-                    reconciledCount++
-                }
-            }
-
-            _googleSheetsWorkbook.value = summary.workbook
-            _syncedSheetOrderIds.value = googleSheetsSyncRepository.getSyncedOrderIds()
-            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(
-                workbook = summary.workbook,
-                lastSyncAt = System.currentTimeMillis(),
-                latencyMs = summary.latencyMs
-            )
-            firestoreSyncManager.saveGoogleSheetsConfig(summary.workbook)
-            firestoreSyncManager.logSyncEvent(
-                "OUTBOUND_GOOGLE_SHEETS",
-                "GOOGLE_SHEETS",
-                "Sheet synced: +${summary.pushedCount} pushed, +$pulledNewCount pulled, $reconciledCount updated (${summary.totalSheetOrders} total)",
-                summary.latencyMs,
-                true
-            )
-            if (!silent) {
-                _uiMessage.value = UiMessage.Success(
-                    "Google Sheet synced (${summary.totalSheetOrders} rows • +${summary.pushedCount} sent, +$pulledNewCount pulled)"
-                )
-            }
-            summaryRes
-        } catch (e: Exception) {
+        }
+        if (oauthResult == null) {
+            _isSheetSyncing.value = false
             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
-                message = e.localizedMessage ?: "Google Sheets sync failed",
+                message = "Sync timed out after 10s. Local records are safe.",
                 workbook = _googleSheetsWorkbook.value
             )
             if (!silent) {
-                _uiMessage.value = UiMessage.Error("Google Sheets sync failed: ${e.localizedMessage}")
+                _uiMessage.value = UiMessage.Error("Google Sheets sync timed out after 10s")
             }
-            Result.failure(e)
-        } finally {
-            _isSheetSyncing.value = false
+            return Result.failure(java.util.concurrent.TimeoutException("Sync timed out"))
         }
+        return oauthResult
     }
 
     fun updateOrderStatusAndSyncToCloudAndSheet(

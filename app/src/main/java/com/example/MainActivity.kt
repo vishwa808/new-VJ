@@ -240,26 +240,97 @@ fun AgencyApp(
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    val workspaceConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val authRes = GoogleSheetsOAuthHelper.extractTokenFromActivityResult(context, activityResult.data)
+        when (authRes) {
+            is SheetsAuthResult.Authorized -> {
+                val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
+                viewModel.connectGoogleSheetsWithToken(authRes.accessToken, email)
+            }
+            is SheetsAuthResult.Error -> {
+                viewModel.showCloudAuthNotice(authRes.message, isError = true)
+            }
+            else -> Unit
+        }
+    }
+
     fun launchGoogleCloudSignIn() {
-        viewModel.setCloudSignInInProgress(false)
-        viewModel.ensureAllCloudServersOnline(reason = "MANUAL", forcePing = true, showFeedback = true)
+        viewModel.setCloudSignInInProgress(true)
+        GoogleSignInHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                viewModel.onFirebaseCloudAuthenticated(showFeedback = true)
+                databaseStatusViewModel.refreshConnections()
+            },
+            onAuthError = { errMsg ->
+                viewModel.setCloudSignInInProgress(false)
+                viewModel.showCloudAuthNotice(errMsg, isError = !errMsg.contains("cancelled", ignoreCase = true))
+            },
+            onAuthCancelled = {
+                viewModel.setCloudSignInInProgress(false)
+            },
+            scope = coroutineScope
+        )
     }
 
     fun switchGoogleCloudAccount() {
-        viewModel.setCloudSignInInProgress(false)
-        viewModel.ensureAllCloudServersOnline(reason = "MANUAL", forcePing = true, showFeedback = true)
+        viewModel.setCloudSignInInProgress(true)
+        GoogleSignInHelper.signOut(
+            credentialManager = credentialManager,
+            scope = coroutineScope,
+            onSignOutComplete = {
+                viewModel.refreshFirebaseCloudAuthState()
+                launchGoogleCloudSignIn()
+            }
+        )
     }
 
     var navigateToSyncHealthCallback: (() -> Unit)? = null
 
     fun launchGoogleSheetsConnect() {
-        navigateToSyncHealthCallback?.invoke()
+        coroutineScope.launch {
+            when (val res = GoogleSheetsOAuthHelper.requestWorkspaceAccessToken(context)) {
+                is SheetsAuthResult.Authorized -> {
+                    val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
+                    viewModel.connectGoogleSheetsWithToken(res.accessToken, email)
+                }
+                is SheetsAuthResult.NeedsConsent -> {
+                    runCatching {
+                        val intentSenderReq = IntentSenderRequest.Builder(res.pendingIntent.intentSender).build()
+                        workspaceConsentLauncher.launch(intentSenderReq)
+                    }.onFailure { err ->
+                        viewModel.showCloudAuthNotice(
+                            "Unable to open Google Workspace consent screen: ${err.localizedMessage ?: "Use Apps Script Webhook or Local JSON Backup."}",
+                            isError = true
+                        )
+                    }
+                }
+                is SheetsAuthResult.Error -> {
+                    viewModel.showCloudAuthNotice(res.message, isError = true)
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
         databaseStatusViewModel.refreshConnections()
         CloudHeartbeatPeriodicWorker.schedule(context)
         viewModel.refreshFirebaseCloudAuthState()
+        GoogleSignInHelper.attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
+                databaseStatusViewModel.refreshConnections()
+            },
+            onUnauthenticated = {
+                viewModel.refreshFirebaseCloudAuthState()
+            },
+            scope = coroutineScope
+        )
         viewModel.ensureAllCloudServersOnline(reason = "STARTUP", forcePing = true)
         CloudHeartbeatService.triggerImmediateBeat(context, reason = "STARTUP")
         viewModel.checkForAppUpdate()
@@ -582,6 +653,7 @@ fun AgencyApp(
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
+                    onSignInGoogle = { launchGoogleCloudSignIn() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onOpenStockAlerts = { showStockAlertDialog = true },
                     onOpenAdminProfile = { showAdminProfileDialog = true },
@@ -608,6 +680,7 @@ fun AgencyApp(
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
+                    onSignInGoogle = { launchGoogleCloudSignIn() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onRequestReplacementForOrder = { activeReplacementOrder = it },
                     themeMode = currentThemeMode,
@@ -799,6 +872,7 @@ private fun EmployeeMainScaffold(
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
+    onSignInGoogle: () -> Unit = {},
     onOpenSyncSheet: () -> Unit,
     onRequestReplacementForOrder: (OrderEntity) -> Unit,
     themeMode: ThemeMode,
@@ -1111,6 +1185,7 @@ private fun EmployeeMainScaffold(
                                             viewModel = viewModel,
                                             databaseStatusViewModel = databaseStatusViewModel,
                                             onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                            onSignInGoogle = onSignInGoogle,
                                             onBack = { onNavigate(AppRoute.StaffOrders) }
                                         )
                                     }
@@ -1173,6 +1248,7 @@ private fun AdminMainScaffold(
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
+    onSignInGoogle: () -> Unit = {},
     onOpenSyncSheet: () -> Unit,
     onOpenStockAlerts: () -> Unit,
     onOpenAdminProfile: () -> Unit,
@@ -1584,6 +1660,7 @@ private fun AdminMainScaffold(
                                             viewModel = viewModel,
                                             databaseStatusViewModel = databaseStatusViewModel,
                                             onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                            onSignInGoogle = onSignInGoogle,
                                             onBack = { onNavigate(AppRoute.AdminDashboard) }
                                         )
                                     }

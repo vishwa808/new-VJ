@@ -301,6 +301,22 @@ class CloudHeartbeatProber(
                     checkedAtMs = now
                 )
             }
+            if (com.example.data.firestore.isPlaceholderGoogleServices(context.applicationContext)) {
+                return CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.UNCONFIGURED,
+                    detail = "Placeholder google-services detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID})",
+                    checkedAtMs = now
+                )
+            }
+            if (!com.example.data.firestore.isFirebaseCloudUserSignedIn(context.applicationContext)) {
+                return CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    detail = "Cloud sync paused: Google sign-in required",
+                    checkedAtMs = now
+                )
+            }
 
             val syncManager = FirestoreSyncManager(context.applicationContext)
             val networkReady = syncManager.ensureNetworkEnabled()

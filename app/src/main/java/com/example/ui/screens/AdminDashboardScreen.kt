@@ -1677,7 +1677,7 @@ fun AdminDashboardScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${rememberDynamicGreeting()} Admin! Arokya product purchase and retailer prices must be verified or updated before today's delivery lines begin.",
+                        text = "${rememberDynamicGreeting().removeSuffix(".")}, Admin! Arokya product purchase and retailer prices must be verified or updated before today's delivery lines begin.",
                         fontSize = 13.sp,
                         color = PrimaryInk
                     )

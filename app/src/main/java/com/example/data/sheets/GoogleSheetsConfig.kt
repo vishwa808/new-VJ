@@ -10,8 +10,8 @@ object GoogleSheetsConfig {
     val ALL_WORKSPACE_SCOPES = listOf(SHEETS_SCOPE, DRIVE_FULL_SCOPE, DRIVE_FILE_SCOPE)
 
     const val DEFAULT_WORKBOOK_TITLE = "VJ Agency Live Orders"
-    const val DEFAULT_SHEET_WEBHOOK_URL =
-        "https://script.google.com/macros/s/AKfycbxUFCGLWdbf2V5pS9GWE67oWaQHOFZP0AXzVC1E9RGyStTq9t036kItj6RL-JR2rqVv-w/exec"
+    const val UNSET_VALUE = "UNSET"
+    const val DEFAULT_SHEET_WEBHOOK_URL = ""
     const val CONFIG_DOC_ID = "google_sheets"
     const val ORDERS_TAB = "Orders"
     const val ORDER_ITEMS_TAB = "Order_Items"
@@ -128,19 +128,24 @@ class GoogleSheetsPreferences(context: Context) {
 
     fun getSheetWebhookUrl(): String {
         if (prefs.contains(KEY_SHEET_WEBHOOK_URL)) {
-            return prefs.getString(KEY_SHEET_WEBHOOK_URL, "")?.trim().orEmpty()
+            val saved = prefs.getString(KEY_SHEET_WEBHOOK_URL, "")?.trim().orEmpty()
+            return if (saved.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) "" else saved
         }
         val buildConfigUrl = com.example.BuildConfig.SHEET_WEBHOOK_URL.trim()
-        if (buildConfigUrl.startsWith("http://", ignoreCase = true) ||
-            buildConfigUrl.startsWith("https://", ignoreCase = true)
+        if (!buildConfigUrl.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true) &&
+            (buildConfigUrl.startsWith("http://", ignoreCase = true) ||
+                buildConfigUrl.startsWith("https://", ignoreCase = true))
         ) {
             return buildConfigUrl
         }
-        return GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL
+        return ""
     }
 
+    fun isWebhookConfigured(): Boolean = getSheetWebhookUrl().isNotBlank()
+
     fun saveSheetWebhookUrl(url: String) {
-        val clean = url.trim()
+        val trimmed = url.trim()
+        val clean = if (trimmed.equals(GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) "" else trimmed
         prefs.edit().putString(KEY_SHEET_WEBHOOK_URL, clean).apply()
     }
 

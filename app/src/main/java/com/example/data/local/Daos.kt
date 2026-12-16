@@ -45,6 +45,9 @@ interface UserDao {
     @Query("SELECT * FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM(:username)) AND pin = :password LIMIT 1")
     suspend fun authenticateUserAnyStatus(username: String, password: String): UserEntity?
 
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM(:username)) OR LOWER(TRIM(id)) = LOWER(TRIM(:username)) OR (email != '' AND LOWER(TRIM(email)) = LOWER(TRIM(:username))) LIMIT 1")
+    suspend fun getUserByUsernameAnyStatus(username: String): UserEntity?
+
     @Query("SELECT * FROM users WHERE (LOWER(id) = LOWER(:identifier) OR phone = :identifier OR (email != '' AND LOWER(email) = LOWER(:identifier))) AND isActive = 1 LIMIT 1")
     suspend fun getUserByIdOrPhone(identifier: String): UserEntity?
 
@@ -65,6 +68,9 @@ interface UserDao {
 
     @Query("UPDATE users SET name = :name, phone = :phone, pin = :pin, route = :route, deviceId = :deviceId WHERE id = :id")
     suspend fun updateUser(id: String, name: String, phone: String, pin: String, route: String, deviceId: String)
+
+    @Query("UPDATE users SET pin = :pinHash WHERE id = :id")
+    suspend fun updateUserPin(id: String, pinHash: String)
 
     @Query("UPDATE users SET email = :email WHERE id = :id")
     suspend fun updateUserEmail(id: String, email: String)

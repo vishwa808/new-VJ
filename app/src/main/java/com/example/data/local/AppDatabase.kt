@@ -451,15 +451,15 @@ suspend fun reconcileProductionUsers(database: AppDatabase) {
 
     for (canonical in canonicalUsers) {
         val existing = existingUsers.firstOrNull { it.id == canonical.id }
-        if (existing == null ||
-            existing.name != canonical.name ||
-            existing.pin != canonical.pin ||
-            existing.role != canonical.role
-        ) {
+        if (existing == null) {
+            userDao.insertUser(canonical)
+        } else if (existing.name != canonical.name || existing.role != canonical.role || existing.pin.isBlank()) {
             userDao.insertUser(
-                canonical.copy(
-                    email = existing?.email.orEmpty(),
-                    isActive = if (canonical.role == UserRole.ADMIN) true else (existing?.isActive ?: true)
+                existing.copy(
+                    name = canonical.name,
+                    role = canonical.role,
+                    pin = if (existing.pin.isBlank()) canonical.pin else existing.pin,
+                    isActive = if (canonical.role == UserRole.ADMIN) true else existing.isActive
                 )
             )
         }

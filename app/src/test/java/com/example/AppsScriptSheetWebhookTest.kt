@@ -251,10 +251,7 @@ class AppsScriptSheetWebhookTest {
     fun `GoogleSheetsPreferences persists sheetWebhookUrl and builds virtual workbook`() {
         val prefs = GoogleSheetsPreferences(appContext)
         val repo = GoogleSheetsSyncRepository(appContext, preferences = prefs)
-        assertEquals(
-            "https://script.google.com/macros/s/AKfycbxUFCGLWdbf2V5pS9GWE67oWaQHOFZP0AXzVC1E9RGyStTq9t036kItj6RL-JR2rqVv-w/exec",
-            repo.getSheetWebhookUrl()
-        )
+        assertEquals("", repo.getSheetWebhookUrl())
 
         val url = "https://script.google.com/macros/s/AKfycbyCustomSheetUrl/exec"
 
@@ -264,15 +261,15 @@ class AppsScriptSheetWebhookTest {
         assertEquals(url, saved?.sheetWebhookUrl)
         assertEquals(GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID, saved?.spreadsheetId)
 
+        repo.saveSheetWebhookUrl("UNSET")
+        assertEquals("", repo.getSheetWebhookUrl())
+
         repo.saveSheetWebhookUrl("")
         assertEquals("", repo.getSheetWebhookUrl())
     }
 
     @Test
-    fun `OAuth helpers never trigger interactive Google consent when bypassed`() = runBlocking {
-        val authRes = GoogleSheetsOAuthHelper.requestWorkspaceAccessToken(appContext)
-        assertTrue(authRes is SheetsAuthResult.Error)
-
+    fun `OAuth helpers fail gracefully without crashing when Firebase is uninitialized`() = runBlocking {
         var unauthCalled = false
         GoogleSignInHelper.attemptAutoSignIn(
             context = appContext,
@@ -283,15 +280,15 @@ class AppsScriptSheetWebhookTest {
         )
         assertTrue(unauthCalled)
 
-        var bypassedError = ""
+        var signInError = ""
         GoogleSignInHelper.onGoogleSignInClicked(
             context = appContext,
             credentialManager = CredentialManager.create(appContext),
             onAuthSuccess = {},
-            onAuthError = { bypassedError = it },
+            onAuthError = { signInError = it },
             scope = CoroutineScope(Dispatchers.Unconfined)
         )
-        assertTrue(bypassedError.contains("bypassed", ignoreCase = true))
+        assertTrue(signInError.isNotBlank())
     }
 
     @Test

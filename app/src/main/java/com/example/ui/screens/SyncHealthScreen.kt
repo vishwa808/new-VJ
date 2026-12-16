@@ -112,6 +112,7 @@ fun SyncHealthScreen(
     viewModel: AgencyViewModel,
     onBack: () -> Unit,
     onConnectGoogleSheets: () -> Unit = {},
+    onSignInGoogle: () -> Unit = {},
     databaseStatusViewModel: DatabaseStatusViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -119,6 +120,10 @@ fun SyncHealthScreen(
     val pingLatency by viewModel.firestorePingLatency.collectAsStateWithLifecycle()
     val isTestingPing by viewModel.isTestingPing.collectAsStateWithLifecycle()
     val isFirestoreLive by viewModel.isFirestoreConnected.collectAsStateWithLifecycle()
+    val isFirebaseSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
+    val isPlaceholderGoogleServices by viewModel.isPlaceholderGoogleServices.collectAsStateWithLifecycle()
+    val lastFirestoreSyncError by viewModel.lastFirestoreSyncError.collectAsStateWithLifecycle()
+    val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val networkTransport by viewModel.networkTransportLabel.collectAsStateWithLifecycle()
     val googleSheetsState by viewModel.googleSheetsState.collectAsStateWithLifecycle()
     val googleSheetsWorkbook by viewModel.googleSheetsWorkbook.collectAsStateWithLifecycle()
@@ -137,13 +142,29 @@ fun SyncHealthScreen(
     val liveSyncState by LiveSyncStatusRegistry.SyncStatusStateFlow.collectAsStateWithLifecycle()
     val isAdminDevice = activeAdminSession != null
 
+    val lastWebhookError = (googleSheetsState as? GoogleSheetsConnectionState.Error)?.message
+    val diagnosticBanners = remember(
+        isPlaceholderGoogleServices,
+        isFirebaseSignedIn,
+        lastFirestoreSyncError,
+        lastWebhookError
+    ) {
+        com.example.data.firestore.buildSyncDiagnosticBanners(
+            isPlaceholderConfig = isPlaceholderGoogleServices,
+            isFirebaseSignedIn = isFirebaseSignedIn,
+            lastFirestoreError = lastFirestoreSyncError,
+            lastWebhookError = lastWebhookError
+        )
+    }
+
     androidx.compose.runtime.LaunchedEffect(isAdminDevice) {
         if (isAdminDevice && googleDriveState !is GoogleDriveBackupState.NeedsSetup) {
             viewModel.refreshDriveBackupsList()
         }
     }
 
-    val isFirestoreConnected = isFirestoreLive || viewModel.firestoreSyncManager.isConnected
+    val isFirestoreConnected = isFirebaseSignedIn && !isPlaceholderGoogleServices &&
+        (isFirestoreLive || viewModel.firestoreSyncManager.isConnected)
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     // Pulsing animation for live status badge
@@ -244,7 +265,12 @@ fun SyncHealthScreen(
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (isFirestoreConnected) "LIVE DUPLEX" else "RECONNECTING",
+                                    text = when {
+                                        isPlaceholderGoogleServices -> "OFFLINE CONFIG"
+                                        !isFirebaseSignedIn -> "SIGN-IN PAUSED"
+                                        isFirestoreConnected -> "LIVE DUPLEX"
+                                        else -> "RECONNECTING"
+                                    },
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isFirestoreConnected) PureWhite else AlertAmber,
@@ -315,6 +341,74 @@ fun SyncHealthScreen(
                             Text("Force Sync All", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+            }
+        }
+
+        // 1.0A Distinct Diagnostic Status Banners (Placeholder Config / Google Sign-In Required / PERMISSION_DENIED / Apps Script HTML)
+        items(diagnosticBanners, key = { it.kind.name }) { banner ->
+            val isCritical = banner.kind == com.example.data.firestore.SyncDiagnosticKind.FIRESTORE_PERMISSION_DENIED ||
+                banner.kind == com.example.data.firestore.SyncDiagnosticKind.APPS_SCRIPT_HTML_RESPONSE
+            AppleCard(
+                containerColor = if (isCritical) CrimsonErrorBg else AlertAmberBg,
+                borderColor = if (isCritical) CrimsonError.copy(alpha = 0.4f) else AlertAmber.copy(alpha = 0.45f),
+                contentPadding = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_diagnostic_banner_${banner.kind.name.lowercase()}")
+            ) {
+                Text(
+                    text = banner.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCritical) CrimsonError else AlertAmber
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = banner.detail,
+                    fontSize = 12.sp,
+                    color = PrimaryInk,
+                    lineHeight = 17.sp
+                )
+                if (banner.kind == com.example.data.firestore.SyncDiagnosticKind.GOOGLE_SIGN_IN_REQUIRED) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            AppSoundEffectManager.playClick()
+                            onSignInGoogle()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ForestGreen,
+                            contentColor = PureWhite
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_sync_health_google_signin")
+                    ) {
+                        Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sign in with Google", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        if (isFirebaseSignedIn && firebaseUserEmail.isNotBlank() && !isPlaceholderGoogleServices) {
+            item {
+                AppleCard(
+                    containerColor = SoftSage,
+                    borderColor = ForestGreen.copy(alpha = 0.25f),
+                    contentPadding = 12.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Cloud Auth Active: $firebaseUserEmail",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForestGreen
+                    )
                 }
             }
         }
@@ -732,10 +826,8 @@ fun SyncHealthScreen(
                         Button(
                             onClick = {
                                 AppSoundEffectManager.playClick()
-                                viewModel.saveSheetWebhookUrl(webhookDraft)
                                 if (webhookDraft.isNotBlank()) {
-                                    viewModel.testSheetWebhookUrl(webhookDraft)
-                                    viewModel.syncOrdersWithGoogleSheetNow()
+                                    viewModel.testAndSyncSheetWebhookNow(webhookDraft)
                                 }
                             },
                             enabled = !isSheetsWorking && webhookDraft.isNotBlank(),
@@ -826,6 +918,7 @@ fun SyncHealthScreen(
                 onRestoreRevision = { revision -> viewModel.restoreBackupFromGoogleDrive(revision) },
                 onDeleteRevision = { revision -> viewModel.deleteDriveBackupRevision(revision) },
                 onExportLocalBackup = { viewModel.triggerBackupExport(context) },
+                isOAuthDisabledInPinMode = false,
                 isAdminDevice = isAdminDevice
             )
         }
