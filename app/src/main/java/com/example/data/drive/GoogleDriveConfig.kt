@@ -5,7 +5,7 @@ import android.content.Context
 object GoogleDriveConfig {
     const val DRIVE_FULL_SCOPE = "https://www.googleapis.com/auth/drive"
     const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-    val ALL_DRIVE_SCOPES = listOf(DRIVE_FULL_SCOPE, DRIVE_FILE_SCOPE)
+    val ALL_DRIVE_SCOPES = listOf(DRIVE_FILE_SCOPE)
 
     const val DEFAULT_BACKUP_FOLDER_NAME = "VJ Agency Backups"
     const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
@@ -22,7 +22,7 @@ data class DriveAccountInfo(
     val displayName: String = "",
     val storageUsedBytes: Long = 0L,
     val storageLimitBytes: Long = 0L,
-    val grantedScope: String = GoogleDriveConfig.DRIVE_FULL_SCOPE
+    val grantedScope: String = GoogleDriveConfig.DRIVE_FILE_SCOPE
 )
 
 data class DriveFolderInfo(
@@ -31,7 +31,7 @@ data class DriveFolderInfo(
     val folderUrl: String = "https://drive.google.com/drive/folders/$folderId",
     val connectedEmail: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
-    val grantedScope: String = GoogleDriveConfig.DRIVE_FULL_SCOPE
+    val grantedScope: String = GoogleDriveConfig.DRIVE_FILE_SCOPE
 )
 
 data class DriveBackupRevision(
@@ -92,8 +92,8 @@ class GoogleDrivePreferences(context: Context) {
             ?: "https://drive.google.com/drive/folders/$id"
         val email = prefs.getString(KEY_CONNECTED_EMAIL, "") ?: ""
         val updatedAt = prefs.getLong(KEY_UPDATED_AT, 0L)
-        val grantedScope = prefs.getString(KEY_GRANTED_SCOPE, GoogleDriveConfig.DRIVE_FULL_SCOPE)
-            ?: GoogleDriveConfig.DRIVE_FULL_SCOPE
+        val grantedScope = prefs.getString(KEY_GRANTED_SCOPE, GoogleDriveConfig.DRIVE_FILE_SCOPE)
+            ?: GoogleDriveConfig.DRIVE_FILE_SCOPE
         return DriveFolderInfo(
             folderId = id,
             folderName = name,

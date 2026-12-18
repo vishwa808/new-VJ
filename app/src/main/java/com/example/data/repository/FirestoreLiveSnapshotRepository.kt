@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.extractMapList
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.firestore.hasVerifiedSignedInUser
 import com.example.data.model.OrderEntity
 import com.example.data.model.OrderItemEntity
 import com.example.data.model.ProductEntity
@@ -97,7 +98,10 @@ class FirestoreLiveSnapshotRepository(
         productId.startsWith("PROD-ARO-") || productId.startsWith("PROD-HAT-")
 
     private fun isFirebaseInitialized(): Boolean =
-        runCatching { FirebaseApp.getApps(db.app.applicationContext).isNotEmpty() }.getOrDefault(false)
+        runCatching {
+            val ctx = db.app.applicationContext
+            FirebaseApp.getApps(ctx).isNotEmpty() && hasVerifiedSignedInUser(ctx)
+        }.getOrDefault(false)
 
     /**
      * Real-time Firestore SnapshotListener for the `orders` collection.
@@ -458,6 +462,9 @@ class FirestoreLiveSnapshotRepository(
                 val shopName = doc.getString("shopName") ?: ""
                 val staffId = doc.getString("staffId") ?: ""
                 val staffName = doc.getString("staffName") ?: ""
+                val customerType = doc.getString("customerType") ?: "RETAILER"
+                val totalPurchaseCost = (doc.get("totalPurchaseCost") as? Number)?.toDouble() ?: 0.0
+                val netProfit = (doc.get("netProfit") as? Number)?.toDouble() ?: 0.0
                 val totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0
                 val totalRetailerMargin = (doc.get("totalRetailerMargin") as? Number)?.toDouble() ?: 0.0
                 val paymentMode = doc.getString("paymentMode") ?: "CASH"
@@ -476,9 +483,12 @@ class FirestoreLiveSnapshotRepository(
                     shopName = shopName,
                     staffId = staffId,
                     staffName = staffName,
+                    customerType = customerType,
                     status = status,
                     totalAmount = totalAmount,
                     totalRetailerMargin = totalRetailerMargin,
+                    totalPurchaseCost = totalPurchaseCost,
+                    netProfit = netProfit,
                     paymentMode = paymentMode,
                     cashReceived = cashReceived,
                     deliveryStatus = deliveryStatus,
@@ -493,13 +503,17 @@ class FirestoreLiveSnapshotRepository(
                         orderId = orderId,
                         productId = itm["productId"] as? String ?: "",
                         productName = itm["productName"] as? String ?: "",
+                        category = itm["category"] as? String ?: "Milk",
                         sku = itm["sku"] as? String ?: "",
                         unit = itm["unit"] as? String ?: "Tray",
                         mrp = (itm["mrp"] as? Number)?.toDouble() ?: 0.0,
                         sellingPrice = (itm["sellingPrice"] as? Number)?.toDouble() ?: 0.0,
                         quantity = (itm["quantity"] as? Number)?.toInt() ?: 1,
+                        qtyPieces = (itm["qtyPieces"] as? Number)?.toInt() ?: 0,
                         lineTotal = (itm["lineTotal"] as? Number)?.toDouble() ?: 0.0,
                         lineRetailerMargin = (itm["lineRetailerMargin"] as? Number)?.toDouble() ?: 0.0,
+                        unitPurchaseCost = (itm["unitPurchaseCost"] as? Number)?.toDouble() ?: 0.0,
+                        netProfit = (itm["netProfit"] as? Number)?.toDouble() ?: 0.0,
                         variantId = itm["variantId"] as? String,
                         variantName = itm["variantName"] as? String
                     )

@@ -364,6 +364,7 @@ class GoogleSheetsSyncRepository(
             connectedEmail = connectedEmail
         )
         created.onSuccess { preferences.saveWorkbookConfig(it) }
+            .onFailure { handleAuthFailureIf401(it) }
         return created
     }
 
@@ -377,7 +378,7 @@ class GoogleSheetsSyncRepository(
         val workbook = preferences.getWorkbookConfig()
             ?: return Result.failure(IllegalStateException("Google Sheet workbook not connected yet"))
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentAccessToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(context)
             ?: return Result.failure(IllegalStateException("Google Sheets OAuth session required"))
 
         val result = apiClient.appendOrUpsertOrderToSheet(
@@ -416,7 +417,7 @@ class GoogleSheetsSyncRepository(
         val workbook = preferences.getWorkbookConfig()
             ?: return Result.failure(IllegalStateException("Google Sheet workbook not connected yet"))
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentAccessToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(context)
             ?: return Result.failure(IllegalStateException("Google Sheets OAuth session required"))
 
         val updateRes = apiClient.updateOrderStatusInSheet(
@@ -467,7 +468,7 @@ class GoogleSheetsSyncRepository(
     ): Result<GoogleSheetsSyncSummary> {
         val start = System.currentTimeMillis()
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentAccessToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(context)
             ?: return Result.failure(IllegalStateException("Google Sheets authorization needed"))
 
         val wbRes = ensureWorkbookConfigured(token, connectedEmail)
@@ -576,7 +577,7 @@ class GoogleSheetsSyncRepository(
             return Result.failure(IllegalArgumentException("No daily cash closing reports found to sync"))
         }
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentAccessToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(context)
             ?: return Result.failure(IllegalStateException("Google Sheets authorization needed"))
 
         val wbRes = ensureWorkbookConfigured(token, connectedEmail)
@@ -647,7 +648,7 @@ class GoogleSheetsSyncRepository(
         val workbook = preferences.getWorkbookConfig()
             ?: return Result.failure(IllegalStateException("Google Sheet workbook not connected yet"))
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentAccessToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(context)
             ?: return Result.failure(IllegalStateException("Google Sheets OAuth session required"))
 
         val res = apiClient.fetchOrdersFromSheet(token, workbook.spreadsheetId)
@@ -658,8 +659,10 @@ class GoogleSheetsSyncRepository(
     }
 
     private fun handleAuthFailureIf401(error: Throwable?) {
-        if (error is GoogleSheetsApiException && (error.statusCode == 401 || error.statusCode == 403)) {
-            GoogleSheetsOAuthHelper.clearCachedToken()
+        // Only clear the Sheets token on 401 (expired/revoked token).
+        // Never clear on 403, which may indicate a disabled API, insufficient scope, or permission restriction.
+        if (error is GoogleSheetsApiException && error.statusCode == 401) {
+            GoogleSheetsOAuthHelper.clearSheetsCachedToken()
         }
     }
 }

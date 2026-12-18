@@ -29,6 +29,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.firestore.BackgroundOutboxSyncWorker
 import com.example.data.firestore.OutboxReplayProcessor
+import com.example.data.firestore.extractFirestoreErrorCode
 import com.example.data.local.AppDatabase
 import com.example.data.model.ShopEntity
 import com.example.data.repository.AgencyRepository
@@ -103,6 +104,9 @@ class LiveSyncForegroundService : Service() {
     private var stopRequestedExplicitly: Boolean = false
 
     @Volatile
+    private var isServiceDestroyed: Boolean = false
+
+    @Volatile
     private var isPingHealthy: Boolean = true
 
     @Volatile
@@ -125,6 +129,8 @@ class LiveSyncForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
+        stopRequestedExplicitly = false
         ensureNotificationChannel()
         promoteToForeground(pendingCount = 0, status = LiveSyncHealthStatus.RECONNECTING)
 
@@ -212,6 +218,7 @@ class LiveSyncForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         heartbeatJob?.cancel()
         outboxObserverJob?.cancel()
         scopeObserverJob?.cancel()
@@ -264,8 +271,12 @@ class LiveSyncForegroundService : Service() {
     private fun getSignedInUid(): String? {
         if (!isFirebaseConfigured()) return null
         if (com.example.data.firestore.isPlaceholderGoogleServices(applicationContext)) return null
-        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return null
+        if (!user.isEmailVerified) return null
+        return user.uid.takeIf { it.isNotBlank() }
     }
+
+    private fun hasVerifiedAuth(): Boolean = getSignedInUid() != null
 
     private fun isWebhookConfigured(): Boolean = runCatching {
         com.example.data.sheets.GoogleSheetsSyncRepository(applicationContext).getSheetWebhookUrl().isNotBlank()
@@ -273,11 +284,21 @@ class LiveSyncForegroundService : Service() {
 
     private fun attachFirebaseAuthObserver() {
         if (!isFirebaseConfigured()) return
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            val signedIn = runCatching { auth.currentUser?.uid }.getOrNull()?.isNotBlank() == true
-            if (signedIn) {
-                serviceScope.launch {
+        val listener = FirebaseAuth.AuthStateListener { _ ->
+            val signedInVerified = hasVerifiedAuth()
+            serviceScope.launch {
+                if (signedInVerified) {
                     reinitializeCloudSync(reason = "AUTH_SIGNED_IN", forceReconnectNetwork = false)
+                } else {
+                    stopAllListeners()
+                    isPingHealthy = false
+                    isReconnectingNow = false
+                    updateSyncState(
+                        reason = "AUTH_SIGNED_OUT",
+                        pingHealthy = false,
+                        reconnecting = false,
+                        error = null
+                    )
                 }
             }
         }
@@ -358,15 +379,22 @@ class LiveSyncForegroundService : Service() {
             return
         }
 
-        if (!firebaseConfigured) {
+        if (!firebaseConfigured || !hasVerifiedAuth()) {
+            stopAllListeners()
+            CloudSyncTelemetryStore.clearAllOnSignOut()
             if (webhookConfigured && pendingOutboxCount > 0) {
                 flushOutboxNow(reason = "HEARTBEAT_WEBHOOK_FLUSH")
             }
-            isPingHealthy = webhookConfigured
+            isPingHealthy = false
             isReconnectingNow = false
+            val standbyReason = when {
+                !firebaseConfigured -> if (webhookConfigured) "WEBHOOK_SYNC_ACTIVE" else "LOCAL_ONLY_NO_FIREBASE"
+                com.example.data.firestore.isPlaceholderGoogleServices(applicationContext) -> "PLACEHOLDER_CONFIG"
+                else -> "AUTH_REQUIRED_STANDBY"
+            }
             updateSyncState(
-                reason = if (webhookConfigured) "WEBHOOK_SYNC_ACTIVE" else "LOCAL_ONLY_NO_FIREBASE",
-                pingHealthy = webhookConfigured,
+                reason = standbyReason,
+                pingHealthy = false,
                 reconnecting = false
             )
             return
@@ -384,6 +412,7 @@ class LiveSyncForegroundService : Service() {
             val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             isPingHealthy = true
             isReconnectingNow = false
+            CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = latencyMs)
 
             // Verify listeners are bound; heal if any core listener dropped
             if (!areAllCoreListenersBound()) {
@@ -419,6 +448,7 @@ class LiveSyncForegroundService : Service() {
                 prevState.lastError != null ||
                 prevState.heartbeatCount == 0L
 
+            if (stopRequestedExplicitly || isServiceDestroyed) return
             if (materialStateChanged || (nowElapsed - lastHealthyHeartbeatEmitElapsedMs) >= HEARTBEAT_TELEMETRY_THROTTLE_MS) {
                 lastHealthyHeartbeatEmitElapsedMs = nowElapsed
                 LiveSyncStatusRegistry.updateState { current ->
@@ -456,6 +486,14 @@ class LiveSyncForegroundService : Service() {
     private suspend fun handleHeartbeatFailureAndReconnect(reason: String, error: Throwable) {
         isPingHealthy = false
         isReconnectingNow = true
+        val errCode = extractFirestoreErrorCode(error)
+        val errMsg = error.localizedMessage ?: reason
+        CloudSyncTelemetryStore.recordPingResult(
+            ok = false,
+            latencyMs = PING_TIMEOUT_MS,
+            errorMessage = errMsg,
+            errorCode = errCode
+        )
         val nowElapsed = SystemClock.elapsedRealtime()
         val prevState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
         val shouldEmitRetry = prevState.status != LiveSyncHealthStatus.RECONNECTING ||
@@ -486,17 +524,24 @@ class LiveSyncForegroundService : Service() {
     private suspend fun reinitializeCloudSync(reason: String, forceReconnectNetwork: Boolean) {
         val db = getSafeFirestore()
         val webhookConfigured = isWebhookConfigured()
+        val verifiedAuth = hasVerifiedAuth()
         if (!networkMonitor.isOnline.value) {
             isReconnectingNow = false
             updateSyncState(reason = reason, pingHealthy = false, reconnecting = false)
             return
         }
-        if (db == null) {
+        if (db == null || !verifiedAuth) {
+            stopAllListeners()
             if (webhookConfigured && pendingOutboxCount > 0) {
                 flushOutboxNow(reason = reason)
             }
+            isPingHealthy = false
             isReconnectingNow = false
-            updateSyncState(reason = reason, pingHealthy = webhookConfigured, reconnecting = false)
+            updateSyncState(
+                reason = if (db == null) reason else "AUTH_REQUIRED_STANDBY",
+                pingHealthy = false,
+                reconnecting = false
+            )
             return
         }
 
@@ -551,7 +596,7 @@ class LiveSyncForegroundService : Service() {
     }
 
     private fun ensureListenersBound(reason: String) {
-        if (!areAllCoreListenersBound() && isFirebaseConfigured()) {
+        if (!areAllCoreListenersBound() && isFirebaseConfigured() && hasVerifiedAuth()) {
             rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
         }
     }
@@ -564,7 +609,13 @@ class LiveSyncForegroundService : Service() {
         stopAllListeners()
 
         val db = getSafeFirestore() ?: return
-        val uid = getSignedInUid() ?: "device-local"
+        val uid = getSignedInUid()
+        if (uid == null) {
+            isPingHealthy = false
+            isReconnectingNow = false
+            updateSyncState(reason = "AUTH_REQUIRED_SKIP_LISTENERS", pingHealthy = false, reconnecting = false)
+            return
+        }
         val isAdminScope = scope.isAdminScope
         val cleanStaffId = scope.scopedStaffId.trim()
         val cleanRoute = scope.scopedRoute.trim()
@@ -580,6 +631,10 @@ class LiveSyncForegroundService : Service() {
                 .addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         Log.w(TAG, "products SnapshotListener error: ${error.message}")
+                        CloudSyncTelemetryStore.markListenerError(
+                            error.localizedMessage ?: error.message ?: "Products listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         updateSyncState(
                             reason = "PRODUCTS_LISTENER_ERROR",
                             pingHealthy = false,
@@ -625,6 +680,7 @@ class LiveSyncForegroundService : Service() {
                         }
                         if (!snapshots.metadata.isFromCache) {
                             isPingHealthy = true
+                            CloudSyncTelemetryStore.markServerRead(true)
                             updateSyncState(reason = "PRODUCTS_SNAPSHOT", pingHealthy = true, reconnecting = false)
                         }
                     }
@@ -645,6 +701,10 @@ class LiveSyncForegroundService : Service() {
                 ordersListenerReg = ordersQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         Log.w(TAG, "orders SnapshotListener error: ${error.message}")
+                        CloudSyncTelemetryStore.markListenerError(
+                            error.localizedMessage ?: error.message ?: "Orders listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         updateSyncState(
                             reason = "ORDERS_LISTENER_ERROR",
                             pingHealthy = false,
@@ -685,6 +745,7 @@ class LiveSyncForegroundService : Service() {
                         }
                         if (!snapshots.metadata.isFromCache) {
                             isPingHealthy = true
+                            CloudSyncTelemetryStore.markServerRead(true)
                             updateSyncState(reason = "ORDERS_SNAPSHOT", pingHealthy = true, reconnecting = false)
                         }
                     }
@@ -705,6 +766,10 @@ class LiveSyncForegroundService : Service() {
                 retailersListenerReg = shopsQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         Log.w(TAG, "retailers(shops) SnapshotListener error: ${error.message}")
+                        CloudSyncTelemetryStore.markListenerError(
+                            error.localizedMessage ?: error.message ?: "Shops listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         updateSyncState(
                             reason = "RETAILERS_LISTENER_ERROR",
                             pingHealthy = false,
@@ -742,6 +807,7 @@ class LiveSyncForegroundService : Service() {
                         }
                         if (!snapshots.metadata.isFromCache) {
                             isPingHealthy = true
+                            CloudSyncTelemetryStore.markServerRead(true)
                             updateSyncState(reason = "RETAILERS_SNAPSHOT", pingHealthy = true, reconnecting = false)
                         }
                     }
@@ -852,14 +918,16 @@ class LiveSyncForegroundService : Service() {
     ) {
         val online = if (::networkMonitor.isInitialized) networkMonitor.isOnline.value else true
         val transport = if (::networkMonitor.isInitialized) networkMonitor.transportLabel.value else "Online"
-        val firebaseReady = isFirebaseConfigured()
+        val firebaseConfigured = isFirebaseConfigured() &&
+            !com.example.data.firestore.isPlaceholderGoogleServices(applicationContext)
+        val verifiedAuth = hasVerifiedAuth()
         val hasCore = areAllCoreListenersBound()
         val resolvedStatus = LiveSyncStatusRegistry.resolveStatus(
             isNetworkOnline = online,
             pendingOutboxCount = pendingOutboxCount,
-            isPingHealthy = if (firebaseReady) pingHealthy else true,
+            isPingHealthy = if (firebaseConfigured && verifiedAuth) pingHealthy else false,
             isReconnecting = reconnecting,
-            hasActiveListeners = if (firebaseReady) hasCore else true
+            hasActiveListeners = if (firebaseConfigured && verifiedAuth) hasCore else false
         )
 
         val prodActive = productsListenerReg != null
@@ -871,12 +939,14 @@ class LiveSyncForegroundService : Service() {
             !prev.isForegroundServiceRunning ||
             prev.isNetworkOnline != online ||
             prev.networkTransport != transport ||
-            prev.isFirebaseConfigured != firebaseReady ||
+            prev.isFirebaseConfigured != firebaseConfigured ||
+            prev.isFirebaseAuthenticated != verifiedAuth ||
             prev.productsListenerActive != prodActive ||
             prev.ordersListenerActive != ordersActive ||
             prev.retailersListenerActive != retailersActive ||
             prev.lastError != error
 
+        if (stopRequestedExplicitly || isServiceDestroyed) return
         if (!hasMaterialChange) return
 
         LiveSyncStatusRegistry.updateState { current ->
@@ -886,8 +956,8 @@ class LiveSyncForegroundService : Service() {
                 isForegroundServiceRunning = true,
                 isNetworkOnline = online,
                 networkTransport = transport,
-                isFirebaseConfigured = firebaseReady,
-                isFirebaseAuthenticated = firebaseReady,
+                isFirebaseConfigured = firebaseConfigured,
+                isFirebaseAuthenticated = verifiedAuth,
                 productsListenerActive = prodActive,
                 ordersListenerActive = ordersActive,
                 retailersListenerActive = retailersActive,

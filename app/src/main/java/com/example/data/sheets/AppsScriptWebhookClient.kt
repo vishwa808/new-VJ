@@ -192,31 +192,60 @@ class AppsScriptWebhookClient(
                     AppsScriptHtmlResponseException(statusCode = response.statusCode)
                 )
             }
+            if (response.statusCode == 401 || response.statusCode == 403) {
+                Log.w(tag, "Webhook rejected authorization (HTTP ${response.statusCode})")
+                return@withContext Result.failure(
+                    AppsScriptWebhookException(
+                        statusCode = response.statusCode,
+                        message = "Apps Script webhook token/access rejected (HTTP ${response.statusCode}). Verify SHEET_WEBHOOK_TOKEN and deployment access."
+                    )
+                )
+            }
             if (response.statusCode in 200..299 || response.statusCode == 302) {
-                val parsedJson = runCatching { JSONObject(response.responseBody.trim()) }.getOrNull()
-                if (parsedJson != null) {
-                    val hasOk = parsedJson.has("ok")
-                    val okValue = parsedJson.optBoolean("ok", false)
-                    val statusValue = parsedJson.optString("status", "").trim()
-                    val isExplicitSuccess = (hasOk && okValue) ||
-                        statusValue.equals("success", ignoreCase = true) ||
-                        statusValue.equals("ok", ignoreCase = true)
-                    val isExplicitFailure = (hasOk && !okValue) ||
-                        (parsedJson.has("status") &&
-                            !statusValue.equals("success", ignoreCase = true) &&
-                            !statusValue.equals("ok", ignoreCase = true))
-                    if (isExplicitFailure && !isExplicitSuccess) {
-                        val serverError = parsedJson.optString("error")
-                            .ifBlank { parsedJson.optString("message") }
-                            .ifBlank { "Apps Script rejected request" }
-                        return@withContext Result.failure(
-                            AppsScriptWebhookException(statusCode = response.statusCode, message = serverError)
+                val trimmedBody = response.responseBody.trim()
+                if (trimmedBody.isEmpty()) {
+                    return@withContext Result.failure(
+                        AppsScriptWebhookException(
+                            statusCode = response.statusCode,
+                            message = "Apps Script webhook returned empty response (HTTP ${response.statusCode}). Expected JSON with {\"ok\": true}."
                         )
+                    )
+                }
+                val parsedJson = runCatching { JSONObject(trimmedBody) }.getOrNull()
+                    ?: return@withContext Result.failure(
+                        AppsScriptWebhookException(
+                            statusCode = response.statusCode,
+                            message = "Apps Script webhook returned invalid JSON (HTTP ${response.statusCode}). Expected JSON with {\"ok\": true}."
+                        )
+                    )
+
+                val hasOk = parsedJson.has("ok")
+                val okValue = hasOk && parsedJson.optBoolean("ok", false)
+                val statusValue = parsedJson.optString("status", "").trim()
+                val isExplicitSuccess = okValue ||
+                    statusValue.equals("success", ignoreCase = true) ||
+                    statusValue.equals("ok", ignoreCase = true)
+
+                if (!isExplicitSuccess) {
+                    val serverError = parsedJson.optString("error")
+                        .ifBlank { parsedJson.optString("message") }
+                    val safeServerError = GoogleSheetsOAuthHelper.redactSensitiveText(serverError)
+                    val isTokenError = safeServerError.contains("token", ignoreCase = true) ||
+                        safeServerError.contains("unauthoriz", ignoreCase = true) ||
+                        safeServerError.contains("forbidden", ignoreCase = true) ||
+                        safeServerError.contains("secret", ignoreCase = true)
+                    val finalMessage = when {
+                        isTokenError -> "Apps Script webhook token rejected (HTTP ${response.statusCode}): ${safeServerError.ifBlank { "Invalid token" }}"
+                        safeServerError.isNotBlank() -> safeServerError
+                        else -> "Apps Script webhook response missing explicit success indicator ({\"ok\": true} or {\"status\": \"ok\"})."
                     }
+                    return@withContext Result.failure(
+                        AppsScriptWebhookException(statusCode = response.statusCode, message = finalMessage)
+                    )
                 }
                 Result.success(response)
             } else {
-                val snippet = response.responseBody.take(180)
+                val snippet = GoogleSheetsOAuthHelper.redactSensitiveText(response.responseBody.take(180))
                 Log.w(tag, "Webhook returned HTTP ${response.statusCode}: $snippet")
                 Result.failure(
                     AppsScriptWebhookException(
@@ -227,9 +256,16 @@ class AppsScriptWebhookClient(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: java.net.SocketTimeoutException) {
+            Log.w(tag, "Webhook POST timed out")
+            Result.failure(java.net.SocketTimeoutException("Apps Script webhook request timed out."))
+        } catch (e: java.io.InterruptedIOException) {
+            Log.w(tag, "Webhook POST timed out (interrupted I/O)")
+            Result.failure(java.io.InterruptedIOException("Apps Script webhook request timed out."))
         } catch (e: Exception) {
-            Log.w(tag, "Webhook POST failed: ${e.message}")
-            Result.failure(e)
+            val safeMsg = GoogleSheetsOAuthHelper.redactSensitiveText(e.message.orEmpty())
+            Log.w(tag, "Webhook POST failed: $safeMsg")
+            Result.failure(if (safeMsg != e.message) IllegalStateException(safeMsg, e) else e)
         }
     }
 

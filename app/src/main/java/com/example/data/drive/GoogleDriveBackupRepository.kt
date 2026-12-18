@@ -51,7 +51,7 @@ class GoogleDriveBackupRepository(
         explicitAccessToken: String? = null
     ): Result<DriveAccountInfo> {
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val res = apiClient.getDriveAccountInfo(token)
@@ -59,12 +59,12 @@ class GoogleDriveBackupRepository(
             if (info.emailAddress.isNotBlank()) {
                 preferences.getFolderInfo()?.let { existing ->
                     if (existing.connectedEmail != info.emailAddress ||
-                        existing.grantedScope != GoogleDriveConfig.DRIVE_FULL_SCOPE
+                        existing.grantedScope.isBlank()
                     ) {
                         saveSharedFolderInfo(
                             existing.copy(
                                 connectedEmail = info.emailAddress,
-                                grantedScope = GoogleDriveConfig.DRIVE_FULL_SCOPE,
+                                grantedScope = existing.grantedScope.ifBlank { GoogleDriveConfig.DRIVE_FILE_SCOPE },
                                 updatedAt = System.currentTimeMillis()
                             )
                         )
@@ -87,7 +87,7 @@ class GoogleDriveBackupRepository(
         if (existingFolder != null && existingFolder.folderId.isNotBlank()) {
             val updated = existingFolder.copy(
                 connectedEmail = existingFolder.connectedEmail.ifBlank { resolvedEmail },
-                grantedScope = GoogleDriveConfig.DRIVE_FULL_SCOPE,
+                grantedScope = existingFolder.grantedScope.ifBlank { GoogleDriveConfig.DRIVE_FILE_SCOPE },
                 updatedAt = System.currentTimeMillis()
             )
             saveSharedFolderInfo(updated)
@@ -112,7 +112,7 @@ class GoogleDriveBackupRepository(
     ): Result<GoogleDriveBackupState.IdleBackedUp> {
         val start = System.currentTimeMillis()
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val folderRes = ensureBackupFolder(token, connectedEmail)
@@ -188,7 +188,7 @@ class GoogleDriveBackupRepository(
         val folder = preferences.getFolderInfo()
             ?: return Result.failure(IllegalStateException("Google Drive backup folder not linked yet"))
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val res = apiClient.listBackupFiles(token, folder.folderId, pageSize = 20, jsonOnly = true)
@@ -206,7 +206,7 @@ class GoogleDriveBackupRepository(
         explicitAccessToken: String? = null
     ): Result<BackupRestoreReport> {
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val downloadRes = apiClient.downloadFileContent(token, fileId)
@@ -235,7 +235,7 @@ class GoogleDriveBackupRepository(
         explicitAccessToken: String? = null
     ): Result<Unit> {
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val res = apiClient.deleteFile(
@@ -255,7 +255,7 @@ class GoogleDriveBackupRepository(
         val folder = preferences.getFolderInfo()
             ?: return Result.success(0)
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(context)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(context)
             ?: return Result.failure(IllegalStateException("Google Drive authorization required"))
 
         val revisionsRes = apiClient.listBackupFiles(
@@ -280,8 +280,10 @@ class GoogleDriveBackupRepository(
     }
 
     private fun handleAuthFailureIf401(error: Throwable?) {
-        if (error is GoogleDriveApiException && (error.statusCode == 401 || error.statusCode == 403)) {
-            GoogleSheetsOAuthHelper.clearCachedToken()
+        // Only clear the Drive token on 401 (expired/revoked token).
+        // Never clear on 403, which may indicate a disabled API, insufficient scope, or permission restriction.
+        if (error is GoogleDriveApiException && error.statusCode == 401) {
+            GoogleSheetsOAuthHelper.clearDriveCachedToken()
         }
     }
 }

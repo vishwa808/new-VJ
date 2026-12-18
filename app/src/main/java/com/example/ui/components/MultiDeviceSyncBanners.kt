@@ -59,10 +59,6 @@ fun CloudLiveSyncPromptBanner(
     onActivateGoogleSignIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // VJ Admin operates in zero-restriction mode via Firebase + Apps Script Webhook;
-    // never display the legacy yellow Google Sign-In prompt banner on Admin screens.
-    if (isAdminSession) return
-
     AnimatedVisibility(
         visible = !isCloudSignedIn,
         enter = expandVertically(),

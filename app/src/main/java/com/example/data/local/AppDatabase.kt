@@ -1,11 +1,14 @@
 package com.example.data.local
 
 import android.content.Context
+import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import com.example.data.model.ArokyaCategoryEntity
 import com.example.data.model.ArokyaPurchaseInvoiceEntity
 import com.example.data.model.ArokyaPurchaseItemEntity
@@ -24,6 +27,9 @@ import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 @Database(
@@ -48,7 +54,7 @@ import kotlinx.coroutines.launch
         ProductVariantEntity::class,
         CustomerOrderEntity::class
     ],
-    version = 14,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -309,11 +315,6 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE products ADD COLUMN packSize TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE products ADD COLUMN trayCount INTEGER NOT NULL DEFAULT 1")
-                // Remove all legacy products, variants, van inventory, and categories for the new product catalog
-                db.execSQL("DELETE FROM products")
-                db.execSQL("DELETE FROM product_variants")
-                db.execSQL("DELETE FROM van_inventory")
-                db.execSQL("DELETE FROM arokya_categories")
             }
         }
 
@@ -329,34 +330,196 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN firestoreStatus TEXT NOT NULL DEFAULT 'PENDING'")
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN sheetsStatus TEXT NOT NULL DEFAULT 'NOT_APPLICABLE'")
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN lastError TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN lastAttemptAt INTEGER DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN remoteDocId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN createdByUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN createdByStaffId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN assignedStaffId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN assignedStaffName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE customer_orders ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE customer_orders SET remoteDocId = 'CO-' || id WHERE remoteDocId = ''")
+                db.execSQL("UPDATE customer_orders SET updatedAt = orderDate WHERE updatedAt = 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_customer_orders_remoteDocId ON customer_orders(remoteDocId)")
+            }
+        }
+
+        const val DATABASE_NAME = "ganonora_vijay_agency.db"
+        const val CURRENT_DB_VERSION = 16
+        private const val TAG = "AppDatabase"
+
+        private val _migrationFailureState = MutableStateFlow<DatabaseMigrationErrorState?>(null)
+        val migrationFailureState: StateFlow<DatabaseMigrationErrorState?> =
+            _migrationFailureState.asStateFlow()
+
+        internal fun clearMigrationFailureForTest() {
+            _migrationFailureState.value = null
+        }
+
+        val ALL_MIGRATIONS: Array<Migration>
+            get() = arrayOf(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+                MIGRATION_7_8,
+                MIGRATION_8_9,
+                MIGRATION_9_10,
+                MIGRATION_10_11,
+                MIGRATION_11_12,
+                MIGRATION_12_13,
+                MIGRATION_13_14,
+                MIGRATION_14_15,
+                MIGRATION_15_16
+            )
+
+        internal fun buildDatabase(
+            context: Context,
+            dbName: String = DATABASE_NAME,
+            allowMainThreadQueries: Boolean = false,
+            attachCallback: Boolean = true,
+            extraMigrations: Array<Migration> = emptyArray()
+        ): AppDatabase {
+            val builder = Room.databaseBuilder(
+                context.applicationContext,
+                AppDatabase::class.java,
+                dbName
+            )
+                .openHelperFactory(SafeMigrationOpenHelperFactory())
+                .addMigrations(*ALL_MIGRATIONS, *extraMigrations)
+
+            if (attachCallback) {
+                builder.addCallback(DatabaseCallback())
+            }
+            if (allowMainThreadQueries) {
+                builder.allowMainThreadQueries()
+            }
+            return builder.build()
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "ganonora_vijay_agency.db"
-                )
-                    .addMigrations(
-                        MIGRATION_1_2,
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7,
-                        MIGRATION_7_8,
-                        MIGRATION_8_9,
-                        MIGRATION_9_10,
-                        MIGRATION_10_11,
-                        MIGRATION_11_12,
-                        MIGRATION_12_13,
-                        MIGRATION_13_14
-                    )
-                    .addCallback(DatabaseCallback())
-                    .fallbackToDestructiveMigration(dropAllTables = true)
-                    .build()
+                val instance = buildDatabase(context = context)
                 INSTANCE = instance
                 instance
             }
+        }
+    }
+
+    data class DatabaseMigrationErrorState(
+        val databaseName: String,
+        val oldVersion: Int?,
+        val newVersion: Int,
+        val isDowngrade: Boolean,
+        val message: String,
+        val timestampMs: Long = System.currentTimeMillis()
+    )
+
+    class UnsupportedDatabaseMigrationException(
+        val databaseName: String,
+        val oldVersion: Int?,
+        val newVersion: Int,
+        message: String,
+        cause: Throwable? = null
+    ) : IllegalStateException(message, cause)
+
+    private class SafeMigrationOpenHelperFactory(
+        private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory()
+    ) : SupportSQLiteOpenHelper.Factory {
+
+        override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+            val delegateCallback = configuration.callback
+            val dbName = configuration.name ?: DATABASE_NAME
+            val wrappedCallback = object : SupportSQLiteOpenHelper.Callback(delegateCallback.version) {
+                override fun onConfigure(db: SupportSQLiteDatabase) {
+                    delegateCallback.onConfigure(db)
+                }
+
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    delegateCallback.onCreate(db)
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    try {
+                        delegateCallback.onUpgrade(db, oldVersion, newVersion)
+                        _migrationFailureState.value = null
+                    } catch (t: Throwable) {
+                        val actionMessage =
+                            "Safe Room upgrade stopped for $dbName (v$oldVersion -> v$newVersion): " +
+                                "${t.message ?: "unsupported migration path"}. Original database files " +
+                                "were preserved untouched without dropping tables. Install a compatible app version."
+                        _migrationFailureState.value = DatabaseMigrationErrorState(
+                            databaseName = dbName,
+                            oldVersion = oldVersion,
+                            newVersion = newVersion,
+                            isDowngrade = false,
+                            message = actionMessage
+                        )
+                        Log.e(TAG, actionMessage, t)
+                        throw UnsupportedDatabaseMigrationException(
+                            databaseName = dbName,
+                            oldVersion = oldVersion,
+                            newVersion = newVersion,
+                            message = actionMessage,
+                            cause = t
+                        )
+                    }
+                }
+
+                override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    try {
+                        delegateCallback.onDowngrade(db, oldVersion, newVersion)
+                    } catch (t: Throwable) {
+                        val actionMessage =
+                            "Database downgrade blocked for $dbName (v$oldVersion -> v$newVersion) to " +
+                                "prevent destructive table reset. Original database files were preserved " +
+                                "untouched. Reinstall app version supporting schema v$oldVersion or newer."
+                        _migrationFailureState.value = DatabaseMigrationErrorState(
+                            databaseName = dbName,
+                            oldVersion = oldVersion,
+                            newVersion = newVersion,
+                            isDowngrade = true,
+                            message = actionMessage
+                        )
+                        Log.e(TAG, actionMessage, t)
+                        throw UnsupportedDatabaseMigrationException(
+                            databaseName = dbName,
+                            oldVersion = oldVersion,
+                            newVersion = newVersion,
+                            message = actionMessage,
+                            cause = t
+                        )
+                    }
+                }
+
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    delegateCallback.onOpen(db)
+                }
+
+                override fun onCorruption(db: SupportSQLiteDatabase) {
+                    delegateCallback.onCorruption(db)
+                }
+            }
+
+            val safeConfig = SupportSQLiteOpenHelper.Configuration.builder(configuration.context)
+                .name(configuration.name)
+                .callback(wrappedCallback)
+                .noBackupDirectory(configuration.useNoBackupDirectory)
+                .allowDataLossOnRecovery(false)
+                .build()
+
+            return delegate.create(safeConfig)
         }
     }
 

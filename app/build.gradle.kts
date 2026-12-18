@@ -65,10 +65,7 @@ android {
     buildConfigField(
       "String",
       "SHEET_WEBHOOK_URL",
-      quotedBuildConfigString(
-        "SHEET_WEBHOOK_URL",
-        "https://script.google.com/macros/s/AKfycbznalmbmPSs3UsdrrTLPEDmynRPmrklGsmxXQKaVXukT6loFcsikHWBSahLKGZlba_tTQ/exec"
-      )
+      quotedBuildConfigString("SHEET_WEBHOOK_URL", "UNSET")
     )
     buildConfigField(
       "String",
@@ -150,7 +147,7 @@ secrets {
   )
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

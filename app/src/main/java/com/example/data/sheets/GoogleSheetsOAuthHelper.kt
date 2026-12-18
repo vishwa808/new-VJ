@@ -8,14 +8,32 @@ import com.example.data.drive.GoogleDriveConfig
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+
+enum class WorkspaceOAuthService(val displayName: String) {
+    SHEETS("Google Sheets"),
+    DRIVE("Google Drive")
+}
 
 sealed class SheetsAuthResult {
     data class Authorized(val accessToken: String) : SheetsAuthResult()
     data class NeedsConsent(val pendingIntent: PendingIntent) : SheetsAuthResult()
-    data class Error(val message: String) : SheetsAuthResult()
+    data class Error(
+        val message: String,
+        val apiErrorCode: Int? = null
+    ) : SheetsAuthResult()
 }
+
+private data class OAuthTokenEntry(
+    val token: String,
+    val expiresAtMs: Long,
+    val grantedScopes: Set<String>
+)
 
 object GoogleSheetsOAuthHelper {
     private const val TAG = "GoogleSheetsOAuthHelper"
@@ -23,26 +41,35 @@ object GoogleSheetsOAuthHelper {
     const val PROACTIVE_REFRESH_MARGIN_MS = 8L * 60L * 1000L // Renew proactively ~8 min before expiry
 
     @Volatile
-    private var cachedToken: String? = null
+    private var sheetsCache: OAuthTokenEntry? = null
 
     @Volatile
-    private var tokenExpiresAtMs: Long = 0L
+    private var driveCache: OAuthTokenEntry? = null
 
-    @Volatile
-    private var lastGrantedScopes: Set<String> = emptySet()
+    fun getConfiguredSheetsScopes(): List<String> = GoogleSheetsConfig.SHEETS_ONLY_SCOPES
 
-    fun getConfiguredWorkspaceScopes(): List<String> = GoogleSheetsConfig.ALL_WORKSPACE_SCOPES
+    fun getConfiguredWorkspaceScopes(): List<String> = GoogleSheetsConfig.SHEETS_ONLY_SCOPES
 
     fun getConfiguredDriveScopes(): List<String> = GoogleDriveConfig.ALL_DRIVE_SCOPES
 
-    fun hasFullDriveScope(grantedScopes: Collection<String> = lastGrantedScopes): Boolean =
-        grantedScopes.contains(GoogleDriveConfig.DRIVE_FULL_SCOPE)
+    fun hasFullDriveScope(
+        grantedScopes: Collection<String> = driveCache?.grantedScopes.orEmpty()
+    ): Boolean = grantedScopes.contains(GoogleDriveConfig.DRIVE_FULL_SCOPE)
 
-    fun buildAuthorizationRequest(): AuthorizationRequest {
+    fun hasDriveFileScope(
+        grantedScopes: Collection<String> = driveCache?.grantedScopes.orEmpty()
+    ): Boolean = grantedScopes.contains(GoogleDriveConfig.DRIVE_FILE_SCOPE)
+
+    fun buildSheetsAuthorizationRequest(): AuthorizationRequest {
         return AuthorizationRequest.builder()
-            .setRequestedScopes(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.map { Scope(it) })
+            .setRequestedScopes(GoogleSheetsConfig.SHEETS_ONLY_SCOPES.map { Scope(it) })
             .build()
     }
+
+    /**
+     * Backward-compatible alias for Sheets-only authorization. Does not request Drive scopes.
+     */
+    fun buildAuthorizationRequest(): AuthorizationRequest = buildSheetsAuthorizationRequest()
 
     fun buildDriveAuthorizationRequest(): AuthorizationRequest {
         return AuthorizationRequest.builder()
@@ -50,76 +77,141 @@ object GoogleSheetsOAuthHelper {
             .build()
     }
 
-    fun getTokenExpiresAtMs(): Long = tokenExpiresAtMs
-
-    /**
-     * Returns true when there is no cached token or the cached token is within
-     * [PROACTIVE_REFRESH_MARGIN_MS] of expiring so background/heartbeat watchdogs can
-     * silently renew Google Sheets & Drive tokens before any API call hits 401.
-     */
-    fun isTokenExpiringSoon(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val token = cachedToken
-        if (token.isNullOrBlank() || tokenExpiresAtMs <= 0L) return true
-        return nowMs >= (tokenExpiresAtMs - PROACTIVE_REFRESH_MARGIN_MS)
+    private fun getEntry(service: WorkspaceOAuthService): OAuthTokenEntry? = when (service) {
+        WorkspaceOAuthService.SHEETS -> sheetsCache
+        WorkspaceOAuthService.DRIVE -> driveCache
     }
 
-    fun getCachedTokenOrNull(nowMs: Long = System.currentTimeMillis()): String? {
-        val token = cachedToken
-        return if (!token.isNullOrBlank() && nowMs < tokenExpiresAtMs) {
-            token
-        } else {
-            null
+    private fun setEntry(service: WorkspaceOAuthService, entry: OAuthTokenEntry?) {
+        when (service) {
+            WorkspaceOAuthService.SHEETS -> sheetsCache = entry
+            WorkspaceOAuthService.DRIVE -> driveCache = entry
         }
     }
 
-    fun cacheToken(
+    fun getTokenExpiresAtMs(service: WorkspaceOAuthService = WorkspaceOAuthService.SHEETS): Long =
+        getEntry(service)?.expiresAtMs ?: 0L
+
+    fun isTokenExpiringSoon(
+        service: WorkspaceOAuthService = WorkspaceOAuthService.SHEETS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val entry = getEntry(service) ?: return true
+        if (entry.token.isBlank() || entry.expiresAtMs <= 0L) return true
+        return nowMs >= (entry.expiresAtMs - PROACTIVE_REFRESH_MARGIN_MS)
+    }
+
+    // Backward-compatible overload defaulting to Sheets
+    fun isTokenExpiringSoon(nowMs: Long): Boolean =
+        isTokenExpiringSoon(WorkspaceOAuthService.SHEETS, nowMs)
+
+    fun isDriveTokenExpiringSoon(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isTokenExpiringSoon(WorkspaceOAuthService.DRIVE, nowMs)
+
+    fun getCachedTokenOrNull(
+        service: WorkspaceOAuthService = WorkspaceOAuthService.SHEETS,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val entry = getEntry(service) ?: return null
+        return if (entry.token.isNotBlank() && nowMs < entry.expiresAtMs) entry.token else null
+    }
+
+    // Backward-compatible overload defaulting to Sheets
+    fun getCachedTokenOrNull(nowMs: Long): String? =
+        getCachedTokenOrNull(WorkspaceOAuthService.SHEETS, nowMs)
+
+    fun getCachedSheetsTokenOrNull(nowMs: Long = System.currentTimeMillis()): String? =
+        getCachedTokenOrNull(WorkspaceOAuthService.SHEETS, nowMs)
+
+    fun getCachedDriveTokenOrNull(nowMs: Long = System.currentTimeMillis()): String? =
+        getCachedTokenOrNull(WorkspaceOAuthService.DRIVE, nowMs)
+
+    fun cacheServiceToken(
+        service: WorkspaceOAuthService,
         token: String,
         grantedScopes: Collection<String> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ) {
         if (token.isNotBlank()) {
-            cachedToken = token
-            tokenExpiresAtMs = nowMs + TOKEN_TTL_MS
-            if (grantedScopes.isNotEmpty()) {
-                lastGrantedScopes = grantedScopes.toSet()
-            }
+            val previousScopes = getEntry(service)?.grantedScopes.orEmpty()
+            setEntry(
+                service,
+                OAuthTokenEntry(
+                    token = token,
+                    expiresAtMs = nowMs + TOKEN_TTL_MS,
+                    grantedScopes = if (grantedScopes.isNotEmpty()) grantedScopes.toSet() else previousScopes
+                )
+            )
         }
     }
 
-    fun clearCachedToken() {
-        cachedToken = null
-        tokenExpiresAtMs = 0L
-        lastGrantedScopes = emptySet()
+    fun cacheSheetsToken(
+        token: String,
+        grantedScopes: Collection<String> = GoogleSheetsConfig.SHEETS_ONLY_SCOPES,
+        nowMs: Long = System.currentTimeMillis()
+    ) = cacheServiceToken(WorkspaceOAuthService.SHEETS, token, grantedScopes, nowMs)
+
+    fun cacheDriveToken(
+        token: String,
+        grantedScopes: Collection<String> = GoogleDriveConfig.ALL_DRIVE_SCOPES,
+        nowMs: Long = System.currentTimeMillis()
+    ) = cacheServiceToken(WorkspaceOAuthService.DRIVE, token, grantedScopes, nowMs)
+
+    /**
+     * Backward-compatible token caching scoped strictly to Google Sheets.
+     */
+    fun cacheToken(
+        token: String,
+        grantedScopes: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
+    ) = cacheServiceToken(WorkspaceOAuthService.SHEETS, token, grantedScopes, nowMs)
+
+    fun clearSheetsCachedToken() {
+        sheetsCache = null
+    }
+
+    fun clearDriveCachedToken() {
+        driveCache = null
     }
 
     /**
-     * Requests a unified Google Sheets + Google Drive OAuth2 access token using Play Services Identity.
+     * Clears only the Google Sheets token cache. Does NOT affect the Google Drive cache.
      */
+    fun clearCachedToken() {
+        clearSheetsCachedToken()
+    }
+
+    fun clearAllCachedTokensForTest() {
+        sheetsCache = null
+        driveCache = null
+    }
+
     suspend fun requestWorkspaceAccessToken(context: Context): SheetsAuthResult =
         requestSheetsAccessToken(context)
 
-    /**
-     * Requests a dedicated Google Drive OAuth2 access token with full file management scopes.
-     */
     suspend fun requestDriveAccessToken(context: Context): SheetsAuthResult =
-        requestAuthorizationForRequest(context, buildDriveAuthorizationRequest())
+        requestAuthorizationForService(
+            context = context,
+            service = WorkspaceOAuthService.DRIVE,
+            request = buildDriveAuthorizationRequest()
+        )
 
-    /**
-     * Requests a Google Sheets + Drive OAuth2 access token using Play Services Identity AuthorizationClient.
-     * Returns [SheetsAuthResult.NeedsConsent] if the user has not yet granted workspace access,
-     * or [SheetsAuthResult.Authorized] when silent authorization succeeds.
-     */
     suspend fun requestSheetsAccessToken(context: Context): SheetsAuthResult =
-        requestAuthorizationForRequest(context, buildAuthorizationRequest())
+        requestAuthorizationForService(
+            context = context,
+            service = WorkspaceOAuthService.SHEETS,
+            request = buildSheetsAuthorizationRequest()
+        )
 
-    private suspend fun requestAuthorizationForRequest(
+    private suspend fun requestAuthorizationForService(
         context: Context,
+        service: WorkspaceOAuthService,
         request: AuthorizationRequest
     ): SheetsAuthResult {
-        getCachedTokenOrNull()?.let { return SheetsAuthResult.Authorized(it) }
+        getCachedTokenOrNull(service)?.let { return SheetsAuthResult.Authorized(it) }
         if (com.example.data.firestore.isPlaceholderGoogleServices(context)) {
             return SheetsAuthResult.Error(
-                "Placeholder google-services.json detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID}). Replace google-services.json to enable Google Workspace OAuth."
+                "Placeholder google-services.json detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID}). Replace google-services.json to enable ${service.displayName} OAuth."
             )
         }
         return try {
@@ -131,74 +223,73 @@ object GoogleSheetsOAuthHelper {
                 if (pendingIntent != null) {
                     SheetsAuthResult.NeedsConsent(pendingIntent)
                 } else {
-                    SheetsAuthResult.Error("Google Workspace consent resolution was unavailable.")
+                    SheetsAuthResult.Error("${service.displayName} consent resolution was unavailable.")
                 }
             } else {
                 val token = authResult.accessToken
                 if (!token.isNullOrBlank()) {
-                    cacheToken(token, authResult.grantedScopes.orEmpty())
+                    cacheServiceToken(service, token, authResult.grantedScopes.orEmpty())
                     SheetsAuthResult.Authorized(token)
                 } else {
-                    SheetsAuthResult.Error("Google Workspace authorization did not return an access token.")
+                    SheetsAuthResult.Error("${service.displayName} authorization did not return an access token.")
                 }
             }
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
-        } catch (e: com.google.android.gms.common.api.ApiException) {
-            Log.w(TAG, "Google Workspace OAuth ApiException (${e.statusCode}): ${e.message}")
-            val msg = when (e.statusCode) {
-                7 -> "No network connection. Connect to the internet to authorize Google Drive & Sheets."
-                10, 12500 -> "App blocked or OAuth SHA-1/test user not configured in Google Cloud Console. Local JSON Backup & Apps Script Webhook remain active."
-                12501, 16 -> "Google Workspace authorization cancelled."
-                else -> "Google Workspace authorization error (code ${e.statusCode}): ${e.localizedMessage ?: "Try again"}"
-            }
-            SheetsAuthResult.Error(msg)
+        } catch (e: ApiException) {
+            val safeDetail = redactSensitiveText(e.localizedMessage.orEmpty())
+            Log.w(TAG, "${service.displayName} OAuth ApiException (${e.statusCode}): $safeDetail")
+            SheetsAuthResult.Error(
+                message = formatApiExceptionMessage(service, e.statusCode, safeDetail),
+                apiErrorCode = e.statusCode
+            )
         } catch (e: Exception) {
-            Log.w(TAG, "Google Workspace OAuth error: ${e.message}")
-            val lower = e.message.orEmpty().lowercase()
+            val safeDetail = redactSensitiveText(e.message.orEmpty())
+            Log.w(TAG, "${service.displayName} OAuth error: $safeDetail")
             val msg = when {
-                lower.contains("network") || lower.contains("unable to resolve host") ->
-                    "No network connection. Connect to the internet to authorize Google Drive & Sheets."
-                lower.contains("blocked") || lower.contains("access_denied") || lower.contains("test user") ->
-                    "App blocked or account not added as an OAuth test user in Google Cloud Console."
-                lower.contains("cancel") ->
-                    "Google Workspace authorization cancelled."
-                else -> e.localizedMessage ?: "Google Workspace authorization failed"
+                e is SocketTimeoutException || e is InterruptedIOException ->
+                    "${service.displayName} authorization timed out. Check your internet connection and retry."
+                safeDetail.contains("network", ignoreCase = true) ||
+                    safeDetail.contains("unable to resolve host", ignoreCase = true) ->
+                    "No network connection. Connect to the internet to authorize ${service.displayName}."
+                safeDetail.contains("blocked", ignoreCase = true) ||
+                    safeDetail.contains("access_denied", ignoreCase = true) ||
+                    safeDetail.contains("test user", ignoreCase = true) ->
+                    "${service.displayName} access blocked or account not added as an OAuth test user in Google Cloud Console."
+                safeDetail.contains("cancel", ignoreCase = true) ->
+                    "${service.displayName} authorization cancelled."
+                else -> safeDetail.ifBlank { "${service.displayName} authorization failed" }
             }
             SheetsAuthResult.Error(msg)
         }
     }
 
-    /**
-     * Attempts silent token acquisition (succeeds without UI once the user has granted consent).
-     * When [forceRefresh] is true or the token is within [PROACTIVE_REFRESH_MARGIN_MS] of expiry,
-     * proactively requests a fresh silent token (falling back to the still-valid cached token if
-     * Play Services is temporarily offline).
-     */
-    suspend fun tryGetCachedOrSilentAccessToken(
+    suspend fun tryGetCachedOrSilentServiceToken(
         context: Context,
+        service: WorkspaceOAuthService,
         forceRefresh: Boolean = false
     ): String? {
-        val currentValidToken = getCachedTokenOrNull()
-        if (!forceRefresh && currentValidToken != null && !isTokenExpiringSoon()) {
+        val currentValidToken = getCachedTokenOrNull(service)
+        if (!forceRefresh && currentValidToken != null && !isTokenExpiringSoon(service)) {
             return currentValidToken
         }
-        val previousToken = currentValidToken
-        val previousExpiry = tokenExpiresAtMs
-        val previousScopes = lastGrantedScopes
-        if (forceRefresh || isTokenExpiringSoon()) {
-            cachedToken = null
-            tokenExpiresAtMs = 0L
+        val previousEntry = getEntry(service)
+        if (forceRefresh || isTokenExpiringSoon(service)) {
+            setEntry(service, null)
         }
-        return when (val res = requestSheetsAccessToken(context)) {
+        val res = when (service) {
+            WorkspaceOAuthService.SHEETS -> requestSheetsAccessToken(context)
+            WorkspaceOAuthService.DRIVE -> requestDriveAccessToken(context)
+        }
+        return when (res) {
             is SheetsAuthResult.Authorized -> res.accessToken
             else -> {
-                // Restore previous non-expired token if proactive silent refresh failed transiently
-                if (!previousToken.isNullOrBlank() && System.currentTimeMillis() < previousExpiry) {
-                    cachedToken = previousToken
-                    tokenExpiresAtMs = previousExpiry
-                    lastGrantedScopes = previousScopes
-                    previousToken
+                if (previousEntry != null &&
+                    previousEntry.token.isNotBlank() &&
+                    System.currentTimeMillis() < previousEntry.expiresAtMs
+                ) {
+                    setEntry(service, previousEntry)
+                    previousEntry.token
                 } else {
                     null
                 }
@@ -206,30 +297,86 @@ object GoogleSheetsOAuthHelper {
         }
     }
 
+    suspend fun tryGetCachedOrSilentSheetsToken(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): String? = tryGetCachedOrSilentServiceToken(context, WorkspaceOAuthService.SHEETS, forceRefresh)
+
+    suspend fun tryGetCachedOrSilentDriveToken(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): String? = tryGetCachedOrSilentServiceToken(context, WorkspaceOAuthService.DRIVE, forceRefresh)
+
+    suspend fun tryGetCachedOrSilentAccessToken(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): String? = tryGetCachedOrSilentSheetsToken(context, forceRefresh = forceRefresh)
+
     suspend fun tryGetCachedOrSilentWorkspaceToken(
         context: Context,
         forceRefresh: Boolean = false
-    ): String? = tryGetCachedOrSilentAccessToken(context, forceRefresh = forceRefresh)
+    ): String? = tryGetCachedOrSilentDriveToken(context, forceRefresh = forceRefresh)
 
-    /**
-     * Extracts the OAuth2 access token from the ActivityResult Intent returned after the user
-     * completes the Google Sheets & Drive consent screen.
-     */
-    fun extractTokenFromActivityResult(context: Context, data: Intent?): SheetsAuthResult {
+    fun extractTokenFromActivityResultForService(
+        context: Context,
+        service: WorkspaceOAuthService,
+        data: Intent?
+    ): SheetsAuthResult {
         return try {
             val authResult = Identity.getAuthorizationClient(context)
                 .getAuthorizationResultFromIntent(data)
             val token = authResult.accessToken
             if (!token.isNullOrBlank()) {
-                val granted = authResult.grantedScopes.orEmpty()
-                cacheToken(token, granted)
+                cacheServiceToken(service, token, authResult.grantedScopes.orEmpty())
                 SheetsAuthResult.Authorized(token)
             } else {
-                SheetsAuthResult.Error("Google Workspace consent did not return an access token.")
+                SheetsAuthResult.Error("${service.displayName} consent did not return an access token.")
             }
+        } catch (e: ApiException) {
+            val safeDetail = redactSensitiveText(e.localizedMessage.orEmpty())
+            Log.w(TAG, "${service.displayName} consent ApiException (${e.statusCode}): $safeDetail")
+            SheetsAuthResult.Error(
+                message = formatApiExceptionMessage(service, e.statusCode, safeDetail),
+                apiErrorCode = e.statusCode
+            )
         } catch (e: Exception) {
-            Log.w(TAG, "extractTokenFromActivityResult failed: ${e.message}")
-            SheetsAuthResult.Error(e.localizedMessage ?: "Failed to read Google Workspace authorization result")
+            val safeDetail = redactSensitiveText(e.message.orEmpty())
+            Log.w(TAG, "${service.displayName} extractTokenFromActivityResult failed: $safeDetail")
+            SheetsAuthResult.Error(
+                safeDetail.ifBlank { "Failed to read ${service.displayName} authorization result" }
+            )
         }
+    }
+
+    fun extractSheetsTokenFromActivityResult(context: Context, data: Intent?): SheetsAuthResult =
+        extractTokenFromActivityResultForService(context, WorkspaceOAuthService.SHEETS, data)
+
+    fun extractDriveTokenFromActivityResult(context: Context, data: Intent?): SheetsAuthResult =
+        extractTokenFromActivityResultForService(context, WorkspaceOAuthService.DRIVE, data)
+
+    fun extractTokenFromActivityResult(context: Context, data: Intent?): SheetsAuthResult =
+        extractSheetsTokenFromActivityResult(context, data)
+
+    internal fun formatApiExceptionMessage(
+        service: WorkspaceOAuthService,
+        statusCode: Int,
+        detail: String
+    ): String {
+        val clean = redactSensitiveText(detail).take(140)
+        return when (statusCode) {
+            7 -> "No network connection (code 7). Connect to the internet to authorize ${service.displayName}."
+            10 -> "OAuth developer configuration error (code 10) for ${service.displayName}: verify package name and SHA-1 fingerprint in Google Cloud Console."
+            12500 -> "${service.displayName} sign-in blocked (code 12500): verify OAuth consent screen, scopes, and test users in Google Cloud Console."
+            12501, 16 -> "${service.displayName} authorization cancelled (code $statusCode)."
+            12502 -> "${service.displayName} authorization is already in progress (code 12502)."
+            else -> "${service.displayName} authorization error (code $statusCode)${if (clean.isNotBlank()) ": $clean" else ""}"
+        }
+    }
+
+    internal fun redactSensitiveText(raw: String): String {
+        return raw
+            .replace(Regex("""ya29\.[A-Za-z0-9._\-]+"""), "<REDACTED_TOKEN>")
+            .replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._\-]+"""), "Bearer <REDACTED>")
+            .replace(Regex("""(?i)(access_token|id_token|token|client_secret)=([^&\s]+)"""), "$1=<REDACTED>")
     }
 }

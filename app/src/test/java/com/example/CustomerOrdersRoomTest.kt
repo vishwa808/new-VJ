@@ -108,6 +108,26 @@ class CustomerOrdersRoomTest {
     }
 
     @Test
+    fun `CustomerOrderRepository queues CUSTOMER_ORDER_UPSERT and CUSTOMER_ORDER_DELETED when outboxDao is wired`() = runBlocking {
+        val outboxRepo = CustomerOrderRepository(database.customerOrderDao(), database.syncOutboxDao())
+        val created = outboxRepo.createOrder(
+            customerName = "Kaveri Mart",
+            productName = "500ML MILK (Full Cream)",
+            productQuantity = 4,
+            orderDate = 1_763_800_000_000L
+        ).getOrThrow()
+
+        outboxRepo.updateOrderStatus(created.id, CustomerOrderStatus.CONFIRMED)
+        outboxRepo.deleteOrder(created.id)
+
+        val outbox = database.syncOutboxDao().getPendingEvents()
+        val types = outbox.map { it.eventType }
+        assertTrue(types.contains("CUSTOMER_ORDER_UPSERT"))
+        assertTrue(types.contains("CUSTOMER_ORDER_DELETED"))
+        assertTrue(outbox.all { it.firestoreStatus == "PENDING" })
+    }
+
+    @Test
     fun `CustomerOrdersScreen lists empty state and creates a new Room-persisted order via dialog`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val viewModel = CustomerOrdersViewModel(app, repository)

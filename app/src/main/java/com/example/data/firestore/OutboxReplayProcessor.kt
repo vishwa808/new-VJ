@@ -31,6 +31,7 @@ import org.json.JSONObject
 object OutboxReplayProcessor {
 
     private const val TAG = "OutboxReplayProcessor"
+    const val MAX_RETRY_COUNT = 5
     private val flushMutex = Mutex()
 
     suspend fun flushPendingOutbox(
@@ -41,17 +42,24 @@ object OutboxReplayProcessor {
         val firebaseReady = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
         val isPlaceholder = firebaseReady && isPlaceholderGoogleServices(appContext)
         val canUseFirestore = firebaseReady && !isPlaceholder
+        val hasVerifiedUser = canUseFirestore && hasVerifiedSignedInUser(appContext)
         val sheetsRepo = GoogleSheetsSyncRepository(appContext)
         val webhookConfigured = sheetsRepo.getSheetWebhookUrl().isNotBlank()
 
         val database = AppDatabase.getDatabase(appContext)
         val repository = AgencyRepository(database)
 
-        if (!canUseFirestore && !webhookConfigured) {
-            val pendingCount = runCatching { database.syncOutboxDao().getPendingEvents().size }.getOrDefault(0)
+        if (!hasVerifiedUser && !webhookConfigured) {
+            val pendingCount = runCatching { repository.getPendingOutboxEvents().size }.getOrDefault(0)
             val statusMessage = when {
                 isPlaceholder ->
                     "Placeholder google-services detected ($PLACEHOLDER_FIREBASE_PROJECT_ID). Working offline with local Room ($pendingCount pending)."
+                canUseFirestore ->
+                    if (pendingCount > 0) {
+                        "Verified Google Sign-In required for Firestore sync ($pendingCount record(s) queued locally)."
+                    } else {
+                        "Sign in with an authorized Google account to enable Cloud Firestore sync."
+                    }
                 else ->
                     if (pendingCount > 0) {
                         "$pendingCount record(s) queued locally in Room until cloud or Sheet webhook is active"
@@ -68,12 +76,29 @@ object OutboxReplayProcessor {
         }
 
         flushMutex.withLock {
-            val syncManager = if (canUseFirestore) {
+            val fsPendingEvents = repository.getPendingOutboxEvents()
+            val sheetsPendingEvents = if (webhookConfigured) {
+                repository.getPendingSheetsOutboxEvents()
+            } else {
+                emptyList()
+            }
+            val pendingEvents = (fsPendingEvents + sheetsPendingEvents).distinctBy { it.id }
+            if (pendingEvents.isEmpty()) {
+                return@withLock SyncResult(
+                    totalProcessed = 0,
+                    successCount = 0,
+                    failedCount = 0,
+                    message = "All VJ local records are synchronized with live cloud backend."
+                )
+            }
+
+            val sheetsPrefs = com.example.data.sheets.GoogleSheetsPreferences(appContext)
+            val syncManager = if (hasVerifiedUser) {
                 FirestoreSyncManager(appContext).also { it.ensureNetworkEnabled() }
             } else {
                 null
             }
-            val cashClosingRepo = if (canUseFirestore) {
+            val cashClosingRepo = if (hasVerifiedUser) {
                 FirestoreCashClosingRepository(appContext)
             } else {
                 null
@@ -81,65 +106,175 @@ object OutboxReplayProcessor {
 
             var sawPermissionDenied = false
             var sawHtmlWebhookResponse = false
+            var sawAuthBlocked = canUseFirestore && !hasVerifiedUser
+            var successCount = 0
+            var failedCount = 0
+            var fsSucceededCount = 0
+            var retriableFailures = 0
+            var lastFsFailure: Pair<String, String?>? = null
 
-            val result = repository.syncPendingOutbox { event ->
-                var firestoreFailure: Throwable? = null
-                if (syncManager != null && cashClosingRepo != null) {
-                    val fsRes = replayEvent(
-                        event = event,
-                        repository = repository,
-                        syncManager = syncManager,
-                        cashClosingRepo = cashClosingRepo,
-                        onProductStockReconciled = onProductStockReconciled
-                    )
-                    if (fsRes.isFailure) {
-                        val err = fsRes.exceptionOrNull()
-                        val isPermissionDenied = isPermissionDeniedError(err)
-                        if (isPermissionDenied) {
-                            sawPermissionDenied = true
-                            Log.w(TAG, "Firestore PERMISSION_DENIED on ${event.eventType}: ${err?.message}")
-                        }
-                        if (isPermissionDenied && webhookConfigured) {
-                            Log.w(TAG, "Firestore PERMISSION_DENIED on ${event.eventType}; continuing with Apps Script webhook")
+            for (event in pendingEvents) {
+                val attemptAt = System.currentTimeMillis()
+                val alreadyFsSynced = event.firestoreStatus == "SYNCED"
+                var nextFsStatus = event.firestoreStatus
+                var fsError: String? = null
+                var fsAttemptedAgainstServer = false
+
+                if (!alreadyFsSynced) {
+                    if (syncManager == null || cashClosingRepo == null) {
+                        nextFsStatus = "RETRY"
+                        sawAuthBlocked = true
+                        fsError = if (isPlaceholder) {
+                            "Placeholder google-services.json active"
                         } else {
-                            firestoreFailure = err ?: IllegalStateException("Firestore sync failed")
+                            "Verified Google Sign-In required for Firestore sync"
+                        }
+                    } else {
+                        fsAttemptedAgainstServer = true
+                        val fsRes = replayEvent(
+                            event = event,
+                            repository = repository,
+                            syncManager = syncManager,
+                            cashClosingRepo = cashClosingRepo,
+                            onProductStockReconciled = onProductStockReconciled
+                        )
+                        if (fsRes.isSuccess) {
+                            nextFsStatus = "SYNCED"
+                            fsSucceededCount++
+                        } else {
+                            val err = fsRes.exceptionOrNull()
+                            val errCode = extractFirestoreErrorCode(err)
+                            val isPermDenied = isPermissionDeniedError(err)
+                            val isUnknownType = err is IllegalArgumentException &&
+                                err.message?.startsWith("UNKNOWN_EVENT_TYPE") == true
+                            val isDeterministicClientError = isPermDenied || isUnknownType ||
+                                errCode == "UNAUTHENTICATED" ||
+                                errCode == "INVALID_ARGUMENT" ||
+                                errCode == "NOT_FOUND"
+                            val nextRetry = event.retryCount + 1
+
+                            if (isPermDenied) {
+                                sawPermissionDenied = true
+                                Log.w(TAG, "Firestore PERMISSION_DENIED on ${event.eventType}: ${err?.message}")
+                            } else if (isUnknownType) {
+                                Log.w(TAG, "Unsupported outbox event type ${event.eventType}")
+                            }
+
+                            if (isDeterministicClientError || nextRetry >= MAX_RETRY_COUNT) {
+                                nextFsStatus = "FAILED"
+                            } else {
+                                nextFsStatus = "RETRY"
+                                retriableFailures++
+                            }
+                            val rawMsg = err?.message?.takeIf { it.isNotBlank() } ?: "Firestore sync failed"
+                            fsError = if (errCode != null && !rawMsg.contains(errCode, ignoreCase = true)) {
+                                "$errCode: $rawMsg"
+                            } else {
+                                rawMsg
+                            }
+                            lastFsFailure = fsError to errCode
                         }
                     }
                 }
 
-                val webhookRes = sheetsRepo.postOutboxEventToWebhook(event, repository)
-                if (webhookRes.isFailure) {
-                    val webhookErr = webhookRes.exceptionOrNull()
-                    if (webhookErr is com.example.data.sheets.AppsScriptHtmlResponseException) {
-                        sawHtmlWebhookResponse = true
+                // Sheets webhook delivery is tracked strictly independently of Firestore status/retryCount.
+                var nextSheetsStatus = event.sheetsStatus
+                if (nextSheetsStatus != "SYNCED") {
+                    if (!webhookConfigured) {
+                        nextSheetsStatus = "NOT_APPLICABLE"
+                        sheetsPrefs.clearSheetsRetryState(event.id)
+                    } else {
+                        val webhookRes = sheetsRepo.postOutboxEventToWebhook(event, repository)
+                        if (webhookRes.isSuccess) {
+                            val postRes = webhookRes.getOrNull()
+                            nextSheetsStatus = if (postRes?.skipped == true) "NOT_APPLICABLE" else "SYNCED"
+                            sheetsPrefs.clearSheetsRetryState(event.id)
+                        } else {
+                            val webhookErr = webhookRes.exceptionOrNull()
+                            val errMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                                webhookErr?.message ?: "Apps Script webhook sync failed"
+                            )
+                            val sheetsRetryCount = sheetsPrefs.incrementSheetsRetryCount(event.id)
+                            sheetsPrefs.saveSheetsLastError(event.id, errMsg)
+                            val isFatalWebhookErr = webhookErr is com.example.data.sheets.AppsScriptHtmlResponseException ||
+                                (webhookErr is com.example.data.sheets.AppsScriptWebhookException &&
+                                    (webhookErr.statusCode == 401 || webhookErr.statusCode == 403))
+                            if (webhookErr is com.example.data.sheets.AppsScriptHtmlResponseException) {
+                                sawHtmlWebhookResponse = true
+                            }
+                            nextSheetsStatus = if (isFatalWebhookErr || sheetsRetryCount >= MAX_RETRY_COUNT) {
+                                "FAILED"
+                            } else {
+                                "RETRY"
+                            }
+                        }
                     }
-                    return@syncPendingOutbox Result.failure(
-                        webhookErr ?: IllegalStateException("Apps Script webhook sync failed")
-                    )
                 }
 
-                if (firestoreFailure != null) {
-                    Result.failure(firestoreFailure)
+                if (alreadyFsSynced) {
+                    // Firestore is already SYNCED: never alter status, firestoreStatus, retryCount, lastError, or syncedAt.
+                    if (nextSheetsStatus != event.sheetsStatus) {
+                        repository.updateOutboxSheetsStatusOnly(id = event.id, sheetsStatus = nextSheetsStatus)
+                    }
+                    successCount++
                 } else {
-                    Result.success(Unit)
+                    val outcome = computeIsolatedOutboxOutcome(
+                        nextFsStatus = nextFsStatus,
+                        fsAttemptedAgainstServer = fsAttemptedAgainstServer,
+                        fsError = fsError,
+                        existingSyncedAt = event.syncedAt
+                    )
+                    repository.updateOutboxChannelStatuses(
+                        id = event.id,
+                        status = outcome.overallStatus,
+                        firestoreStatus = nextFsStatus,
+                        sheetsStatus = nextSheetsStatus,
+                        lastError = outcome.firestoreLastError,
+                        lastAttemptAt = attemptAt,
+                        syncedAt = outcome.syncedAt,
+                        retryIncrement = outcome.firestoreRetryIncrement
+                    )
+                    if (outcome.overallStatus == "SYNCED") successCount++ else failedCount++
                 }
             }
 
-            val enrichedResult = when {
-                sawPermissionDenied -> result.copy(
-                    message = "Cloud Firestore PERMISSION_DENIED: verify authorized Google account and deployed firestore.rules."
-                )
-                sawHtmlWebhookResponse -> result.copy(
-                    message = com.example.data.sheets.AppsScriptHtmlResponseException.HTML_RESPONSE_ERROR_MESSAGE
-                )
-                else -> result
+            if (syncManager != null) {
+                if (fsSucceededCount > 0) {
+                    syncManager.markServerWrite()
+                }
+                if (lastFsFailure != null) {
+                    syncManager.markListenerError(lastFsFailure.first, lastFsFailure.second)
+                } else if (fsSucceededCount > 0 && failedCount == 0) {
+                    com.example.data.service.CloudSyncTelemetryStore.clearErrors()
+                }
+            }
+
+            repository.logOutboxBatchExecution(pendingEvents.size, successCount, failedCount)
+
+            val summaryMessage = when {
+                sawPermissionDenied ->
+                    "Cloud Firestore PERMISSION_DENIED: verify authorized Google account and deployed firestore.rules."
+                sawHtmlWebhookResponse ->
+                    com.example.data.sheets.AppsScriptHtmlResponseException.HTML_RESPONSE_ERROR_MESSAGE
+                sawAuthBlocked ->
+                    "Synced $successCount event(s); $failedCount waiting for verified Google Sign-In."
+                failedCount == 0 ->
+                    "Sync complete: $successCount events committed atomically to cloud."
+                else ->
+                    "Synced $successCount event(s); $failedCount queued for retry when online."
             }
 
             // Do not schedule background retry loops on deterministic auth/config failures
-            if (enrichedResult.failedCount > 0 && !sawPermissionDenied && !sawHtmlWebhookResponse) {
+            if (retriableFailures > 0 && !sawPermissionDenied && !sawHtmlWebhookResponse && !sawAuthBlocked) {
                 BackgroundOutboxSyncWorker.enqueueConnectedFlush(appContext)
             }
-            enrichedResult
+
+            SyncResult(
+                totalProcessed = pendingEvents.size,
+                successCount = successCount,
+                failedCount = failedCount,
+                message = summaryMessage
+            )
         }
     }
 
@@ -467,7 +602,33 @@ object OutboxReplayProcessor {
                     if (prodId.isBlank()) return Result.success(Unit)
                     syncManager.deleteProductInFirestore(prodId)
                 }
-                else -> Result.success(Unit)
+                "SUPPLIER_UPSERT" -> {
+                    val supplierId = json.optString("supplierId").ifBlank { event.entityId }
+                    val supplier = repository.getSupplierById(supplierId) ?: return Result.success(Unit)
+                    syncManager.pushSupplier(supplier)
+                }
+                "CUSTOMER_ORDER_UPSERT" -> {
+                    val remoteDocId = json.optString("remoteDocId").ifBlank {
+                        if (event.entityId.startsWith("CO-")) event.entityId else ""
+                    }
+                    val localId = json.optLong("localId", event.entityId.toLongOrNull() ?: 0L)
+                    val order = (if (remoteDocId.isNotBlank()) repository.getCustomerOrderByRemoteDocId(remoteDocId) else null)
+                        ?: (if (localId > 0L) repository.getCustomerOrderById(localId) else null)
+                        ?: return Result.success(Unit)
+                    syncManager.pushCustomerOrder(order)
+                }
+                "CUSTOMER_ORDER_DELETED" -> {
+                    val remoteDocId = json.optString("remoteDocId").ifBlank {
+                        if (event.entityId.startsWith("CO-")) event.entityId else ""
+                    }
+                    val localId = json.optLong("localId", event.entityId.toLongOrNull() ?: 0L)
+                    val targetDocId = remoteDocId.ifBlank {
+                        if (localId > 0L) "CO-$localId" else ""
+                    }
+                    if (targetDocId.isBlank()) return Result.success(Unit)
+                    syncManager.deleteCustomerOrderInFirestore(targetDocId)
+                }
+                else -> Result.failure(IllegalArgumentException("UNKNOWN_EVENT_TYPE: ${event.eventType}"))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -475,5 +636,35 @@ object OutboxReplayProcessor {
             Log.w(TAG, "Outbox event ${event.eventType}/${event.entityId} replay error: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    internal data class IsolatedOutboxOutcome(
+        val overallStatus: String,
+        val firestoreLastError: String?,
+        val syncedAt: Long?,
+        val firestoreRetryIncrement: Int
+    )
+
+    internal fun computeIsolatedOutboxOutcome(
+        nextFsStatus: String,
+        fsAttemptedAgainstServer: Boolean,
+        fsError: String?,
+        existingSyncedAt: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): IsolatedOutboxOutcome {
+        val overallStatus = when (nextFsStatus) {
+            "SYNCED" -> "SYNCED"
+            "FAILED" -> "FAILED"
+            else -> "RETRY"
+        }
+        val retryInc = if (fsAttemptedAgainstServer && nextFsStatus != "SYNCED") 1 else 0
+        val syncedAt = if (nextFsStatus == "SYNCED") (existingSyncedAt ?: nowMs) else existingSyncedAt
+        val lastError = fsError?.takeIf { it.isNotBlank() }?.let { "Firestore: $it" }
+        return IsolatedOutboxOutcome(
+            overallStatus = overallStatus,
+            firestoreLastError = lastError,
+            syncedAt = syncedAt,
+            firestoreRetryIncrement = retryInc
+        )
     }
 }

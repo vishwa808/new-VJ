@@ -21,4 +21,12 @@
     <string name="ota_update_now">Update Now</string>
     <string name="ota_update_later">Later</string>
     <string name="ota_install_update">Install Update</string>
+    <string name="sync_recheck_connection">Recheck connection</string>
+    <string name="sync_retry_failed_events">Retry failed events</string>
+    <string name="sync_refresh_authorization">Refresh authorization status</string>
+    <string name="sync_view_failed_details">View failed event details</string>
+    <string name="sync_preview_migration">Preview local migration</string>
+    <string name="sync_start_migration">Start migration</string>
+    <string name="sync_confirm_migration_title">Confirm Local-to-Cloud Migration?</string>
+    <string name="sync_confirm_migration_body">Missing local Room records will be uploaded to Cloud Firestore (default). Newer cloud documents are preserved and inventory is never double-deducted.</string>
 </resources>

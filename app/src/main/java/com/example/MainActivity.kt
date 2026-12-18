@@ -228,6 +228,8 @@ fun AgencyApp(
     val stockAlertState by viewModel.stockAlertState.collectAsStateWithLifecycle()
     val cashClosingSummaryState by viewModel.cashClosingSummaryState.collectAsStateWithLifecycle()
     val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
+    val cloudSyncHealth by viewModel.cloudSyncHealth.collectAsStateWithLifecycle()
+    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
     val newInboundOrderAlert by viewModel.newInboundOrderAlert.collectAsStateWithLifecycle()
     val adminLiveOrderAlertState by viewModel.adminLiveOrderAlertState.collectAsStateWithLifecycle()
     val otaUpdateUiState by viewModel.otaUpdateUiState.collectAsStateWithLifecycle()
@@ -243,13 +245,31 @@ fun AgencyApp(
     val workspaceConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
-        val authRes = GoogleSheetsOAuthHelper.extractTokenFromActivityResult(context, activityResult.data)
+        val authRes = GoogleSheetsOAuthHelper.extractSheetsTokenFromActivityResult(context, activityResult.data)
         when (authRes) {
             is SheetsAuthResult.Authorized -> {
                 val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
                 viewModel.connectGoogleSheetsWithToken(authRes.accessToken, email)
             }
             is SheetsAuthResult.Error -> {
+                viewModel.reportSheetsAuthError(authRes.message)
+                viewModel.showCloudAuthNotice(authRes.message, isError = true)
+            }
+            else -> Unit
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val authRes = GoogleSheetsOAuthHelper.extractDriveTokenFromActivityResult(context, activityResult.data)
+        when (authRes) {
+            is SheetsAuthResult.Authorized -> {
+                val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
+                viewModel.connectGoogleDriveWithToken(authRes.accessToken, email)
+            }
+            is SheetsAuthResult.Error -> {
+                viewModel.reportDriveAuthError(authRes.message)
                 viewModel.showCloudAuthNotice(authRes.message, isError = true)
             }
             else -> Unit
@@ -292,7 +312,7 @@ fun AgencyApp(
 
     fun launchGoogleSheetsConnect() {
         coroutineScope.launch {
-            when (val res = GoogleSheetsOAuthHelper.requestWorkspaceAccessToken(context)) {
+            when (val res = GoogleSheetsOAuthHelper.requestSheetsAccessToken(context)) {
                 is SheetsAuthResult.Authorized -> {
                     val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
                     viewModel.connectGoogleSheetsWithToken(res.accessToken, email)
@@ -302,17 +322,39 @@ fun AgencyApp(
                         val intentSenderReq = IntentSenderRequest.Builder(res.pendingIntent.intentSender).build()
                         workspaceConsentLauncher.launch(intentSenderReq)
                     }.onFailure {
-                        viewModel.showCloudAuthNotice(
-                            "Google Drive OAuth requires SHA-1 registration in Google Cloud Console. Local JSON Backup & Google Sheets Webhook are active and ready.",
-                            isError = false
-                        )
+                        val msg = "Google Sheets OAuth consent unavailable. Verify SHA-1 registration in Google Cloud Console."
+                        viewModel.reportSheetsAuthError(msg)
+                        viewModel.showCloudAuthNotice(msg, isError = false)
                     }
                 }
                 is SheetsAuthResult.Error -> {
-                    viewModel.showCloudAuthNotice(
-                        "${res.message} Local JSON Backup & Google Sheets Webhook remain active and ready.",
-                        isError = false
-                    )
+                    viewModel.reportSheetsAuthError(res.message)
+                    viewModel.showCloudAuthNotice(res.message, isError = false)
+                }
+            }
+        }
+    }
+
+    fun launchGoogleDriveConnect() {
+        coroutineScope.launch {
+            when (val res = GoogleSheetsOAuthHelper.requestDriveAccessToken(context)) {
+                is SheetsAuthResult.Authorized -> {
+                    val email = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
+                    viewModel.connectGoogleDriveWithToken(res.accessToken, email)
+                }
+                is SheetsAuthResult.NeedsConsent -> {
+                    runCatching {
+                        val intentSenderReq = IntentSenderRequest.Builder(res.pendingIntent.intentSender).build()
+                        driveConsentLauncher.launch(intentSenderReq)
+                    }.onFailure {
+                        val msg = "Google Drive OAuth consent unavailable. Verify SHA-1 registration in Google Cloud Console."
+                        viewModel.reportDriveAuthError(msg)
+                        viewModel.showCloudAuthNotice(msg, isError = false)
+                    }
+                }
+                is SheetsAuthResult.Error -> {
+                    viewModel.reportDriveAuthError(res.message)
+                    viewModel.showCloudAuthNotice(res.message, isError = false)
                 }
             }
         }
@@ -387,20 +429,31 @@ fun AgencyApp(
                 .distinctUntilChanged { old, new -> old.first == new.first && old.second == new.second }
                 .collect { (hasBeat, probeOnline, probeLatency) ->
                     if (hasBeat) {
-                        val fbOnline = probeOnline || viewModel.isFirestoreConnected.value
-                        val latency = probeLatency ?: viewModel.firestorePingLatency.value
+                        val health = viewModel.cloudSyncHealth.value
+                        val fbOnline = health.isGenuineCloudSyncHealthy &&
+                            (probeOnline || viewModel.isFirestoreConnected.value)
+                        val latency = if (health.isGenuineCloudSyncHealthy) {
+                            probeLatency ?: viewModel.firestorePingLatency.value
+                        } else 0L
                         databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
                     }
                 }
         }
         launch {
             LiveSyncStatusRegistry.distinctUiStatusFlow
-                .map { state -> state.status == LiveSyncHealthStatus.LIVE_SYNCED }
+                .map { state ->
+                    (state.isFirebaseAuthenticated && state.status == LiveSyncHealthStatus.LIVE_SYNCED) to
+                        state.isFirebaseAuthenticated
+                }
                 .distinctUntilChanged()
-                .collect { liveSynced ->
-                    val fbOnline = liveSynced || viewModel.isFirestoreConnected.value
-                    val latency = LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
-                        .takeIf { it > 0L } ?: viewModel.firestorePingLatency.value
+                .collect { (liveSynced, stateAuth) ->
+                    val health = viewModel.cloudSyncHealth.value
+                    val fbOnline = stateAuth && health.isGenuineCloudSyncHealthy &&
+                        (liveSynced || viewModel.isFirestoreConnected.value)
+                    val latency = if (health.isGenuineCloudSyncHealthy) {
+                        LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
+                            .takeIf { it > 0L } ?: viewModel.firestorePingLatency.value
+                    } else 0L
                     databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
                 }
         }
@@ -412,8 +465,12 @@ fun AgencyApp(
         databaseStatusViewModel.updateSessionRole(isAdmin = isAdminRole)
     }
 
-    LaunchedEffect(isFirestoreConnected, firestorePingLatency) {
-        databaseStatusViewModel.updateFirestoreStatus(isFirestoreConnected, firestorePingLatency)
+    LaunchedEffect(cloudSyncHealth.isGenuineCloudSyncHealthy, isFirestoreConnected, firestorePingLatency) {
+        val genuineHealthy = cloudSyncHealth.isGenuineCloudSyncHealthy && isFirestoreConnected
+        databaseStatusViewModel.updateFirestoreStatus(
+            isConnected = genuineHealthy,
+            latencyMs = if (genuineHealthy) firestorePingLatency else 0L
+        )
     }
 
     LaunchedEffect(googleSheetsState) {
@@ -638,6 +695,11 @@ fun AgencyApp(
             val isInAdminWorkspace = currentRoute.path.startsWith("/admin") ||
                 (lastWorkspaceIsAdmin && !currentRoute.path.startsWith("/staff") && activeAdminSession != null)
 
+            val showCloudBannerAsSignedIn = !cloudSyncHealth.firebaseConfigured ||
+                cloudSyncHealth.isPlaceholderConfig ||
+                !cloudSyncHealth.isGoogleSignInAvailable ||
+                (cloudSyncHealth.isGoogleSignedIn && cloudSyncHealth.isEmailVerified && cloudSyncHealth.isRoleAuthorized)
+
             if (isInAdminWorkspace) {
                 AdminMainScaffold(
                     viewModel = viewModel,
@@ -651,11 +713,14 @@ fun AgencyApp(
                     headerRedundancyStatuses = headerRedundancyStatuses,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncingNow = isOutboxSyncingNow,
+                    isCloudSyncAuthorized = showCloudBannerAsSignedIn,
+                    isCloudSignInInProgress = isCloudSignInInProgress,
                     dailySalesRouteFilter = dailySalesRouteFilter,
                     onDailySalesRouteFilterChange = { dailySalesRouteFilter = it },
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
+                    onLaunchGoogleDriveConnect = { launchGoogleDriveConnect() },
                     onSignInGoogle = { launchGoogleCloudSignIn() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onOpenStockAlerts = { showStockAlertDialog = true },
@@ -679,6 +744,8 @@ fun AgencyApp(
                     headerRedundancyStatuses = headerRedundancyStatuses,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncingNow = isOutboxSyncingNow,
+                    isCloudSyncAuthorized = showCloudBannerAsSignedIn,
+                    isCloudSignInInProgress = isCloudSignInInProgress,
                     dailySalesRouteFilter = dailySalesRouteFilter,
                     snackbarHostState = snackbarHostState,
                     onNavigate = { navigateTo(it) },
@@ -871,6 +938,8 @@ private fun EmployeeMainScaffold(
     headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
     pendingSyncCount: Int,
     isOutboxSyncingNow: Boolean,
+    isCloudSyncAuthorized: Boolean,
+    isCloudSignInInProgress: Boolean,
     dailySalesRouteFilter: String,
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
@@ -1129,6 +1198,13 @@ private fun EmployeeMainScaffold(
                                 }
                             )
 
+                            com.example.ui.components.CloudLiveSyncPromptBanner(
+                                isCloudSignedIn = isCloudSyncAuthorized,
+                                isSigningIn = isCloudSignInInProgress,
+                                isAdminSession = false,
+                                onActivateGoogleSignIn = onSignInGoogle
+                            )
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1207,7 +1283,8 @@ private fun EmployeeMainScaffold(
                                     }
                                     AppRoute.CustomerOrders -> {
                                         CustomerOrdersScreen(
-                                            onBack = { onNavigate(AppRoute.StaffOrders) }
+                                            onBack = { onNavigate(AppRoute.StaffOrders) },
+                                            currentUser = activeStaffSession
                                         )
                                     }
                                     else -> {
@@ -1246,11 +1323,14 @@ private fun AdminMainScaffold(
     headerRedundancyStatuses: com.example.ui.components.HeaderRedundancyStatuses,
     pendingSyncCount: Int,
     isOutboxSyncingNow: Boolean,
+    isCloudSyncAuthorized: Boolean,
+    isCloudSignInInProgress: Boolean,
     dailySalesRouteFilter: String,
     onDailySalesRouteFilterChange: (String) -> Unit,
     snackbarHostState: SnackbarHostState,
     onNavigate: (AppRoute) -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
+    onLaunchGoogleDriveConnect: () -> Unit = onLaunchGoogleSheetsConnect,
     onSignInGoogle: () -> Unit = {},
     onOpenSyncSheet: () -> Unit,
     onOpenStockAlerts: () -> Unit,
@@ -1529,6 +1609,13 @@ private fun AdminMainScaffold(
                                 }
                             )
 
+                            com.example.ui.components.CloudLiveSyncPromptBanner(
+                                isCloudSignedIn = isCloudSyncAuthorized,
+                                isSigningIn = isCloudSignInInProgress,
+                                isAdminSession = true,
+                                onActivateGoogleSignIn = onSignInGoogle
+                            )
+
                             LiveInboundEmployeeOrderBanner(
                                 order = adminLiveOrderAlertState.activeAlertOrder ?: newInboundOrderAlert,
                                 unreadCount = adminLiveOrderAlertState.unreadAlertCount.coerceAtLeast(1),
@@ -1663,6 +1750,7 @@ private fun AdminMainScaffold(
                                             viewModel = viewModel,
                                             databaseStatusViewModel = databaseStatusViewModel,
                                             onConnectGoogleSheets = onLaunchGoogleSheetsConnect,
+                                            onConnectGoogleDrive = onLaunchGoogleDriveConnect,
                                             onSignInGoogle = onSignInGoogle,
                                             onBack = { onNavigate(AppRoute.AdminDashboard) }
                                         )
@@ -1682,7 +1770,8 @@ private fun AdminMainScaffold(
                                     }
                                     AppRoute.CustomerOrders -> {
                                         CustomerOrdersScreen(
-                                            onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                            onBack = { onNavigate(AppRoute.AdminDashboard) },
+                                            currentUser = activeAdminSession
                                         )
                                     }
                                     else -> {

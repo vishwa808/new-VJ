@@ -15,12 +15,15 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID
 import com.example.data.firestore.isPlaceholderGoogleServices
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -72,6 +75,29 @@ object GoogleSignInHelper {
         return null
     }
 
+    fun getGoogleSignInAvailabilityReason(context: Context): String? {
+        if (!isFirebaseAvailable(context)) {
+            return "FirebaseApp is not initialized on this device."
+        }
+        if (isPlaceholderGoogleServices(context)) {
+            return "Placeholder google-services.json detected ($PLACEHOLDER_FIREBASE_PROJECT_ID)."
+        }
+        if (resolveWebClientId(context) == null) {
+            return "Missing default_web_client_id OAuth Web Client configuration from google-services.json."
+        }
+        val playServicesStatus = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        }.getOrDefault(ConnectionResult.SERVICE_MISSING)
+        if (playServicesStatus != ConnectionResult.SUCCESS) {
+            return "Google Play Services unavailable on this device (code $playServicesStatus)."
+        }
+        return null
+    }
+
+    fun isGoogleSignInConfiguredAndAvailable(context: Context): Boolean {
+        return getGoogleSignInAvailabilityReason(context) == null
+    }
+
     private fun isValidClientId(value: String): Boolean {
         return value.isNotBlank() &&
             !value.equals("UNSET", ignoreCase = true) &&
@@ -89,18 +115,32 @@ object GoogleSignInHelper {
             onUnauthenticated()
             return
         }
-        if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
-            onAuthSuccess()
-            return
-        }
+        val existingUser = runCatching { Firebase.auth.currentUser }.getOrNull()
         val webClientId = resolveWebClientId(context)
         val activity = context.findActivity()
-        if (webClientId == null || activity == null) {
-            onUnauthenticated()
-            return
-        }
 
         scope.launch {
+            if (existingUser != null) {
+                try {
+                    existingUser.getIdToken(false).await()
+                    onAuthSuccess()
+                    return@launch
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: FirebaseAuthInvalidUserException) {
+                    Log.w(TAG, "Cached Firebase session expired/revoked (${e.errorCode}); signing out.")
+                    runCatching { Firebase.auth.signOut() }
+                } catch (_: Exception) {
+                    // Offline or transient token check; retain cached Firebase user session for offline checks
+                    onAuthSuccess()
+                    return@launch
+                }
+            }
+
+            if (webClientId == null || activity == null) {
+                onUnauthenticated()
+                return@launch
+            }
             try {
                 val googleIdOption = GetGoogleIdOption.Builder()
                     .setServerClientId(webClientId)
@@ -156,15 +196,16 @@ object GoogleSignInHelper {
             )
             return
         }
-        if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
-            onAuthSuccess()
-            return
-        }
         val webClientId = resolveWebClientId(context)
         if (webClientId == null) {
             onAuthError(
                 "Google Sign-In is not configured (missing default_web_client_id from google-services.json). Local offline mode remains active."
             )
+            return
+        }
+        val availabilityReason = getGoogleSignInAvailabilityReason(context)
+        if (availabilityReason != null) {
+            onAuthError("$availabilityReason Local offline mode remains active.")
             return
         }
         val activity = context.findActivity()
@@ -174,6 +215,25 @@ object GoogleSignInHelper {
         }
 
         scope.launch {
+            val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (currentUser != null) {
+                val reloadValid = try {
+                    currentUser.reload().await()
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: FirebaseAuthInvalidUserException) {
+                    Log.w(TAG, "Expired/disabled Firebase user cleared: ${e.errorCode}")
+                    runCatching { Firebase.auth.signOut() }
+                    false
+                } catch (_: Exception) {
+                    true
+                }
+                if (reloadValid) {
+                    onAuthSuccess()
+                    return@launch
+                }
+            }
             try {
                 val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
                 val request = GetCredentialRequest.Builder()

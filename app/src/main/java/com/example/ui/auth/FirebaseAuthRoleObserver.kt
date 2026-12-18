@@ -42,6 +42,7 @@ data class FirebaseAuthRoleState(
     val uid: String? = null,
     val email: String = "",
     val displayName: String = "",
+    val isEmailVerified: Boolean = false,
     val role: FirebaseAuthenticatedRole = FirebaseAuthenticatedRole.UNAUTHENTICATED,
     val matchedUserId: String? = null,
     val matchedUserName: String? = null,
@@ -130,6 +131,43 @@ class FirebaseAuthRoleStore(context: Context) {
  */
 object FirebaseAuthRoleResolver {
 
+    private const val BOOTSTRAP_ADMIN_EMAIL = "capvishwavs360d@gmail.com"
+
+    /**
+     * Deterministically merges `/authorized_emails/{email}` and `/users/{email}` without allowing
+     * either listener to clobber the other's metadata (`staffId`, `displayName`, `route`) and
+     * strictly honoring deactivation (`isActive == false` or `active == false`) from either record.
+     */
+    fun mergeDirectoryRecords(
+        authorizedEmailRecord: AuthorizedEmailRecord?,
+        userProfileRecord: AuthorizedEmailRecord?
+    ): AuthorizedEmailRecord? {
+        if (authorizedEmailRecord == null && userProfileRecord == null) return null
+        if (authorizedEmailRecord != null && userProfileRecord == null) {
+            return authorizedEmailRecord.copy(email = authorizedEmailRecord.email.trim().lowercase())
+        }
+        if (authorizedEmailRecord == null && userProfileRecord != null) {
+            return userProfileRecord.copy(email = userProfileRecord.email.trim().lowercase())
+        }
+        val authRec = authorizedEmailRecord!!
+        val userRec = userProfileRecord!!
+        val mergedEmail = authRec.email.trim().lowercase().ifBlank { userRec.email.trim().lowercase() }
+        val mergedActive = authRec.isActive && userRec.isActive
+        val mergedRole = if (authRec.role == UserRole.ADMIN && userRec.role == UserRole.ADMIN) {
+            UserRole.ADMIN
+        } else {
+            UserRole.STAFF
+        }
+        return AuthorizedEmailRecord(
+            email = mergedEmail,
+            staffId = authRec.staffId.ifBlank { userRec.staffId },
+            displayName = authRec.displayName.ifBlank { userRec.displayName },
+            role = mergedRole,
+            route = authRec.route.ifBlank { userRec.route },
+            isActive = mergedActive
+        )
+    }
+
     fun resolveRole(
         uid: String?,
         email: String?,
@@ -140,7 +178,8 @@ object FirebaseAuthRoleResolver {
         persistedUserId: String? = null,
         knownUsers: List<UserEntity> = emptyList(),
         authorizedEmailRecord: AuthorizedEmailRecord? = null,
-        cloudDirectoryChecked: Boolean = false
+        cloudDirectoryChecked: Boolean = false,
+        isEmailVerified: Boolean = true
     ): FirebaseAuthRoleState {
         if (uid.isNullOrBlank()) {
             return FirebaseAuthRoleState(
@@ -148,6 +187,7 @@ object FirebaseAuthRoleResolver {
                 uid = null,
                 email = "",
                 displayName = "",
+                isEmailVerified = false,
                 role = FirebaseAuthenticatedRole.UNAUTHENTICATED,
                 resolutionSource = "SIGNED_OUT"
             )
@@ -156,10 +196,29 @@ object FirebaseAuthRoleResolver {
         val normalizedEmail = email.orEmpty().trim()
         val cleanName = displayName.orEmpty().trim()
 
+        if (!isEmailVerified) {
+            return FirebaseAuthRoleState(
+                isAuthenticated = true,
+                uid = uid,
+                email = normalizedEmail,
+                displayName = cleanName,
+                isEmailVerified = false,
+                role = FirebaseAuthenticatedRole.ROLE_UNASSIGNED,
+                matchedUserId = null,
+                matchedUserName = cleanName.ifBlank { null },
+                matchedRoute = null,
+                resolutionSource = "EMAIL_NOT_VERIFIED",
+                isDeactivated = false
+            )
+        }
+
         // 1. Authoritative Firebase Auth Custom Claims (`role` or `admin`)
         val claimRoleRaw = (customClaims["role"] as? String)?.trim()?.uppercase()
         val isAdminClaim = (customClaims["admin"] as? Boolean) == true || claimRoleRaw == "ADMIN"
         val isStaffClaim = claimRoleRaw == "STAFF" || claimRoleRaw == "EMPLOYEE"
+
+        val isBootstrappedAdmin = normalizedEmail.isNotBlank() &&
+            normalizedEmail.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)
 
         val isWorkspaceAdmin = !workspaceAdminEmail.isNullOrBlank() &&
             normalizedEmail.isNotBlank() &&
@@ -173,7 +232,7 @@ object FirebaseAuthRoleResolver {
             knownUsers.any {
                 !it.isActive && it.email.isNotBlank() && it.email.equals(normalizedEmail, ignoreCase = true)
             }
-        val isExplicitlyDeactivated = (isCloudRecordDeactivated || isLocalRecordDeactivated) && !isAdminClaim && !isWorkspaceAdmin
+        val isExplicitlyDeactivated = (isCloudRecordDeactivated || isLocalRecordDeactivated) && !isAdminClaim
 
         val validCloudAuthRecord = authorizedEmailRecord?.takeIf {
             it.isActive && normalizedEmail.isNotBlank() && it.email.equals(normalizedEmail, ignoreCase = true)
@@ -188,7 +247,7 @@ object FirebaseAuthRoleResolver {
             isExplicitlyDeactivated -> FirebaseAuthenticatedRole.UNREGISTERED_EMAIL to "ACCOUNT_DEACTIVATED_BY_ADMIN"
             isAdminClaim -> FirebaseAuthenticatedRole.ADMIN to "CUSTOM_CLAIMS"
             isStaffClaim -> FirebaseAuthenticatedRole.EMPLOYEE to "CUSTOM_CLAIMS"
-            isWorkspaceAdmin -> FirebaseAuthenticatedRole.ADMIN to "WORKSPACE_ADMIN_EMAIL"
+            isBootstrappedAdmin -> FirebaseAuthenticatedRole.ADMIN to "BOOTSTRAP_ADMIN_EMAIL"
             validCloudAuthRecord?.role == UserRole.ADMIN ->
                 FirebaseAuthenticatedRole.ADMIN to "AUTHORIZED_EMAIL_DIRECTORY"
             matchedLocalByEmail?.role == UserRole.ADMIN ->
@@ -209,6 +268,7 @@ object FirebaseAuthRoleResolver {
             }
             cloudDirectoryChecked && normalizedEmail.isNotBlank() ->
                 FirebaseAuthenticatedRole.UNREGISTERED_EMAIL to "UNREGISTERED_CLOUD_GMAIL"
+            isWorkspaceAdmin -> FirebaseAuthenticatedRole.ADMIN to "WORKSPACE_ADMIN_EMAIL"
             persistedRole == UserRole.ADMIN -> FirebaseAuthenticatedRole.ADMIN to "PERSISTED_ROLE_BINDING"
             persistedRole == UserRole.STAFF -> FirebaseAuthenticatedRole.EMPLOYEE to "PERSISTED_ROLE_BINDING"
             else -> FirebaseAuthenticatedRole.ROLE_UNASSIGNED to "AWAITING_ROLE_SELECTION"
@@ -253,6 +313,7 @@ object FirebaseAuthRoleResolver {
             uid = uid,
             email = normalizedEmail,
             displayName = cleanName,
+            isEmailVerified = true,
             role = resolvedPair.first,
             matchedUserId = resolvedMatchedUserId,
             matchedUserName = resolvedMatchedUserName,

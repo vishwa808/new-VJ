@@ -130,7 +130,7 @@ data class CloudAlwaysOnlineWatchdogState(
     val lastHeartbeatAtMs: Long = 0L,
     val consecutiveReconnectCount: Int = 0,
     val activeListenerCount: Int = 0,
-    val totalListenerCount: Int = 10,
+    val totalListenerCount: Int = 12,
     val lastTokenRefreshAtMs: Long = 0L,
     val lastRecoveryReason: String = "STANDBY",
     val heartbeatIntervalSeconds: Int = 45,
@@ -357,6 +357,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _isFirebaseCloudSignedIn = MutableStateFlow(false)
     val isFirebaseCloudSignedIn: StateFlow<Boolean> = _isFirebaseCloudSignedIn.asStateFlow()
 
+    private val _isFirebaseAccountEmailVerified = MutableStateFlow(false)
+    val isFirebaseAccountEmailVerified: StateFlow<Boolean> = _isFirebaseAccountEmailVerified.asStateFlow()
+
     private val _firebaseUserEmail = MutableStateFlow("")
     val firebaseUserEmail: StateFlow<String> = _firebaseUserEmail.asStateFlow()
 
@@ -368,7 +371,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _firebaseAuthRoleState = MutableStateFlow(FirebaseAuthRoleState())
     val firebaseAuthRoleState: StateFlow<FirebaseAuthRoleState> = _firebaseAuthRoleState.asStateFlow()
 
+    private val _selfAuthorizedEmailObs = MutableStateFlow<AuthorizedEmailRecord?>(null)
+    private val _selfUserProfileObs = MutableStateFlow<AuthorizedEmailRecord?>(null)
+    private val _selfAuthorizedEmailDone = MutableStateFlow(false)
+    private val _selfUserProfileDone = MutableStateFlow(false)
+    private val _selfAuthorizedEmailError = MutableStateFlow<Pair<String, String?>?>(null)
+    private val _selfUserProfileError = MutableStateFlow<Pair<String, String?>?>(null)
     private val _selfAuthorizedEmailRecord = MutableStateFlow<AuthorizedEmailRecord?>(null)
+    val selfAuthorizedEmailRecord: StateFlow<AuthorizedEmailRecord?> = _selfAuthorizedEmailRecord.asStateFlow()
     private val _cloudDirectoryChecked = MutableStateFlow(false)
 
     private val _matchedEmployeeForCloudEmail = MutableStateFlow<UserEntity?>(null)
@@ -431,10 +441,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _googleSheetsWorkbook = MutableStateFlow(googleSheetsSyncRepository.getSavedWorkbook())
     val googleSheetsWorkbook: StateFlow<com.example.data.sheets.GoogleSheetsWorkbookConfig?> = _googleSheetsWorkbook.asStateFlow()
 
+    // Start as NeedsSetup (OPTIONAL_STANDBY) until a real verification or sync succeeds.
     private val _googleSheetsState = MutableStateFlow<com.example.data.sheets.GoogleSheetsConnectionState>(
-        googleSheetsSyncRepository.getSavedWorkbook()?.let {
-            com.example.data.sheets.GoogleSheetsConnectionState.Connected(it)
-        } ?: com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
+        com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
     )
     val googleSheetsState: StateFlow<com.example.data.sheets.GoogleSheetsConnectionState> = _googleSheetsState.asStateFlow()
 
@@ -453,18 +462,33 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     )
     val dailyClosingSheetsSyncState: StateFlow<DailyClosingSheetsSyncState> = _dailyClosingSheetsSyncState.asStateFlow()
 
+    fun reportSheetsAuthError(message: String) {
+        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+            message = message,
+            workbook = _googleSheetsWorkbook.value
+        )
+    }
+
+    fun reportDriveAuthError(message: String) {
+        _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+            message = message,
+            folder = googleDriveBackupRepository.getSavedFolder()
+        )
+    }
+
     fun saveSheetWebhookUrl(rawUrl: String) {
         val clean = rawUrl.trim()
         val updatedWb = googleSheetsSyncRepository.saveSheetWebhookUrl(clean)
         _sheetWebhookUrl.value = googleSheetsSyncRepository.getSheetWebhookUrl()
         _googleSheetsWorkbook.value = updatedWb
-        if (clean.isNotBlank() && updatedWb != null) {
-            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(updatedWb)
+        if (clean.isNotBlank() && !clean.equals(com.example.data.sheets.GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true) && updatedWb != null) {
+            // Stay NeedsSetup (OPTIONAL_STANDBY) until Test & Sync genuinely verifies the webhook.
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
             if (_dailyClosingSheetsSyncState.value is DailyClosingSheetsSyncState.NeedsSetup) {
                 _dailyClosingSheetsSyncState.value = DailyClosingSheetsSyncState.Idle
             }
             viewModelScope.launch {
-                if (isFirebaseConfigured()) {
+                if (isFirebaseCloudSyncAllowed()) {
                     firestoreSyncManager.saveGoogleSheetsConfig(
                         config = updatedWb,
                         driveFolder = googleDriveBackupRepository.getSavedFolder(),
@@ -472,12 +496,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
-            _uiMessage.value = UiMessage.Success("Apps Script Webhook URL saved. Orders, stock & cash will sync automatically.")
+            _uiMessage.value = UiMessage.Success("Apps Script Webhook URL saved. Tap 'Test & Sync' to verify.")
         } else {
-            if (updatedWb == null) {
-                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
-            }
-            _uiMessage.value = UiMessage.Info("Sheet Webhook URL cleared; Google Sheets sync will skip silently.")
+            _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup
+            _uiMessage.value = UiMessage.Info("Sheet Webhook URL cleared; Google Sheets sync is in OPTIONAL_STANDBY.")
         }
     }
 
@@ -673,10 +695,425 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         _uiMessage.value = if (isError) UiMessage.Error(message) else UiMessage.Info(message)
     }
 
+    private val cloudMigrationManager = com.example.data.firestore.CloudMigrationManager(
+        context = application,
+        database = database,
+        firestoreSyncManager = firestoreSyncManager,
+        googleSheetsRepository = googleSheetsSyncRepository
+    )
+    val cloudMigrationState: StateFlow<com.example.data.firestore.CloudMigrationState> =
+        cloudMigrationManager.state
+
+    private val _cloudMigrationPreview =
+        MutableStateFlow<com.example.data.firestore.CloudMigrationPreviewSummary?>(null)
+    val cloudMigrationPreview: StateFlow<com.example.data.firestore.CloudMigrationPreviewSummary?> =
+        _cloudMigrationPreview.asStateFlow()
+
+    private val _isPreviewingMigration = MutableStateFlow(false)
+    val isPreviewingMigration: StateFlow<Boolean> = _isPreviewingMigration.asStateFlow()
+
+    fun clearMigrationPreview() {
+        _cloudMigrationPreview.value = null
+    }
+
+    fun previewLocalToCloudMigration() {
+        val admin = _activeAdminSession.value
+        val hasCloudAdmin = _firebaseAuthRoleState.value.role == FirebaseAuthenticatedRole.ADMIN
+        if ((admin == null || admin.role != UserRole.ADMIN) && !hasCloudAdmin) {
+            _uiMessage.value = UiMessage.Error("Only signed-in Admin can preview Local-to-Cloud migration.")
+            return
+        }
+        if (!isFirebaseCloudSyncAllowed()) {
+            _uiMessage.value = UiMessage.Error(
+                "Sign in with a verified Admin Google account first to preview Cloud Firestore migration."
+            )
+            return
+        }
+        if (_isPreviewingMigration.value || cloudMigrationState.value.isRunning) return
+        viewModelScope.launch {
+            _isPreviewingMigration.value = true
+            try {
+                val res = cloudMigrationManager.previewLocalToCloudMigration(isAdminCaller = true)
+                res.onSuccess { summary ->
+                    _cloudMigrationPreview.value = summary
+                    _uiMessage.value = UiMessage.Info(
+                        "Preview ready: ${summary.totalNewToUpload} new, ${summary.totalMatchingUpToDate} matching, ${summary.totalConflicting} local-newer conflict(s)."
+                    )
+                }.onFailure { err ->
+                    _uiMessage.value = UiMessage.Error(err.localizedMessage ?: "Failed to preview cloud migration")
+                }
+            } finally {
+                _isPreviewingMigration.value = false
+            }
+        }
+    }
+
+    fun triggerOneTimeCloudMigration(retryFailedOnly: Boolean = false) {
+        val admin = _activeAdminSession.value
+        val hasCloudAdmin = _firebaseAuthRoleState.value.role == FirebaseAuthenticatedRole.ADMIN
+        if ((admin == null || admin.role != UserRole.ADMIN) && !hasCloudAdmin) {
+            _uiMessage.value = UiMessage.Error("Only signed-in Admin can run Local-to-Cloud migration.")
+            return
+        }
+        if (!isFirebaseCloudSyncAllowed()) {
+            _uiMessage.value = UiMessage.Error(
+                "Sign in with a verified Admin Google account first to migrate local Room data to Cloud Firestore."
+            )
+            return
+        }
+        if (cloudMigrationState.value.isRunning) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                cloudMigrationManager.migrateAllLocalToCloud(
+                    retryFailedOnly = retryFailedOnly,
+                    actorEmail = _firebaseUserEmail.value,
+                    isAdminCaller = true
+                )
+            }
+            if (result.errorMessage != null) {
+                _uiMessage.value = UiMessage.Error(result.errorMessage)
+            } else if (result.totalFailed > 0) {
+                _uiMessage.value = UiMessage.Info(
+                    "Cloud migration finished: ${result.totalUploaded} uploaded, ${result.totalSkippedRemoteNewer} newer in cloud, ${result.totalFailed} failed."
+                )
+            } else {
+                _uiMessage.value = UiMessage.Success(
+                    "Cloud migration complete: ${result.totalUploaded} record(s) uploaded across ${result.completedCollections} collections."
+                )
+            }
+            refetchProductCacheAuthoritative()
+        }
+    }
+
+    val failedOutboxEvents: StateFlow<List<SyncOutboxEntity>> = outboxEvents
+        .map { list -> list.filter { it.status == "FAILED" || it.firestoreStatus == "FAILED" } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    private data class CloudAuthHealthInputs(
+        val isPlaceholder: Boolean,
+        val isSignedIn: Boolean,
+        val email: String,
+        val isEmailVerified: Boolean,
+        val roleState: FirebaseAuthRoleState
+    )
+
+    private data class CloudServerHealthInputs(
+        val isOnline: Boolean,
+        val watchdog: CloudAlwaysOnlineWatchdogState,
+        val listenerCount: Int,
+        val telemetry: com.example.data.service.CloudTelemetrySnapshot
+    )
+
+    private data class CloudIntegrationHealthInputs(
+        val outbox: List<SyncOutboxEntity>,
+        val vmError: String?,
+        val cashState: com.example.data.firestore.CashClosingSummaryUiState,
+        val driveState: com.example.data.drive.GoogleDriveBackupState,
+        val sheetsState: com.example.data.sheets.GoogleSheetsConnectionState,
+        val webhookUrl: String
+    )
+
+    val cloudSyncHealth: StateFlow<com.example.data.firestore.CloudSyncHealthSnapshot> = combine(
+        combine(
+            _isPlaceholderGoogleServices,
+            _isFirebaseCloudSignedIn,
+            _firebaseUserEmail,
+            _isFirebaseAccountEmailVerified,
+            _firebaseAuthRoleState
+        ) { isPlaceholder, isSignedIn, email, emailVerified, roleState ->
+            CloudAuthHealthInputs(isPlaceholder, isSignedIn, email, emailVerified, roleState)
+        },
+        combine(
+            networkMonitor.isNetworkOnline,
+            _cloudWatchdogState,
+            com.example.data.service.CloudSyncTelemetryStore.snapshot
+        ) { isOnline, watchdog, telemetry ->
+            CloudServerHealthInputs(
+                isOnline = isOnline,
+                watchdog = watchdog,
+                listenerCount = maxOf(watchdog.activeListenerCount, firestoreSyncManager.activeListenerCount),
+                telemetry = telemetry
+            )
+        },
+        combine(
+            outboxEvents,
+            _lastFirestoreSyncError,
+            cashClosingSummaryState,
+            combine(_googleDriveState, _googleSheetsState, _sheetWebhookUrl) { d, s, w -> Triple(d, s, w) }
+        ) { outbox, vmError, cashState, (driveState, sheetsState, webhookUrl) ->
+            CloudIntegrationHealthInputs(
+                outbox = outbox,
+                vmError = vmError,
+                cashState = cashState,
+                driveState = driveState,
+                sheetsState = sheetsState,
+                webhookUrl = webhookUrl
+            )
+        }
+    ) { authInputs, serverInputs, integrationInputs ->
+        val roleAllowsSync = authInputs.roleState.role == FirebaseAuthenticatedRole.ADMIN ||
+            authInputs.roleState.role == FirebaseAuthenticatedRole.EMPLOYEE ||
+            authInputs.roleState.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
+
+        val outbox = integrationInputs.outbox
+        val fsPending = outbox.count { it.firestoreStatus == "PENDING" || it.firestoreStatus == "RETRY" }
+        val fsFailed = outbox.count { it.firestoreStatus == "FAILED" }
+        val sheetsPending = outbox.count { it.sheetsStatus == "PENDING" || it.sheetsStatus == "RETRY" }
+        val sheetsFailed = outbox.count { it.sheetsStatus == "FAILED" }
+
+        // Isolate Firestore failures strictly from optional Google Sheets webhook errors
+        val latestFsOutboxErr = outbox.firstOrNull { event ->
+            (event.firestoreStatus == "FAILED" || event.firestoreStatus == "RETRY") &&
+                !event.lastError.isNullOrBlank() &&
+                !event.lastError.trim().startsWith("Sheets:")
+        }?.lastError
+        val listenerOrProbeErr = serverInputs.telemetry.lastListenerError
+            ?: serverInputs.telemetry.lastProbeError
+        val combinedFsErr = listenerOrProbeErr ?: integrationInputs.vmError ?: latestFsOutboxErr
+        val combinedErrCode = serverInputs.telemetry.lastListenerErrorCode
+            ?: serverInputs.telemetry.lastProbeErrorCode
+            ?: com.example.data.firestore.extractErrorCodeFromMessage(combinedFsErr)
+
+        val financialEventTypes = setOf(
+            "ORDER_CONFIRMED",
+            "ORDER_CREATED",
+            "CASH_COLLECTION",
+            "CASH_COLLECTION_CREATED",
+            "DAILY_CLOSING_LOCKED",
+            "DAILY_CLOSING_VERIFIED",
+            "REPLACEMENT_REQUESTED",
+            "REPLACEMENT_APPROVED",
+            "REPLACEMENT_DECISION",
+            "AROKYA_PURCHASE_RECEIVED",
+            "SUPPLIER_UPSERT"
+        )
+        val financePending = outbox.count {
+            it.eventType in financialEventTypes &&
+                (it.firestoreStatus == "PENDING" || it.firestoreStatus == "RETRY")
+        }
+        val financeFailed = outbox.count {
+            it.eventType in financialEventTypes && it.firestoreStatus == "FAILED"
+        }
+        val cashErr = (integrationInputs.cashState as? com.example.data.firestore.CashClosingSummaryUiState.Error)?.message
+        val cashLive = (integrationInputs.cashState as? com.example.data.firestore.CashClosingSummaryUiState.Success)
+            ?.isFirestoreLive == true
+
+        val (driveStatus, driveDetail) = when (val ds = integrationInputs.driveState) {
+            is com.example.data.drive.GoogleDriveBackupState.IdleBackedUp ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_CONNECTED to
+                    "Connected (${ds.folder.folderName} • ${ds.recordCount} records)"
+            is com.example.data.drive.GoogleDriveBackupState.BackingUp ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_CONNECTED to
+                    "Backup running..."
+            is com.example.data.drive.GoogleDriveBackupState.Restoring ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_CONNECTED to
+                    "Restoring ${ds.fileName}..."
+            is com.example.data.drive.GoogleDriveBackupState.Connecting ->
+                com.example.data.firestore.OptionalIntegrationStatus.OPTIONAL_STANDBY to
+                    "Connecting optional Google Drive backup..."
+            is com.example.data.drive.GoogleDriveBackupState.Error ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_ERROR to
+                    "Optional backup error: ${ds.message}"
+            is com.example.data.drive.GoogleDriveBackupState.NeedsSetup ->
+                com.example.data.firestore.OptionalIntegrationStatus.OPTIONAL_STANDBY to
+                    "Optional — Not linked (standby)"
+        }
+
+        val hasWebhook = integrationInputs.webhookUrl.isNotBlank()
+        val (sheetsStatus, sheetsDetail) = when (val ss = integrationInputs.sheetsState) {
+            is com.example.data.sheets.GoogleSheetsConnectionState.Connected ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_CONNECTED to
+                    if (hasWebhook) {
+                        "Connected (${ss.workbook.spreadsheetTitle} + Webhook)"
+                    } else {
+                        "Connected (${ss.workbook.spreadsheetTitle})"
+                    }
+            is com.example.data.sheets.GoogleSheetsConnectionState.Syncing ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_CONNECTED to
+                    "Syncing ${ss.workbook.spreadsheetTitle}..."
+            is com.example.data.sheets.GoogleSheetsConnectionState.Connecting ->
+                com.example.data.firestore.OptionalIntegrationStatus.OPTIONAL_STANDBY to
+                    "Connecting optional Google Sheets..."
+            is com.example.data.sheets.GoogleSheetsConnectionState.Error ->
+                com.example.data.firestore.OptionalIntegrationStatus.CONFIGURED_ERROR to
+                    "Optional Sheets error: ${ss.message}"
+            is com.example.data.sheets.GoogleSheetsConnectionState.NeedsSetup ->
+                if (hasWebhook) {
+                    com.example.data.firestore.OptionalIntegrationStatus.OPTIONAL_STANDBY to
+                        "Webhook URL configured — pending verification"
+                } else {
+                    com.example.data.firestore.OptionalIntegrationStatus.OPTIONAL_STANDBY to
+                        "Optional — Not configured (standby)"
+                }
+        }
+
+        val isInitialConnecting = serverInputs.watchdog.isRecovering ||
+            authInputs.roleState.role == FirebaseAuthenticatedRole.RESOLVING ||
+            !_cloudDirectoryChecked.value
+        val hasServerSnap = serverInputs.telemetry.hasServerConfirmedSnapshot
+        val signInUnavailableReason = com.example.util.GoogleSignInHelper.getGoogleSignInAvailabilityReason(getApplication())
+
+        com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = isFirebaseConfigured(),
+            isPlaceholderConfig = authInputs.isPlaceholder,
+            projectId = com.example.data.firestore.resolveConfiguredFirebaseProjectId(getApplication()),
+            isGoogleSignedIn = authInputs.isSignedIn,
+            signedInEmail = authInputs.email,
+            isEmailVerified = authInputs.isEmailVerified,
+            isRoleAuthorized = roleAllowsSync,
+            roleLabel = authInputs.roleState.role.name,
+            isNetworkOnline = serverInputs.isOnline,
+            activeListenerCount = serverInputs.listenerCount,
+            hasServerConfirmedSnapshot = hasServerSnap,
+            isCacheOnlySnapshot = !hasServerSnap,
+            lastServerReadAtMs = serverInputs.telemetry.lastServerReadAtMs,
+            lastServerWriteAtMs = serverInputs.telemetry.lastServerWriteAtMs,
+            firestorePendingCount = fsPending,
+            firestoreFailedCount = fsFailed,
+            sheetsPendingCount = sheetsPending,
+            sheetsFailedCount = sheetsFailed,
+            lastFailureReason = combinedFsErr,
+            isGoogleSignInAvailable = signInUnavailableReason == null,
+            googleSignInUnavailableReason = signInUnavailableReason,
+            lastErrorCode = combinedErrCode,
+            isInitialSyncConnecting = isInitialConnecting,
+            financePendingCount = financePending,
+            financeFailedCount = financeFailed,
+            financeError = cashErr,
+            financeIsLive = cashLive && hasServerSnap,
+            driveIntegrationStatus = driveStatus,
+            driveDetail = driveDetail,
+            sheetsIntegrationStatus = sheetsStatus,
+            sheetsDetail = sheetsDetail
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = run {
+            val initialSignInReason = com.example.util.GoogleSignInHelper.getGoogleSignInAvailabilityReason(application)
+            com.example.data.firestore.computeCloudSyncHealthSnapshot(
+                firebaseConfigured = com.example.data.firestore.ensureFirebaseAppsInitialized(application).isNotEmpty(),
+                isPlaceholderConfig = _isPlaceholderGoogleServices.value,
+                projectId = com.example.data.firestore.resolveConfiguredFirebaseProjectId(application),
+                isGoogleSignedIn = false,
+                signedInEmail = "",
+                isEmailVerified = false,
+                isRoleAuthorized = false,
+                roleLabel = FirebaseAuthenticatedRole.UNAUTHENTICATED.name,
+                isNetworkOnline = networkMonitor.isNetworkOnline.value,
+                activeListenerCount = 0,
+                hasServerConfirmedSnapshot = false,
+                isGoogleSignInAvailable = initialSignInReason == null,
+                googleSignInUnavailableReason = initialSignInReason
+            )
+        }
+    )
+
+    fun recheckCloudConnection() {
+        if (_isTestingPing.value) return
+        viewModelScope.launch {
+            _isTestingPing.value = true
+            try {
+                networkMonitor.refreshSnapshot()
+                if (com.example.data.firestore.isPlaceholderGoogleServices(getApplication())) {
+                    _isPlaceholderGoogleServices.value = true
+                    _isFirestoreConnected.value = false
+                    _uiMessage.value = UiMessage.Info(
+                        "Placeholder google-services detected (${com.example.data.firestore.PLACEHOLDER_FIREBASE_PROJECT_ID})."
+                    )
+                    return@launch
+                }
+                if (!isFirebaseConfigured()) {
+                    _isFirestoreConnected.value = false
+                    _uiMessage.value = UiMessage.Info("FirebaseApp is not initialized. Local Room storage only.")
+                    return@launch
+                }
+                if (!isFirebaseCloudSyncAllowed()) {
+                    refreshCloudAuthorizationStatus()
+                    return@launch
+                }
+                if (!networkMonitor.isNetworkOnline.value) {
+                    _isFirestoreConnected.value = false
+                    _uiMessage.value = UiMessage.Info("Device offline • Queued local writes will flush automatically when online.")
+                    return@launch
+                }
+                val completed = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                    firestoreSyncManager.ensureNetworkEnabled()
+                    startCloudRealtimeSyncChannels()
+                    val userEmail = _firebaseUserEmail.value
+                    val roleName = _firebaseAuthRoleState.value.role.name
+                    val probe = firestoreSyncManager.runServerReadWriteProbe(email = userEmail, roleLabel = roleName)
+                    val outboxRes = syncPendingOutboxWithFirestoreInternal()
+                    flushLocalOrdersToFirestoreInternal()
+                    firestoreCashClosingRepository.refreshOnce()
+                    refetchProductCacheAuthoritative()
+                    _isFirestoreConnected.value = probe.isFullyVerified && firestoreSyncManager.isConnected
+                    _cloudWatchdogState.value = _cloudWatchdogState.value.copy(
+                        lastHeartbeatAtMs = System.currentTimeMillis(),
+                        activeListenerCount = firestoreSyncManager.activeListenerCount,
+                        lastRecoveryReason = "MANUAL_RECHECK"
+                    )
+                    if (probe.isFullyVerified && outboxRes.failedCount == 0) {
+                        _lastFirestoreSyncError.value = null
+                        _uiMessage.value = UiMessage.Success(
+                            "Server read & write verified (${probe.latencyMs}ms) • ${firestoreSyncManager.activeListenerCount}/12 streams live"
+                        )
+                    } else {
+                        val errMsg = listOfNotNull(probe.errorCode, probe.errorMessage)
+                            .joinToString(": ")
+                            .ifBlank { outboxRes.message }
+                        _lastFirestoreSyncError.value = errMsg
+                        _uiMessage.value = UiMessage.Error("Recheck detected issue: $errMsg")
+                    }
+                }
+                if (completed == null) {
+                    _uiMessage.value = UiMessage.Info("Connection recheck timed out after 12s. Local Room remains active.")
+                }
+            } finally {
+                _isTestingPing.value = false
+            }
+        }
+    }
+
+    fun retryFailedOutboxEvents() {
+        viewModelScope.launch {
+            val resetCount = withContext(Dispatchers.IO) {
+                repository.retryFailedOutboxEvents()
+            }
+            if (resetCount <= 0) {
+                _uiMessage.value = UiMessage.Info("No failed outbox events waiting for retry.")
+                return@launch
+            }
+            if (!isFirebaseCloudSyncAllowed() || !networkMonitor.isNetworkOnline.value) {
+                _uiMessage.value = UiMessage.Info(
+                    "Re-queued $resetCount failed event(s). They will flush when authorized and online."
+                )
+                return@launch
+            }
+            val result = syncPendingOutboxWithFirestoreInternal()
+            if (result.failedCount == 0) {
+                _lastFirestoreSyncError.value = null
+                _uiMessage.value = UiMessage.Success("Retried $resetCount event(s): all committed to Cloud Firestore.")
+            } else {
+                _uiMessage.value = UiMessage.Error(result.message)
+            }
+        }
+    }
+
     private fun isFirebaseCloudSyncAllowed(): Boolean {
         val placeholder = com.example.data.firestore.isPlaceholderGoogleServices(getApplication())
         _isPlaceholderGoogleServices.value = placeholder
-        return isFirebaseConfigured() && !placeholder
+        if (!isFirebaseConfigured() || placeholder) return false
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
+        if (!user.isEmailVerified) return false
+        val role = _firebaseAuthRoleState.value.role
+        return role == FirebaseAuthenticatedRole.ADMIN ||
+            role == FirebaseAuthenticatedRole.EMPLOYEE ||
+            role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
     }
 
     fun testCloudPing() {
@@ -692,9 +1129,28 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     return@launch
                 }
+                if (!isFirebaseConfigured()) {
+                    _isFirestoreConnected.value = false
+                    _uiMessage.value = UiMessage.Info(
+                        "FirebaseApp is not initialized. Local Room storage only; cross-device sync is disabled."
+                    )
+                    return@launch
+                }
                 if (!isFirebaseCloudSyncAllowed()) {
                     _isFirestoreConnected.value = false
-                    _uiMessage.value = UiMessage.Info("Firebase not initialized; running on local Room database.")
+                    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    val signInUnavailable = com.example.util.GoogleSignInHelper.getGoogleSignInAvailabilityReason(getApplication())
+                    val reason = when {
+                        user == null && signInUnavailable != null ->
+                            "Firebase configured, but Google Sign-In is unavailable: $signInUnavailable"
+                        user == null ->
+                            "Cloud sync paused: Google sign-in required. Local PIN login does not authorize Cloud Firestore."
+                        !user.isEmailVerified ->
+                            "Google account '${user.email.orEmpty()}' email is not verified. Cloud Firestore access blocked."
+                        else ->
+                            "Signed-in Gmail '${user.email.orEmpty()}' is not registered as active Admin or Staff in Firestore."
+                    }
+                    _uiMessage.value = UiMessage.Info(reason)
                     return@launch
                 }
                 val pingCompleted = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
@@ -706,7 +1162,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         activeListenerCount = firestoreSyncManager.activeListenerCount
                     )
                     _uiMessage.value = UiMessage.Success(
-                        "Ping: Cloud Firestore (default) ${latency}ms • ${if (firestoreSyncManager.isConnected) "Connected (${firestoreSyncManager.activeListenerCount}/10 streams)" else "Standby"}"
+                        "Ping: Cloud Firestore (default) ${latency}ms • ${if (firestoreSyncManager.isConnected) "Connected (${firestoreSyncManager.activeListenerCount}/12 streams)" else "Standby"}"
                     )
                 }
                 if (pingCompleted == null) {
@@ -840,7 +1296,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
                 if (showFeedback) {
                     _uiMessage.value = UiMessage.Success(
-                        "Live sync active • Firestore ${firestoreSyncManager.activeListenerCount}/10 streams"
+                        "Live sync active • Firestore ${firestoreSyncManager.activeListenerCount}/12 streams"
                     )
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -876,6 +1332,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             null
         }
         _isFirebaseCloudSignedIn.value = initialCloudUser != null
+        _isFirebaseAccountEmailVerified.value = initialCloudUser?.isEmailVerified == true
         _firebaseUserEmail.value = initialCloudUser?.email.orEmpty()
 
         val authListener = FirebaseAuth.AuthStateListener { auth ->
@@ -885,11 +1342,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val previousEmail = _firebaseUserEmail.value
             val newEmail = user?.email.orEmpty()
             _isFirebaseCloudSignedIn.value = signedIn
+            _isFirebaseAccountEmailVerified.value = user?.isEmailVerified == true
             _firebaseUserEmail.value = newEmail
             if (user != null) {
                 if (!wasSignedIn || !previousEmail.equals(newEmail, ignoreCase = true)) {
-                    _selfAuthorizedEmailRecord.value = null
-                    _cloudDirectoryChecked.value = false
+                    resetSelfDirectoryObservations()
                     startSelfAuthorizedEmailObserver(user)
                 }
                 resolveAndApplyFirebaseUserRole(user)
@@ -897,16 +1354,25 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     onFirebaseCloudAuthenticated(showFeedback = false)
                 }
             } else {
-                _selfAuthorizedEmailRecord.value = null
-                _cloudDirectoryChecked.value = false
+                resetSelfDirectoryObservations()
                 _matchedEmployeeForCloudEmail.value = null
                 _isCloudEmailVerifiedForSync.value = false
+                _isFirebaseAccountEmailVerified.value = false
                 _firebaseAuthRoleState.value = FirebaseAuthRoleResolver.resolveRole(
                     uid = null,
                     email = null,
                     displayName = null
                 )
-                // Unrestricted mode: keep live Firestore & webhook sync channels running even without Google OAuth.
+                stopRepositorySnapshotCollectors()
+                firestoreSyncManager.stopOperationalListeners()
+                firestoreSyncManager.clearTelemetryOnSignOut()
+                firestoreCashClosingRepository.stopObserving()
+                _isFirestoreConnected.value = false
+                _lastFirestoreSyncError.value = null
+                _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                    isOrdersListenerActive = false
+                )
+                stockMonitoringService.setRealtimeActive(false)
             }
         }
         firebaseAuthListener = authListener
@@ -960,39 +1426,43 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             LiveSyncStatusRegistry.distinctUiStatusFlow.collect { fgsState ->
                 if (fgsState.isForegroundServiceRunning) {
-                    firestoreSyncManager.repoProductsSnapshotActive = fgsState.productsListenerActive
-                    firestoreSyncManager.repoOrdersSnapshotActive = fgsState.ordersListenerActive
-                    firestoreSyncManager.serviceShopsSnapshotActive = fgsState.retailersListenerActive
-                    if (fgsState.lastHeartbeatAtMs > 0L && _lastRealtimePing.value != fgsState.lastHeartbeatAtMs) {
+                    val cloudAuthorized = fgsState.isFirebaseAuthenticated && isFirebaseCloudSyncAllowed()
+                    firestoreSyncManager.repoProductsSnapshotActive = cloudAuthorized && fgsState.productsListenerActive
+                    firestoreSyncManager.repoOrdersSnapshotActive = cloudAuthorized && fgsState.ordersListenerActive
+                    firestoreSyncManager.serviceShopsSnapshotActive = cloudAuthorized && fgsState.retailersListenerActive
+                    if (cloudAuthorized && fgsState.lastHeartbeatAtMs > 0L && _lastRealtimePing.value != fgsState.lastHeartbeatAtMs) {
                         _lastRealtimePing.value = fgsState.lastHeartbeatAtMs
                     }
-                    val fgsOnline = fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED ||
-                        fgsState.activeCoreListenerCount > 0
-                    val nextConnected = fgsOnline || firestoreSyncManager.isConnected
+                    val fgsOnline = cloudAuthorized && (
+                        fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED ||
+                            fgsState.activeCoreListenerCount > 0
+                        )
+                    val nextConnected = cloudAuthorized && (fgsOnline || firestoreSyncManager.isConnected)
                     if (_isFirestoreConnected.value != nextConnected) {
                         _isFirestoreConnected.value = nextConnected
                     }
                     val curSnap = _liveSnapshotStatus.value
                     val nextSnap = curSnap.copy(
-                        ordersLive = fgsState.ordersListenerActive || repoOrdersSnapshotJob?.isActive == true,
-                        productsLive = fgsState.productsListenerActive || repoProductsSnapshotJob?.isActive == true,
-                        lastOrdersSnapshotAtMs = maxOf(curSnap.lastOrdersSnapshotAtMs, fgsState.lastHeartbeatAtMs),
-                        lastProductsSnapshotAtMs = maxOf(curSnap.lastProductsSnapshotAtMs, fgsState.lastHeartbeatAtMs)
+                        ordersLive = cloudAuthorized && (fgsState.ordersListenerActive || repoOrdersSnapshotJob?.isActive == true),
+                        productsLive = cloudAuthorized && (fgsState.productsListenerActive || repoProductsSnapshotJob?.isActive == true),
+                        lastOrdersSnapshotAtMs = if (cloudAuthorized) maxOf(curSnap.lastOrdersSnapshotAtMs, fgsState.lastHeartbeatAtMs) else curSnap.lastOrdersSnapshotAtMs,
+                        lastProductsSnapshotAtMs = if (cloudAuthorized) maxOf(curSnap.lastProductsSnapshotAtMs, fgsState.lastHeartbeatAtMs) else curSnap.lastProductsSnapshotAtMs
                     )
                     if (nextSnap != curSnap) {
                         _liveSnapshotStatus.value = nextSnap
                     }
                     val curAlert = _adminLiveOrderAlertState.value
-                    if (curAlert.isOrdersListenerActive != firestoreSyncManager.isOrdersListening) {
+                    val nextOrdersListening = cloudAuthorized && firestoreSyncManager.isOrdersListening
+                    if (curAlert.isOrdersListenerActive != nextOrdersListening) {
                         _adminLiveOrderAlertState.value = curAlert.copy(
-                            isOrdersListenerActive = firestoreSyncManager.isOrdersListening
+                            isOrdersListenerActive = nextOrdersListening
                         )
                     }
                     val curWatchdog = _cloudWatchdogState.value
                     val nextWatchdog = curWatchdog.copy(
                         isHeartbeatActive = true,
-                        activeListenerCount = firestoreSyncManager.activeListenerCount,
-                        lastHeartbeatAtMs = maxOf(curWatchdog.lastHeartbeatAtMs, fgsState.lastHeartbeatAtMs)
+                        activeListenerCount = if (cloudAuthorized) firestoreSyncManager.activeListenerCount else 0,
+                        lastHeartbeatAtMs = if (cloudAuthorized) maxOf(curWatchdog.lastHeartbeatAtMs, fgsState.lastHeartbeatAtMs) else curWatchdog.lastHeartbeatAtMs
                     )
                     if (nextWatchdog != curWatchdog) {
                         _cloudWatchdogState.value = nextWatchdog
@@ -1025,11 +1495,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Foreground periodic Sheet Webhook / outbox flush (every 45 seconds)
+        // Foreground periodic Sheet Webhook flush (every 45s) — only runs when a webhook URL is explicitly configured.
         sheetsPollingJob = viewModelScope.launch {
             while (isActive) {
                 delay(45_000L)
-                if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank() && !_isSheetSyncing.value) {
+                val configuredUrl = _sheetWebhookUrl.value.trim()
+                if (_activeAdminSession.value != null &&
+                    configuredUrl.isNotBlank() &&
+                    !configuredUrl.equals(com.example.data.sheets.GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true) &&
+                    !_isSheetSyncing.value
+                ) {
                     syncOrdersWithGoogleSheetNowInternal(silent = true)
                 }
             }
@@ -1363,6 +1838,26 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch {
                     repository.deleteStreamedCategory(categoryId)
                 }
+            },
+            onSupplierReceived = { supplier ->
+                viewModelScope.launch {
+                    repository.upsertStreamedSupplier(supplier)
+                }
+            },
+            onSupplierRemoved = { supplierId ->
+                viewModelScope.launch {
+                    repository.deleteStreamedSupplier(supplierId)
+                }
+            },
+            onCustomerOrderReceived = { customerOrder ->
+                viewModelScope.launch {
+                    repository.upsertStreamedCustomerOrder(customerOrder)
+                }
+            },
+            onCustomerOrderRemoved = { customerOrderId ->
+                viewModelScope.launch {
+                    repository.deleteStreamedCustomerOrderByRemoteId(customerOrderId)
+                }
             }
         )
         startRepositoryLiveSnapshotCollectors(
@@ -1385,9 +1880,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 ) {
                     googleSheetsSyncRepository.saveSharedWorkbook(sharedWorkbook)
                     _googleSheetsWorkbook.value = sharedWorkbook
-                    if (_googleSheetsState.value !is com.example.data.sheets.GoogleSheetsConnectionState.Syncing) {
-                        _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connected(sharedWorkbook)
-                    }
+                    // Do not mark Connected from Firestore metadata alone; wait for genuine verification.
                     firestoreSyncManager.logSyncEvent(
                         "INBOUND_GOOGLE_SHEETS",
                         "GOOGLE_SHEETS",
@@ -1431,7 +1924,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun isFirebaseConfigured(): Boolean {
-        return runCatching { FirebaseApp.getApps(getApplication()).isNotEmpty() }.getOrDefault(false)
+        return com.example.data.firestore.ensureFirebaseAppsInitialized(getApplication()).isNotEmpty()
     }
 
     fun isAdminRoleActive(): Boolean {
@@ -1478,64 +1971,133 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun resetSelfDirectoryObservations() {
+        _selfAuthorizedEmailObs.value = null
+        _selfUserProfileObs.value = null
+        _selfAuthorizedEmailDone.value = false
+        _selfUserProfileDone.value = false
+        _selfAuthorizedEmailError.value = null
+        _selfUserProfileError.value = null
+        _selfAuthorizedEmailRecord.value = null
+        _cloudDirectoryChecked.value = false
+    }
+
+    private fun applyMergedDirectoryAndResolve(
+        user: FirebaseUser,
+        explicitWorkspaceEmail: String? = null
+    ) {
+        val merged = FirebaseAuthRoleResolver.mergeDirectoryRecords(
+            authorizedEmailRecord = _selfAuthorizedEmailObs.value,
+            userProfileRecord = _selfUserProfileObs.value
+        )
+        _selfAuthorizedEmailRecord.value = merged
+        _cloudDirectoryChecked.value = merged != null ||
+            (_selfAuthorizedEmailDone.value && _selfUserProfileDone.value)
+
+        if (merged == null) {
+            val authErr = _selfAuthorizedEmailError.value
+            val profileErr = _selfUserProfileError.value
+            if (_selfAuthorizedEmailDone.value && _selfUserProfileDone.value &&
+                (authErr != null || profileErr != null)
+            ) {
+                val chosenErr = authErr ?: profileErr
+                if (chosenErr != null) {
+                    val codePrefix = chosenErr.second?.takeIf { it.isNotBlank() }?.let { "$it: " }.orEmpty()
+                    _lastFirestoreSyncError.value = "$codePrefix${chosenErr.first}"
+                }
+            }
+            resolveAndApplyFirebaseUserRole(user, explicitWorkspaceEmail)
+            return
+        }
+
+        if (merged.isActive) {
+            viewModelScope.launch {
+                if (merged.role == UserRole.STAFF || merged.staffId.isNotBlank()) {
+                    repository.upsertStaffFromCloud(
+                        staffId = merged.staffId.ifBlank { "EMP-${merged.email.substringBefore("@").uppercase().take(8)}" },
+                        name = merged.displayName.ifBlank { merged.email.substringBefore("@") },
+                        phone = "",
+                        route = merged.route,
+                        role = merged.role,
+                        deviceId = "",
+                        googleEmail = merged.email,
+                        isActive = true
+                    )
+                }
+                resolveAndApplyFirebaseUserRole(user, explicitWorkspaceEmail)
+            }
+        } else {
+            viewModelScope.launch {
+                repository.upsertStaffFromCloud(
+                    staffId = merged.staffId,
+                    name = merged.displayName,
+                    phone = "",
+                    route = merged.route,
+                    role = merged.role,
+                    deviceId = "",
+                    googleEmail = merged.email,
+                    isActive = false
+                )
+                // Immediately block active employee session & halt operational cloud sync on active=false flip
+                if (_activeAdminSession.value == null) {
+                    _activeStaffSession.value = null
+                    _isLoggedIn.value = false
+                }
+                stopRepositorySnapshotCollectors()
+                firestoreSyncManager.stopOperationalListeners()
+                firestoreCashClosingRepository.stopObserving()
+                _isFirestoreConnected.value = false
+                _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                    isOrdersListenerActive = false
+                )
+                stockMonitoringService.setRealtimeActive(false)
+                _uiMessage.value = UiMessage.Error("ACCESS BLOCKED: Your account was deactivated by Admin.")
+                resolveAndApplyFirebaseUserRole(user, explicitWorkspaceEmail)
+            }
+        }
+    }
+
     private fun startSelfAuthorizedEmailObserver(user: FirebaseUser) {
         val email = user.email.orEmpty().trim().lowercase()
         if (email.isBlank()) {
+            _selfAuthorizedEmailObs.value = null
+            _selfUserProfileObs.value = null
+            _selfAuthorizedEmailDone.value = true
+            _selfUserProfileDone.value = true
             _selfAuthorizedEmailRecord.value = null
             _cloudDirectoryChecked.value = true
             return
         }
-        val handleCloudAuthRecord: (com.example.ui.auth.AuthorizedEmailRecord?) -> Unit = { record ->
-            _selfAuthorizedEmailRecord.value = record
-            _cloudDirectoryChecked.value = true
-            if (record != null && record.isActive) {
-                viewModelScope.launch {
-                    repository.upsertStaffFromCloud(
-                        staffId = record.staffId,
-                        name = record.displayName,
-                        phone = "",
-                        route = record.route,
-                        role = record.role,
-                        deviceId = "",
-                        googleEmail = record.email,
-                        isActive = true
-                    )
-                    resolveAndApplyFirebaseUserRole(user)
-                }
-            } else if (record != null && !record.isActive) {
-                viewModelScope.launch {
-                    repository.upsertStaffFromCloud(
-                        staffId = record.staffId,
-                        name = record.displayName,
-                        phone = "",
-                        route = record.route,
-                        role = record.role,
-                        deviceId = "",
-                        googleEmail = record.email,
-                        isActive = false
-                    )
-                    // Immediately block active employee session on active=false flip
-                    if (_activeAdminSession.value == null) {
-                        _activeStaffSession.value = null
-                        _isLoggedIn.value = false
-                        stopRepositorySnapshotCollectors()
-                        firestoreSyncManager.stopOperationalListeners()
-                        firestoreCashClosingRepository.stopObserving()
-                        _isFirestoreConnected.value = false
-                        _uiMessage.value = UiMessage.Error("ACCESS BLOCKED: Your employee account was deactivated by Admin.")
-                    }
-                    resolveAndApplyFirebaseUserRole(user)
-                }
-            } else {
-                resolveAndApplyFirebaseUserRole(user)
+        firestoreSyncManager.observeSelfAuthorizedEmail(
+            email = email,
+            onError = { msg, code ->
+                _selfAuthorizedEmailError.value = msg to code
+                _selfAuthorizedEmailDone.value = true
+            },
+            onResult = { record ->
+                if (record != null) _selfAuthorizedEmailError.value = null
+                _selfAuthorizedEmailObs.value = record
+                _selfAuthorizedEmailDone.value = true
+                applyMergedDirectoryAndResolve(user)
             }
-        }
-        firestoreSyncManager.observeSelfAuthorizedEmail(email, handleCloudAuthRecord)
-        firestoreSyncManager.observeSelfUserProfile(email, handleCloudAuthRecord)
+        )
+        firestoreSyncManager.observeSelfUserProfile(
+            email = email,
+            onError = { msg, code ->
+                _selfUserProfileError.value = msg to code
+                _selfUserProfileDone.value = true
+            },
+            onResult = { record ->
+                if (record != null) _selfUserProfileError.value = null
+                _selfUserProfileObs.value = record
+                _selfUserProfileDone.value = true
+                applyMergedDirectoryAndResolve(user)
+            }
+        )
     }
 
     private fun startAdminDirectorySyncChannel(admin: UserEntity) {
-        if (!isFirebaseConfigured()) return
+        if (!isFirebaseCloudSyncAllowed()) return
         val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
         val applyRemoteStaffList: (List<com.example.data.firestore.StaffDirectoryRecord>) -> Unit = { remoteStaffList ->
             viewModelScope.launch {
@@ -1567,15 +2129,119 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun retryCloudEmailVerification() {
-        val user = if (isFirebaseConfigured()) runCatching { Firebase.auth.currentUser }.getOrNull() else null
-        if (user == null) {
-            _uiMessage.value = UiMessage.Info("Please sign in with Google first to check your Gmail status.")
+        refreshCloudAuthorizationStatus()
+    }
+
+    fun refreshCloudAuthorizationStatus() {
+        if (!isFirebaseConfigured() || com.example.data.firestore.isPlaceholderGoogleServices(getApplication())) {
+            _uiMessage.value = UiMessage.Info("Firebase is not configured with production credentials.")
             return
         }
-        _cloudDirectoryChecked.value = false
-        startSelfAuthorizedEmailObserver(user)
-        resolveAndApplyFirebaseUserRole(user)
-        _uiMessage.value = UiMessage.Info("Checking Gmail verification status for ${user.email.orEmpty()}...")
+        val initialUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (initialUser == null) {
+            _uiMessage.value = UiMessage.Info("Please sign in with Google first to check your cloud authorization.")
+            return
+        }
+        viewModelScope.launch {
+            val reloadErr = runCatching { initialUser.reload().await() }.exceptionOrNull()
+            if (reloadErr != null) {
+                Log.w("AgencyViewModel", "FirebaseUser.reload() note: ${reloadErr.message}")
+            }
+            val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: initialUser
+            val tokenResult = runCatching { currentUser.getIdToken(true).await() }.getOrNull()
+            val email = currentUser.email.orEmpty().trim().lowercase()
+            _isFirebaseCloudSignedIn.value = true
+            _isFirebaseAccountEmailVerified.value = currentUser.isEmailVerified
+            _firebaseUserEmail.value = currentUser.email.orEmpty()
+
+            if (!currentUser.isEmailVerified) {
+                _lastFirestoreSyncError.value = "EMAIL_NOT_VERIFIED: Google account '$email' email is not verified."
+                stopRepositorySnapshotCollectors()
+                firestoreSyncManager.stopOperationalListeners()
+                firestoreCashClosingRepository.stopObserving()
+                _isFirestoreConnected.value = false
+                resolveAndApplyFirebaseUserRole(currentUser)
+                _uiMessage.value = UiMessage.Error("Google account '$email' is still unverified. Verify email first.")
+                return@launch
+            }
+
+            if (networkMonitor.isNetworkOnline.value && email.isNotBlank()) {
+                val dual = firestoreSyncManager.fetchSelfDirectoryRecordsFromServer(email)
+                _selfAuthorizedEmailObs.value = dual.authorizedEmail.record
+                _selfUserProfileObs.value = dual.userProfile.record
+                _selfAuthorizedEmailDone.value = true
+                _selfUserProfileDone.value = true
+                _selfAuthorizedEmailError.value = dual.authorizedEmail.error?.let { it to dual.authorizedEmail.errorCode }
+                _selfUserProfileError.value = dual.userProfile.error?.let { it to dual.userProfile.errorCode }
+                applyMergedDirectoryAndResolve(currentUser)
+            } else {
+                resetSelfDirectoryObservations()
+                startSelfAuthorizedEmailObserver(currentUser)
+            }
+
+            // Force synchronous claim+merged resolution before probing
+            val claims = tokenResult?.claims ?: runCatching { currentUser.getIdToken(false).await().claims }.getOrDefault(emptyMap())
+            val knownUsersList = allUsers.value.ifEmpty { com.example.data.local.getFranchiseUsers() }
+            val workspaceAdminEmail = _googleSheetsWorkbook.value?.connectedEmail
+                ?: firestoreSyncManager.fetchGoogleSheetsConfigOnce()?.connectedEmail
+            val resolved = FirebaseAuthRoleResolver.resolveRole(
+                uid = currentUser.uid,
+                email = currentUser.email,
+                displayName = currentUser.displayName,
+                customClaims = claims,
+                workspaceAdminEmail = workspaceAdminEmail,
+                persistedRole = firebaseRoleStore.getSavedRole(currentUser.uid, currentUser.email),
+                persistedUserId = firebaseRoleStore.getSavedMatchedUserId(currentUser.uid),
+                knownUsers = knownUsersList,
+                authorizedEmailRecord = _selfAuthorizedEmailRecord.value,
+                cloudDirectoryChecked = _cloudDirectoryChecked.value,
+                isEmailVerified = currentUser.isEmailVerified
+            )
+            _firebaseAuthRoleState.value = resolved
+            startSelfAuthorizedEmailObserver(currentUser)
+
+            val roleAllowsSync = resolved.role == FirebaseAuthenticatedRole.ADMIN ||
+                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE ||
+                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
+
+            if (!roleAllowsSync) {
+                val authErr = _selfAuthorizedEmailError.value
+                val profileErr = _selfUserProfileError.value
+                val dirError = authErr ?: profileErr
+                if (dirError != null) {
+                    val msg = listOfNotNull(dirError.second, dirError.first).joinToString(": ")
+                    _lastFirestoreSyncError.value = msg
+                    _uiMessage.value = UiMessage.Error("Authorization check failed: $msg")
+                } else {
+                    _uiMessage.value = UiMessage.Info(
+                        "Account '$email' is not active in /authorized_emails or /users yet."
+                    )
+                }
+                return@launch
+            }
+
+            if (networkMonitor.isNetworkOnline.value) {
+                firestoreSyncManager.ensureNetworkEnabled()
+                startCloudRealtimeSyncChannels()
+                val probe = firestoreSyncManager.runServerReadWriteProbe(email = email, roleLabel = resolved.role.name)
+                if (probe.isFullyVerified) {
+                    _lastFirestoreSyncError.value = null
+                    syncPendingOutboxWithFirestoreInternal()
+                    firestoreCashClosingRepository.refreshOnce()
+                    _uiMessage.value = UiMessage.Success(
+                        "Authorized as ${resolved.role.name} ($email) • Server read/write verified (${probe.latencyMs}ms)"
+                    )
+                } else {
+                    val errText = listOfNotNull(probe.errorCode, probe.errorMessage).joinToString(": ").ifBlank {
+                        "Server probe incomplete"
+                    }
+                    _lastFirestoreSyncError.value = errText
+                    _uiMessage.value = UiMessage.Error("Authorized as ${resolved.role.name}, but server probe reported: $errText")
+                }
+            } else {
+                _uiMessage.value = UiMessage.Info("Authorized offline as ${resolved.role.name} ($email). Waiting for internet.")
+            }
+        }
     }
 
     private fun resolveAndApplyFirebaseUserRole(
@@ -1591,6 +2257,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             uid = uid,
             email = email,
             displayName = displayName,
+            isEmailVerified = user.isEmailVerified,
             role = FirebaseAuthenticatedRole.RESOLVING,
             resolutionSource = "RESOLVING_CLAIMS_AND_PROFILE"
         )
@@ -1621,7 +2288,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 persistedUserId = persistedUserId,
                 knownUsers = knownUsersList,
                 authorizedEmailRecord = authRecord,
-                cloudDirectoryChecked = _cloudDirectoryChecked.value
+                cloudDirectoryChecked = _cloudDirectoryChecked.value,
+                isEmailVerified = user.isEmailVerified
             )
 
             _firebaseAuthRoleState.value = resolved
@@ -1653,10 +2321,25 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             }
             _matchedEmployeeForCloudEmail.value = matchedStaffEntity
 
-            val isEmailVerified = resolved.role == FirebaseAuthenticatedRole.ADMIN ||
-                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE ||
-                resolved.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
+            val isEmailVerified = user.isEmailVerified && (
+                resolved.role == FirebaseAuthenticatedRole.ADMIN ||
+                    resolved.role == FirebaseAuthenticatedRole.EMPLOYEE ||
+                    resolved.role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
+                )
             _isCloudEmailVerifiedForSync.value = isEmailVerified
+
+            if (!user.isEmailVerified) {
+                stopRepositorySnapshotCollectors()
+                firestoreSyncManager.stopOperationalListeners()
+                firestoreCashClosingRepository.stopObserving()
+                _isFirestoreConnected.value = false
+                _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                    isOrdersListenerActive = false
+                )
+                stockMonitoringService.setRealtimeActive(false)
+                _lastFirestoreSyncError.value = "Google account email is not verified. Verify email before cloud sync."
+                return@launch
+            }
 
             when (resolved.role) {
                 FirebaseAuthenticatedRole.ADMIN -> {
@@ -1712,23 +2395,21 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 FirebaseAuthenticatedRole.UNREGISTERED_EMAIL -> {
                     // Pause operational live sync until Admin registers or re-activates this Gmail
-                    if (_activeAdminSession.value == null) {
-                        if (resolved.isDeactivated) {
-                            _activeStaffSession.value = null
-                            _isLoggedIn.value = false
-                            _uiMessage.value = UiMessage.Error(
-                                "ACCESS BLOCKED: Your employee account has been deactivated by Admin."
-                            )
-                        }
-                        stopRepositorySnapshotCollectors()
-                        firestoreSyncManager.stopOperationalListeners()
-                        firestoreCashClosingRepository.stopObserving()
-                        _isFirestoreConnected.value = false
-                        _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
-                            isOrdersListenerActive = false
+                    if (_activeAdminSession.value == null && resolved.isDeactivated) {
+                        _activeStaffSession.value = null
+                        _isLoggedIn.value = false
+                        _uiMessage.value = UiMessage.Error(
+                            "ACCESS BLOCKED: Your employee account has been deactivated by Admin."
                         )
-                        stockMonitoringService.setRealtimeActive(false)
                     }
+                    stopRepositorySnapshotCollectors()
+                    firestoreSyncManager.stopOperationalListeners()
+                    firestoreCashClosingRepository.stopObserving()
+                    _isFirestoreConnected.value = false
+                    _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
+                        isOrdersListenerActive = false
+                    )
+                    stockMonitoringService.setRealtimeActive(false)
                 }
                 else -> Unit
             }
@@ -1746,19 +2427,21 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { Firebase.auth.currentUser }.getOrNull()
         } else null
         _isFirebaseCloudSignedIn.value = user != null
+        _isFirebaseAccountEmailVerified.value = user?.isEmailVerified == true
         _firebaseUserEmail.value = user?.email.orEmpty()
         if (user != null) {
             _lastFirestoreSyncError.value = null
             startSelfAuthorizedEmailObserver(user)
             resolveAndApplyFirebaseUserRole(user)
         } else {
-            _selfAuthorizedEmailRecord.value = null
-            _cloudDirectoryChecked.value = false
+            resetSelfDirectoryObservations()
             _matchedEmployeeForCloudEmail.value = null
             _isCloudEmailVerifiedForSync.value = false
-            if (!isFirebaseCloudSyncAllowed()) {
-                _isFirestoreConnected.value = false
-            }
+            stopRepositorySnapshotCollectors()
+            firestoreSyncManager.stopOperationalListeners()
+            firestoreSyncManager.clearTelemetryOnSignOut()
+            firestoreCashClosingRepository.stopObserving()
+            _isFirestoreConnected.value = false
             _firebaseAuthRoleState.value = FirebaseAuthRoleResolver.resolveRole(null, null, null)
         }
     }
@@ -1770,6 +2453,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { Firebase.auth.currentUser }.getOrNull()
         } else null
         _isFirebaseCloudSignedIn.value = user != null
+        _isFirebaseAccountEmailVerified.value = user?.isEmailVerified == true
         _firebaseUserEmail.value = user?.email.orEmpty()
         _isCloudSignInInProgress.value = false
         if (user == null) return
@@ -1779,11 +2463,50 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         resolveAndApplyFirebaseUserRole(user)
 
         viewModelScope.launch {
-            // Allow self authorized_emails observer a brief moment to resolve
-            delay(350L)
+            if (!user.isEmailVerified) {
+                if (showFeedback) {
+                    _uiMessage.value = UiMessage.Error(
+                        "Google account '${user.email.orEmpty()}' does not have a verified email. Cloud Firestore sync blocked."
+                    )
+                }
+                return@launch
+            }
+            if (!_cloudDirectoryChecked.value && networkMonitor.isNetworkOnline.value) {
+                val dual = firestoreSyncManager.fetchSelfDirectoryRecordsFromServer(user.email.orEmpty())
+                _selfAuthorizedEmailObs.value = dual.authorizedEmail.record
+                _selfUserProfileObs.value = dual.userProfile.record
+                _selfAuthorizedEmailDone.value = true
+                _selfUserProfileDone.value = true
+                _selfAuthorizedEmailError.value = dual.authorizedEmail.error?.let { it to dual.authorizedEmail.errorCode }
+                _selfUserProfileError.value = dual.userProfile.error?.let { it to dual.userProfile.errorCode }
+                val merged = FirebaseAuthRoleResolver.mergeDirectoryRecords(
+                    dual.authorizedEmail.record,
+                    dual.userProfile.record
+                )
+                _selfAuthorizedEmailRecord.value = merged
+                _cloudDirectoryChecked.value = true
+                val claims = runCatching { user.getIdToken(false).await().claims }.getOrDefault(emptyMap())
+                val knownUsersList = allUsers.value.ifEmpty { com.example.data.local.getFranchiseUsers() }
+                val resolvedNow = FirebaseAuthRoleResolver.resolveRole(
+                    uid = user.uid,
+                    email = user.email,
+                    displayName = user.displayName,
+                    customClaims = claims,
+                    workspaceAdminEmail = _googleSheetsWorkbook.value?.connectedEmail
+                        ?: firestoreSyncManager.fetchGoogleSheetsConfigOnce()?.connectedEmail,
+                    persistedRole = firebaseRoleStore.getSavedRole(user.uid, user.email),
+                    persistedUserId = firebaseRoleStore.getSavedMatchedUserId(user.uid),
+                    knownUsers = knownUsersList,
+                    authorizedEmailRecord = merged,
+                    cloudDirectoryChecked = true,
+                    isEmailVerified = user.isEmailVerified
+                )
+                _firebaseAuthRoleState.value = resolvedNow
+            }
             val role = _firebaseAuthRoleState.value.role
-            val canRunOperationalSync = role != FirebaseAuthenticatedRole.UNREGISTERED_EMAIL ||
-                _activeAdminSession.value != null
+            val canRunOperationalSync = role == FirebaseAuthenticatedRole.ADMIN ||
+                role == FirebaseAuthenticatedRole.EMPLOYEE ||
+                role == FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN
 
             if (!canRunOperationalSync) {
                 if (showFeedback) {
@@ -1799,7 +2522,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val outboxResult = syncPendingOutboxWithFirestoreInternal()
             val pushedOrders = flushLocalOrdersToFirestoreInternal()
             refetchProductCacheAuthoritative()
-            runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+            runCatching { firestoreSyncManager.runServerReadWriteProbe(user.email.orEmpty(), role.name) }
             _isFirestoreConnected.value = firestoreSyncManager.isConnected
             _adminLiveOrderAlertState.value = _adminLiveOrderAlertState.value.copy(
                 isOrdersListenerActive = firestoreSyncManager.isOrdersListening
@@ -1831,8 +2554,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
             val allProds = withContext(Dispatchers.IO) { repository.getAllProductsSnapshot() }
             val allCats = withContext(Dispatchers.IO) { repository.getAllCategoriesList() }
-            if (!isFirebaseConfigured()) {
-                _uiMessage.value = UiMessage.Info("Verified all ${allProds.size} CSV inventory items locally (Firestore offline).")
+            if (!isFirebaseCloudSyncAllowed()) {
+                _uiMessage.value = UiMessage.Info("Verified all ${allProds.size} CSV inventory items locally (Sign in with authorized Google account for Cloud Firestore).")
                 return@launch
             }
             val prodRes = firestoreSyncManager.syncCatalogReplacementToFirestore(allProds)
@@ -2083,7 +2806,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 _lastRealtimePing.value = System.currentTimeMillis()
-                if (isFirebaseConfigured()) {
+                if (isFirebaseCloudSyncAllowed()) {
                     val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
                     LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
                     if (!_liveSnapshotStatus.value.productsLive) {
@@ -2097,6 +2820,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     _isFirestoreConnected.value = firestoreSyncManager.isConnected
                     refetchProductCacheAuthoritative()
+                } else {
+                    _isFirestoreConnected.value = false
                 }
                 syncOrdersWithGoogleSheetSilentlyIfReady()
             } catch (e: Exception) {
@@ -2133,8 +2858,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     _currentUser.value = admin
                     _isLoggedIn.value = true
                     persistAuthenticatedSession(admin)
-                    if (isFirebaseConfigured()) {
+                    if (isFirebaseCloudSyncAllowed()) {
                         startCloudRealtimeSyncChannels()
+                    } else {
+                        _isFirestoreConnected.value = false
                     }
                     _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
                     onSuccess(admin)
@@ -2169,8 +2896,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     _currentUser.value = staff
                     _isLoggedIn.value = true
                     persistAuthenticatedSession(staff)
-                    if (isFirebaseConfigured()) {
+                    if (isFirebaseCloudSyncAllowed()) {
                         startCloudRealtimeSyncChannels()
+                    } else {
+                        _isFirestoreConnected.value = false
                     }
                     _uiMessage.value = UiMessage.Success("Welcome, ${staff.name} (${staff.route})")
                     onSuccess(staff)
@@ -3197,7 +3926,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             if (result.isSuccess) {
                 val outboxKey = result.getOrThrow()
                 markDriveDirtyAndScheduleAutoBackup()
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = UiMessage.Success(
                     if (firebaseReady) "VJ selling price updated to ₹$newPrice • Syncing live..."
                     else "VJ selling price updated to ₹$newPrice (Saved offline)"
@@ -3245,7 +3974,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 if (prod != null) {
                     stockMonitoringService.onRemoteProductStockChanged(productId, prod.stockQty, _isFirestoreConnected.value)
                 }
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 val signedQty = if (quantity >= 0) "+$quantity" else "$quantity"
                 _uiMessage.value = UiMessage.Success(
                     if (firebaseReady && prod != null) "Stock $signedQty crates updated (${prod.stockQty} live) • Syncing..."
@@ -3517,7 +4246,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         stockMonitoringService.onRemoteProductStockChanged(pId, localUpdated.stockQty, _isFirestoreConnected.value)
                     }
                 }
-                if (!isFirebaseConfigured()) {
+                if (!isFirebaseCloudSyncAllowed()) {
                     _inwardSyncState.value = SupplierInwardSyncState.SavedLocallyPendingAuth(
                         invoiceNumber = inv.invoiceNumber,
                         totalCrates = inv.totalCratesOrUnits,
@@ -3606,6 +4335,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = repository.addSupplier(newSupplier, admin)
             if (result.isSuccess) {
+                launch { syncPendingOutboxWithFirestoreInternal() }
                 _uiMessage.value = UiMessage.Success("Supplier '${newSupplier.name}' registered with initial credit ₹$initialCredit")
             } else {
                 _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to add supplier")
@@ -3627,6 +4357,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = repository.recordSupplierPayment(supplierId, amount, paymentMode, reference, admin)
             if (result.isSuccess) {
+                launch { syncPendingOutboxWithFirestoreInternal() }
                 _uiMessage.value = UiMessage.Success("Supplier payment of ₹$amount recorded! Outstanding credit updated.")
             } else {
                 _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to record payment")
@@ -3643,6 +4374,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = repository.updateSupplierCreditBalance(supplierId, newBalance, admin)
             if (result.isSuccess) {
+                launch { syncPendingOutboxWithFirestoreInternal() }
                 _uiMessage.value = UiMessage.Success("Supplier credit balance updated to ₹$newBalance")
             } else {
                 _uiMessage.value = UiMessage.Error(result.exceptionOrNull()?.message ?: "Failed to update credit balance")
@@ -4077,7 +4809,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = if (firebaseReady) {
                     UiMessage.Success("Updated locally • Syncing live to devices...")
                 } else {
@@ -4207,7 +4939,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 markDriveDirtyAndScheduleAutoBackup()
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = if (firebaseReady) {
                     UiMessage.Success("${savedEntries.size} update(s) saved • Syncing live...")
                 } else {
@@ -4367,7 +5099,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.createProductWithOutbox(draft, admin)
             result.onSuccess { (savedProduct, outboxKey) ->
                 markDriveDirtyAndScheduleAutoBackup()
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = UiMessage.Success(
                     if (firebaseReady) "Added '${savedProduct.name}' • Syncing to cloud..."
                     else "Added '${savedProduct.name}' locally."
@@ -4443,7 +5175,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             result.onSuccess { (savedProduct, outboxKey) ->
                 markDriveDirtyAndScheduleAutoBackup()
                 stockMonitoringService.onRemoteProductStockChanged(productId, savedProduct.stockQty, _isFirestoreConnected.value)
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = UiMessage.Success(
                     if (firebaseReady) "Updated '${savedProduct.name}' • Syncing live..."
                     else "Updated '${savedProduct.name}' locally."
@@ -4502,7 +5234,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 if (curCart.any { it.product.id == productId }) {
                     _cartItems.value = curCart.filterNot { it.product.id == productId }
                 }
-                val firebaseReady = isFirebaseConfigured()
+                val firebaseReady = isFirebaseCloudSyncAllowed()
                 _uiMessage.value = UiMessage.Success(
                     if (firebaseReady) "Product removed • Syncing across devices..."
                     else "Product removed locally."
@@ -5189,6 +5921,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     // GOOGLE SHEETS LIVE SYNC & ADMIN STATUS ROUND-TRIP
     // ==========================================
 
+    /**
+     * Connects Google Sheets strictly independently of Google Drive.
+     * A Sheets failure NEVER modifies `_googleDriveState` or `_isDriveWorking`.
+     */
     fun connectGoogleSheetsWithToken(
         accessToken: String,
         connectedEmail: String = "",
@@ -5196,38 +5932,28 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             _isSheetSyncing.value = true
-            _isDriveWorking.value = true
             _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Connecting
-            _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Connecting
             try {
-                com.example.data.sheets.GoogleSheetsOAuthHelper.cacheToken(
+                com.example.data.sheets.GoogleSheetsOAuthHelper.cacheSheetsToken(
                     accessToken,
-                    com.example.data.sheets.GoogleSheetsConfig.ALL_WORKSPACE_SCOPES
+                    com.example.data.sheets.GoogleSheetsConfig.SHEETS_ONLY_SCOPES
                 )
-                val resolvedEmail = connectedEmail.ifBlank {
-                    googleDriveBackupRepository.verifyDriveAccount(
-                        context = getApplication(),
-                        explicitAccessToken = accessToken
-                    ).getOrNull()?.emailAddress.orEmpty()
-                }
                 val existingSharedWorkbook = _googleSheetsWorkbook.value
                     ?: firestoreSyncManager.fetchGoogleSheetsConfigOnce()
                 val ensureRes = googleSheetsSyncRepository.ensureWorkbookConfigured(
                     accessToken = accessToken,
-                    connectedEmail = resolvedEmail,
+                    connectedEmail = connectedEmail,
                     existingConfig = existingSharedWorkbook
                 )
                 if (ensureRes.isFailure) {
                     val err = ensureRes.exceptionOrNull() ?: IllegalStateException("Failed to create Google Sheet")
                     _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
-                        message = err.localizedMessage ?: "Google Sheets setup failed",
+                        message = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                            err.localizedMessage ?: "Google Sheets setup failed"
+                        ),
                         workbook = _googleSheetsWorkbook.value
                     )
-                    _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
-                        message = err.localizedMessage ?: "Google Workspace setup failed",
-                        folder = googleDriveBackupRepository.getSavedFolder()
-                    )
-                    _uiMessage.value = UiMessage.Error("Google Workspace setup failed: ${err.localizedMessage}")
+                    _uiMessage.value = UiMessage.Error("Google Sheets setup failed: ${err.localizedMessage}")
                     onComplete(Result.failure(err))
                     return@launch
                 }
@@ -5235,19 +5961,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 val workbook = ensureRes.getOrThrow()
                 _googleSheetsWorkbook.value = workbook
 
-                // Provision unified "VJ Agency Backups" folder on Google Drive using the same OAuth grant
-                val existingFolder = googleDriveBackupRepository.getSavedFolder()
-                    ?: firestoreSyncManager.fetchDriveFolderConfigOnce()
-                val folderRes = googleDriveBackupRepository.ensureBackupFolder(
-                    accessToken = accessToken,
-                    connectedEmail = resolvedEmail,
-                    existingFolder = existingFolder
-                )
-                val ensuredFolder = folderRes.getOrNull()
-
                 firestoreSyncManager.saveGoogleSheetsConfig(
                     config = workbook,
-                    driveFolder = ensuredFolder,
+                    driveFolder = googleDriveBackupRepository.getSavedFolder(),
                     appVersion = com.example.BuildConfig.VERSION_NAME
                 )
                 firestoreSyncManager.logSyncEvent(
@@ -5261,39 +5977,119 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 val syncRes = syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = accessToken, silent = true)
                 val latestWb = syncRes.getOrNull()?.workbook ?: _googleSheetsWorkbook.value ?: workbook
 
-                val driveMsg = if (ensuredFolder != null) {
-                    val backupRes = performFullBackupInternal(
-                        explicitAccessToken = accessToken,
-                        connectedEmail = resolvedEmail,
-                        silent = true,
-                        fallbackWorkbook = latestWb
+                if (syncRes.isSuccess) {
+                    _uiMessage.value = UiMessage.Success(
+                        "Google Sheets live! '${latestWb.spreadsheetTitle}' (${latestWb.syncedOrderCount} orders)"
                     )
+                    onComplete(Result.success(latestWb))
+                } else {
+                    val syncErr = syncRes.exceptionOrNull() ?: IllegalStateException("Google Sheets verification failed")
+                    onComplete(Result.failure(syncErr))
+                }
+            } catch (e: Exception) {
+                val safeMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                    e.localizedMessage ?: "Google Sheets connection error"
+                )
+                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
+                    message = safeMsg,
+                    workbook = _googleSheetsWorkbook.value
+                )
+                _uiMessage.value = UiMessage.Error("Google Sheets error: $safeMsg")
+                onComplete(Result.failure(e))
+            } finally {
+                _isSheetSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * Connects Google Drive Backup strictly independently of Google Sheets.
+     * A Drive failure NEVER modifies `_googleSheetsState` or `_isSheetSyncing`.
+     */
+    fun connectGoogleDriveWithToken(
+        accessToken: String,
+        connectedEmail: String = "",
+        onComplete: (Result<com.example.data.drive.DriveFolderInfo>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isDriveWorking.value = true
+            _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Connecting
+            try {
+                com.example.data.sheets.GoogleSheetsOAuthHelper.cacheDriveToken(
+                    accessToken,
+                    com.example.data.drive.GoogleDriveConfig.ALL_DRIVE_SCOPES
+                )
+                val accountRes = googleDriveBackupRepository.verifyDriveAccount(
+                    context = getApplication(),
+                    explicitAccessToken = accessToken
+                )
+                if (accountRes.isFailure) {
+                    val err = accountRes.exceptionOrNull() ?: IllegalStateException("Google Drive account verification failed")
+                    val safeMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                        err.localizedMessage ?: "Google Drive verification failed"
+                    )
+                    _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                        message = safeMsg,
+                        folder = googleDriveBackupRepository.getSavedFolder()
+                    )
+                    _uiMessage.value = UiMessage.Error("Google Drive error: $safeMsg")
+                    onComplete(Result.failure(err))
+                    return@launch
+                }
+
+                val resolvedEmail = connectedEmail.ifBlank { accountRes.getOrNull()?.emailAddress.orEmpty() }
+                val existingFolder = googleDriveBackupRepository.getSavedFolder()
+                    ?: firestoreSyncManager.fetchDriveFolderConfigOnce()
+                val folderRes = googleDriveBackupRepository.ensureBackupFolder(
+                    accessToken = accessToken,
+                    connectedEmail = resolvedEmail,
+                    existingFolder = existingFolder
+                )
+                if (folderRes.isFailure) {
+                    val err = folderRes.exceptionOrNull() ?: IllegalStateException("Google Drive backup folder setup failed")
+                    val safeMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                        err.localizedMessage ?: "Google Drive folder setup failed"
+                    )
+                    _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
+                        message = safeMsg,
+                        folder = googleDriveBackupRepository.getSavedFolder()
+                    )
+                    _uiMessage.value = UiMessage.Error("Google Drive error: $safeMsg")
+                    onComplete(Result.failure(err))
+                    return@launch
+                }
+
+                val ensuredFolder = folderRes.getOrThrow()
+                val backupRes = performFullBackupInternal(
+                    explicitAccessToken = accessToken,
+                    connectedEmail = resolvedEmail,
+                    silent = true,
+                    fallbackWorkbook = _googleSheetsWorkbook.value
+                )
+                if (backupRes.isSuccess) {
                     refreshDriveBackupsListInternal(explicitAccessToken = accessToken)
                     if (_autoBackupEnabled.value) {
                         com.example.data.drive.GoogleDriveAutoBackupWorker.schedulePeriodicBackup(getApplication())
                     }
-                    backupRes.getOrNull()?.let { " & Drive backup (${it.recordCount} records)" } ?: " & Drive folder linked"
+                    _uiMessage.value = UiMessage.Success(
+                        "Google Drive live! '${ensuredFolder.folderName}' backed up (${backupRes.getOrNull()?.recordCount ?: 0} records)"
+                    )
+                    onComplete(Result.success(ensuredFolder))
                 } else {
-                    ""
+                    val bErr = backupRes.exceptionOrNull() ?: IllegalStateException("Google Drive backup failed")
+                    onComplete(Result.failure(bErr))
                 }
-
-                _uiMessage.value = UiMessage.Success(
-                    "Google Workspace live! '${latestWb.spreadsheetTitle}' (${latestWb.syncedOrderCount} orders)$driveMsg"
-                )
-                onComplete(Result.success(latestWb))
             } catch (e: Exception) {
-                _googleSheetsState.value = com.example.data.sheets.GoogleSheetsConnectionState.Error(
-                    message = e.localizedMessage ?: "Google Workspace connection error",
-                    workbook = _googleSheetsWorkbook.value
+                val safeMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(
+                    e.localizedMessage ?: "Google Drive connection error"
                 )
                 _googleDriveState.value = com.example.data.drive.GoogleDriveBackupState.Error(
-                    message = e.localizedMessage ?: "Google Drive connection error",
+                    message = safeMsg,
                     folder = googleDriveBackupRepository.getSavedFolder()
                 )
-                _uiMessage.value = UiMessage.Error("Google Workspace error: ${e.localizedMessage}")
+                _uiMessage.value = UiMessage.Error("Google Drive error: $safeMsg")
                 onComplete(Result.failure(e))
             } finally {
-                _isSheetSyncing.value = false
                 _isDriveWorking.value = false
             }
         }
@@ -5333,7 +6129,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncOrdersWithGoogleSheetSilentlyIfReady() {
         val webhookUrl = _sheetWebhookUrl.value.trim()
-        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull()
         if ((webhookUrl.isBlank() && cachedToken.isNullOrBlank()) || _isSheetSyncing.value) return
         viewModelScope.launch {
             syncOrdersWithGoogleSheetNowInternal(explicitAccessToken = cachedToken, silent = true)
@@ -5346,7 +6142,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         isStatusUpdate: Boolean
     ) {
         val webhookUrl = _sheetWebhookUrl.value.trim()
-        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+        val cachedToken = com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull()
         if (webhookUrl.isBlank() && (cachedToken.isNullOrBlank() || _googleSheetsWorkbook.value == null)) return
         val route = repository.getShopById(remoteOrder.shopId)?.route ?: "Assigned Beat"
         val itemsToWrite = if (remoteItems.isNotEmpty()) remoteItems else repository.getOrderItems(remoteOrder.id)
@@ -5424,8 +6220,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         silent: Boolean = false
     ): Result<com.example.data.sheets.GoogleSheetsSyncSummary> {
         val webhookUrl = _sheetWebhookUrl.value.trim()
+            .takeUnless { it.equals(com.example.data.sheets.GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true) }
+            .orEmpty()
         val token = explicitAccessToken?.takeIf { it.isNotBlank() }
-            ?: com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull()
+            ?: com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull()
 
         if (webhookUrl.isNotBlank() && token.isNullOrBlank()) {
             _isSheetSyncing.value = true
@@ -5482,7 +6280,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         lastSyncAt = System.currentTimeMillis(),
                         latencyMs = latency
                     )
-                    if (isFirebaseConfigured()) {
+                    if (isFirebaseCloudSyncAllowed()) {
                         firestoreSyncManager.saveGoogleSheetsConfig(updatedWb)
                     }
                     firestoreSyncManager.logSyncEvent(
@@ -5711,7 +6509,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         sheetMsg = " & Sheet Webhook"
                     }
                 } else if (_googleSheetsWorkbook.value != null &&
-                    !com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedTokenOrNull().isNullOrBlank()
+                    !com.example.data.sheets.GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull().isNullOrBlank()
                 ) {
                     val items = repository.getOrderItems(order.id)
                     val route = repository.getShopById(order.shopId)?.route ?: "Assigned Beat"
@@ -6092,7 +6890,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 repository.updateProductCategory(productId, cleanCategory)
                 val updatedProduct = product.copy(category = cleanCategory, updatedAt = System.currentTimeMillis())
-                if (isFirebaseConfigured()) {
+                if (isFirebaseCloudSyncAllowed()) {
                     launch(Dispatchers.IO) {
                         firestoreSyncManager.updateProductCategoryInFirestore(updatedProduct, cleanCategory)
                     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.data.model.DailyClosingEntity
 import com.example.data.model.OrderEntity
+import com.example.data.service.CloudSyncTelemetryStore
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
@@ -133,6 +134,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
     private val localCachedExpenses = mutableListOf<DailyExpenseRecord>()
     private var lastFirestoreError: String? = null
     private var hasReceivedAnySnapshot: Boolean = false
+    private var hasServerConfirmedSnapshot: Boolean = false
 
     fun updateLocalFallback(
         orders: List<OrderEntity>,
@@ -146,14 +148,23 @@ class FirestoreCashClosingRepository(private val context: Context) {
     private fun isFirebaseInitialized(): Boolean =
         runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
 
-    private fun optionalUid(): String =
-        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
+    private fun hasVerifiedAuth(): Boolean = hasVerifiedSignedInUser(context)
+
+    private fun requireVerifiedUid(): String? {
+        if (!hasVerifiedAuth()) return null
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 
     fun startObserving() {
         stopObserving()
-        if (!isFirebaseInitialized()) {
+        if (!isFirebaseInitialized() || !hasVerifiedAuth()) {
             lastFirestoreError = null
             hasReceivedAnySnapshot = false
+            hasServerConfirmedSnapshot = false
+            remoteOrders = emptyList()
+            remotePayments = emptyList()
+            remoteExpenses = emptyList()
+            remoteClosings = emptyList()
             recomputeSummaryState()
             return
         }
@@ -199,6 +210,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 }
                 if (snapshot != null) {
                     hasReceivedAnySnapshot = true
+                    if (!snapshot.metadata.isFromCache) {
+                        hasServerConfirmedSnapshot = true
+                        CloudSyncTelemetryStore.markServerRead(true)
+                    }
                     lastFirestoreError = null
                     remoteOrders = snapshot.documents.mapNotNull { doc -> parseOrderSale(doc) }
                     recomputeSummaryState()
@@ -213,6 +228,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 }
                 if (snapshot != null) {
                     hasReceivedAnySnapshot = true
+                    if (!snapshot.metadata.isFromCache) {
+                        hasServerConfirmedSnapshot = true
+                        CloudSyncTelemetryStore.markServerRead(true)
+                    }
                     lastFirestoreError = null
                     remotePayments = snapshot.documents.mapNotNull { doc -> parsePaymentSale(doc) }
                     recomputeSummaryState()
@@ -227,6 +246,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 }
                 if (snapshot != null) {
                     hasReceivedAnySnapshot = true
+                    if (!snapshot.metadata.isFromCache) {
+                        hasServerConfirmedSnapshot = true
+                        CloudSyncTelemetryStore.markServerRead(true)
+                    }
                     lastFirestoreError = null
                     remoteExpenses = snapshot.documents.mapNotNull { doc -> parseExpense(doc) }
                     recomputeSummaryState()
@@ -241,6 +264,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 }
                 if (snapshot != null) {
                     hasReceivedAnySnapshot = true
+                    if (!snapshot.metadata.isFromCache) {
+                        hasServerConfirmedSnapshot = true
+                        CloudSyncTelemetryStore.markServerRead(true)
+                    }
                     lastFirestoreError = null
                     val parsed = snapshot.documents.mapNotNull { doc -> parseClosing(doc) }
                     remoteClosings = parsed
@@ -285,7 +312,9 @@ class FirestoreCashClosingRepository(private val context: Context) {
     }
 
     suspend fun refreshOnce(): Result<List<DailyCashClosingSummary>> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
+        if (!isFirebaseInitialized() || !hasVerifiedAuth()) {
+            hasReceivedAnySnapshot = false
+            hasServerConfirmedSnapshot = false
             recomputeSummaryState()
             val summaries = buildMergedSummaries()
             return@withContext Result.success(summaries)
@@ -322,6 +351,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
             remoteExpenses = expensesSnap.documents.mapNotNull { parseExpense(it) }
             remoteClosings = closingsSnap.documents.mapNotNull { parseClosing(it) }
             hasReceivedAnySnapshot = true
+            if (!ordersSnap.metadata.isFromCache || !closingsSnap.metadata.isFromCache) {
+                hasServerConfirmedSnapshot = true
+                CloudSyncTelemetryStore.markServerRead(true)
+            }
             lastFirestoreError = null
             recomputeSummaryState()
             Result.success(buildMergedSummaries())
@@ -362,7 +395,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
         val expenseId = "EXP-${dateStr.replace("-", "")}-${UUID.randomUUID().toString().take(6).uppercase(Locale.US)}"
         val path = "expenses/$expenseId"
         val firebaseReady = isFirebaseInitialized()
-        val uid = optionalUid()
+        val uid = requireVerifiedUid()
 
         val record = DailyExpenseRecord(
             id = expenseId,
@@ -375,7 +408,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
             paymentMode = cleanMode,
             notes = notes.trim(),
             createdAtMillis = now,
-            syncedToFirestore = firebaseReady
+            syncedToFirestore = false
         )
 
         // Store locally immediately so UI reflects the expense even offline
@@ -383,8 +416,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
         localCachedExpenses.add(record)
         recomputeSummaryState()
 
-        if (!firebaseReady) {
-            return@withContext Result.success(record)
+        if (!firebaseReady || uid == null) {
+            return@withContext Result.failure(
+                IllegalStateException("Google Sign-In required to sync expenses to Cloud Firestore")
+            )
         }
 
         return@withContext try {
@@ -410,6 +445,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 payload["notes"] = notes.trim().take(400)
             }
             db.document(path).set(payload, SetOptions.merge()).await()
+            CloudSyncTelemetryStore.markServerWrite()
             val synced = record.copy(syncedToFirestore = true)
             localCachedExpenses.removeAll { it.id == expenseId }
             localCachedExpenses.add(synced)
@@ -419,6 +455,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            CloudSyncTelemetryStore.markListenerError(
+                e.localizedMessage ?: "Failed writing expense",
+                extractFirestoreErrorCode(e)
+            )
             Result.failure(e)
         }
     }
@@ -427,10 +467,10 @@ class FirestoreCashClosingRepository(private val context: Context) {
         closing: DailyClosingEntity,
         route: String = activeScopedRoute
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.success(Unit)
-        }
-        val uid = optionalUid()
+        val uid = requireVerifiedUid()
+            ?: return@withContext Result.failure(
+                IllegalStateException("Google Sign-In required to sync daily closing to Cloud Firestore")
+            )
 
         val cleanRoute = route.trim()
         val path = "daily_closings/${closing.id}"
@@ -496,11 +536,16 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 }
                 docRef.set(payload, SetOptions.merge()).await()
             }
+            CloudSyncTelemetryStore.markServerWrite()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            CloudSyncTelemetryStore.markListenerError(
+                e.localizedMessage ?: "Failed syncing daily closing",
+                extractFirestoreErrorCode(e)
+            )
             Result.failure(e)
         }
     }
@@ -508,11 +553,14 @@ class FirestoreCashClosingRepository(private val context: Context) {
     private fun handleListenerError(error: FirebaseFirestoreException, collection: String) {
         handleFirestoreError(error, OperationType.LIST, collection)
         Log.w(tag, "Firestore listener error on '$collection': ${error.message}")
-        lastFirestoreError = when (error.code) {
+        val errCode = extractFirestoreErrorCode(error)
+        val formatted = when (error.code) {
             FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                "Firestore cloud access restricted; using local Room & webhook sync."
+                "PERMISSION_DENIED on $collection: check Firestore rules and account authorization."
             else -> error.localizedMessage ?: "Firestore sync error on $collection"
         }
+        lastFirestoreError = formatted
+        CloudSyncTelemetryStore.markListenerError(formatted, errCode)
         recomputeSummaryState()
     }
 
@@ -553,7 +601,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
     }
 
     private fun recomputeSummaryState() {
-        val firebaseReady = isFirebaseInitialized()
+        val signedInVerified = isFirebaseInitialized() && hasVerifiedAuth()
         val summaries = buildMergedSummaries()
         val totalSales = summaries.sumOf { it.totalSales }
         val totalExpenses = summaries.sumOf { it.totalExpenses }
@@ -564,7 +612,7 @@ class FirestoreCashClosingRepository(private val context: Context) {
             CashClosingSummaryUiState.Error(
                 message = err,
                 fallbackSummaries = summaries,
-                isGoogleSignedIn = firebaseReady
+                isGoogleSignedIn = signedInVerified
             )
         } else {
             CashClosingSummaryUiState.Success(
@@ -572,8 +620,8 @@ class FirestoreCashClosingRepository(private val context: Context) {
                 totalAggregateSales = totalSales,
                 totalAggregateExpenses = totalExpenses,
                 totalNetCash = totalNetCash,
-                isFirestoreLive = firebaseReady && hasReceivedAnySnapshot,
-                isGoogleSignedIn = firebaseReady,
+                isFirestoreLive = signedInVerified && hasServerConfirmedSnapshot,
+                isGoogleSignedIn = signedInVerified,
                 lastSyncedAt = System.currentTimeMillis()
             )
         }

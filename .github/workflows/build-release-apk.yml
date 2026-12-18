@@ -32,42 +32,36 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
-            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. Using offline placeholder (project_id: vj-agency-offline) — Cloud Firestore sync and Google Sign-In will NOT work with this build."
-            PKG=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-            [ -z "$PKG" ] && PKG="com.aistudio.ganonoraagency.gvordx"
-            cat <<EOF > app/google-services.json
-          {
-            "project_info": {
-              "project_number": "123456789012",
-              "project_id": "vj-agency-offline",
-              "storage_bucket": "vj-agency-offline.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:123456789012:android:1111111111111111",
-                  "android_client_info": {
-                    "package_name": "$PKG"
-                  }
-                },
-                "oauth_client": [
-                  {
-                    "client_id": "123456789012-offline.apps.googleusercontent.com",
-                    "client_type": 3
-                  }
-                ],
-                "api_key": [
-                  {
-                    "current_key": "AIzaSyOfflineBuildPlaceholderKey"
-                  }
-                ]
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
+            echo "::error::GOOGLE_SERVICES_JSON secret is not set and app/google-services.json is missing. Refusing to build a release APK without a real Firebase configuration."
+            exit 1
           fi
-          python3 -c "import json;json.load(open('app/google-services.json'))"
+          python3 -c '
+import json, sys
+data = json.load(open("app/google-services.json"))
+project_id = (data.get("project_info") or {}).get("project_id", "").strip()
+clients = data.get("client") or []
+pkgs = [((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") for c in clients]
+if project_id != "gen-lang-client-0123639539":
+    print("::error::app/google-services.json project_id mismatch:", project_id)
+    sys.exit(1)
+matching_clients = [
+    c for c in clients
+    if ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") == "com.aistudio.ganonoraagency.gvordx"
+]
+if not matching_clients:
+    print("::error::app/google-services.json does not contain package com.aistudio.ganonoraagency.gvordx:", pkgs)
+    sys.exit(1)
+client_info = matching_clients[0].get("client_info") or {}
+app_id = (client_info.get("mobilesdk_app_id") or "").strip()
+if app_id != "1:90704320883:android:791cff898b62e0cd560d06":
+    print("::error::app/google-services.json mobilesdk_app_id mismatch:", app_id)
+    sys.exit(1)
+oauth_clients = matching_clients[0].get("oauth_client") or []
+if not any(c.get("client_type") == 3 and (c.get("client_id") or "").strip() for c in oauth_clients):
+    print("::error::app/google-services.json missing Web OAuth client (client_type 3)")
+    sys.exit(1)
+print("Validated Firebase project_id:", project_id, "app_id:", app_id, "packages:", pkgs)
+'
 
       - name: Ensure Debug Keystore
         run: |

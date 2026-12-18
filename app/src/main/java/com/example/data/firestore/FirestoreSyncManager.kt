@@ -2,10 +2,13 @@ package com.example.data.firestore
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.example.data.model.ArokyaCategoryEntity
 import com.example.data.model.ArokyaPurchaseInvoiceEntity
 import com.example.data.model.ArokyaPurchaseItemEntity
+import com.example.data.model.ArokyaSupplierEntity
 import com.example.data.model.CashCollectionEntity
+import com.example.data.model.CustomerOrderEntity
 import com.example.data.model.OrderEntity
 import com.example.data.model.OrderItemEntity
 import com.example.data.model.ProductEntity
@@ -18,6 +21,8 @@ import com.example.data.model.VanDispatchEntity
 import com.example.data.model.VanDispatchItemEntity
 import com.example.data.model.VanInventoryEntity
 import com.example.data.repository.PurchaseCartItem
+import com.example.data.service.CloudSyncTelemetryStore
+import com.example.data.service.CloudTelemetrySnapshot
 import com.example.data.sheets.GoogleSheetsConfig
 import com.example.data.sheets.GoogleSheetsWorkbookConfig
 import com.example.ui.auth.AuthorizedEmailRecord
@@ -93,6 +98,29 @@ data class StaffDirectoryRecord(
     val isActive: Boolean = true
 )
 
+data class CloudServerProbeResult(
+    val readOk: Boolean,
+    val writeOk: Boolean,
+    val latencyMs: Long,
+    val errorMessage: String? = null,
+    val errorCode: String? = null
+) {
+    val isFullyVerified: Boolean
+        get() = readOk && writeOk
+}
+
+data class DirectoryDocObservation(
+    val docExists: Boolean = false,
+    val record: AuthorizedEmailRecord? = null,
+    val error: String? = null,
+    val errorCode: String? = null
+)
+
+data class DualDirectoryFetchResult(
+    val authorizedEmail: DirectoryDocObservation = DirectoryDocObservation(),
+    val userProfile: DirectoryDocObservation = DirectoryDocObservation()
+)
+
 internal fun extractMapList(raw: Any?): List<Map<String, Any?>> {
     val list = raw as? List<*> ?: return emptyList()
     return list.mapNotNull { entry ->
@@ -125,8 +153,23 @@ class FirestoreSyncManager(private val context: Context) {
     private fun isFirebaseInitialized(): Boolean =
         runCatching { com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
 
-    private fun optionalOwnerUid(): String =
-        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() } ?: "device-local"
+    @VisibleForTesting
+    internal var cloudAuthVerifierOverride: (() -> String?)? = null
+
+    private fun requireAuthenticatedUid(): String? {
+        cloudAuthVerifierOverride?.let { overrideFn ->
+            return overrideFn()?.takeIf { it.isNotBlank() }
+        }
+        if (!isFirebaseInitialized()) return null
+        if (isPlaceholderGoogleServices(context)) return null
+        return runCatching {
+            val user = Firebase.auth.currentUser ?: return@runCatching null
+            if (!user.isEmailVerified) return@runCatching null
+            user.uid.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun hasVerifiedAuth(): Boolean = requireAuthenticatedUid() != null
 
     val databaseId: String get() = "(default)"
 
@@ -152,6 +195,8 @@ class FirestoreSyncManager(private val context: Context) {
     private var vanInventoryListenerReg: ListenerRegistration? = null
     private var replacementsListenerReg: ListenerRegistration? = null
     private var categoriesListenerReg: ListenerRegistration? = null
+    private var suppliersListenerReg: ListenerRegistration? = null
+    private var customerOrdersListenerReg: ListenerRegistration? = null
     private var agencyConfigListenerReg: ListenerRegistration? = null
     private var staffDirectoryListenerReg: ListenerRegistration? = null
     private var selfAuthorizedEmailListenerReg: ListenerRegistration? = null
@@ -165,6 +210,29 @@ class FirestoreSyncManager(private val context: Context) {
     @Volatile var activeSyncScopeKey: String = ""
         private set
 
+    val telemetrySnapshot: StateFlow<CloudTelemetrySnapshot> = CloudSyncTelemetryStore.snapshot
+    val lastServerReadAtMs: StateFlow<Long> = CloudSyncTelemetryStore.lastServerReadAtMs
+    val lastServerWriteAtMs: StateFlow<Long> = CloudSyncTelemetryStore.lastServerWriteAtMs
+    val hasServerConfirmedSnapshot: StateFlow<Boolean> = CloudSyncTelemetryStore.hasServerConfirmedSnapshot
+    val lastListenerError: StateFlow<String?> = CloudSyncTelemetryStore.lastListenerError
+    val lastListenerErrorCode: StateFlow<String?> = CloudSyncTelemetryStore.lastListenerErrorCode
+    val lastServerPingOk: StateFlow<Boolean> = CloudSyncTelemetryStore.lastServerPingOk
+
+    internal fun markServerRead(isFromServer: Boolean) {
+        CloudSyncTelemetryStore.markServerRead(isFromServer)
+    }
+
+    internal fun markServerWrite() {
+        CloudSyncTelemetryStore.markServerWrite()
+    }
+
+    internal fun markListenerError(message: String?, errorCode: String? = null) {
+        CloudSyncTelemetryStore.markListenerError(
+            message = message,
+            errorCode = errorCode ?: extractErrorCodeFromMessage(message)
+        )
+    }
+
     val isOrdersListening: Boolean get() = ordersListenerReg != null || repoOrdersSnapshotActive
     val isProductsListening: Boolean get() = productsListenerReg != null || repoProductsSnapshotActive
     val isShopsListening: Boolean get() = shopsListenerReg != null || serviceShopsSnapshotActive
@@ -173,6 +241,8 @@ class FirestoreSyncManager(private val context: Context) {
     val isVanListening: Boolean get() = vanDispatchesListenerReg != null && (vanInventoryListenerReg != null || repoVanInventorySnapshotActive)
     val isReplacementsListening: Boolean get() = replacementsListenerReg != null
     val isCategoriesListening: Boolean get() = categoriesListenerReg != null
+    val isSuppliersListening: Boolean get() = suppliersListenerReg != null
+    val isCustomerOrdersListening: Boolean get() = customerOrdersListenerReg != null
     val activeListenerCount: Int
         get() = listOf(
             isOrdersListening,
@@ -184,16 +254,23 @@ class FirestoreSyncManager(private val context: Context) {
             (vanInventoryListenerReg != null || repoVanInventorySnapshotActive),
             replacementsListenerReg != null,
             categoriesListenerReg != null,
-            inwardPurchasesListenerReg != null
+            inwardPurchasesListenerReg != null,
+            suppliersListenerReg != null,
+            customerOrdersListenerReg != null
         ).count { it }
     val areAllCoreListenersActive: Boolean get() = isOrdersListening && isProductsListening && isShopsListening
-    val isConnected: Boolean get() = activeListenerCount > 0
+    val isConnected: Boolean
+        get() = hasVerifiedAuth() &&
+            lastListenerError.value == null &&
+            activeListenerCount > 0 &&
+            (hasServerConfirmedSnapshot.value || lastServerPingOk.value)
 
     /**
      * Explicitly re-enables Firestore's network channel after OS network switches, Doze wakeups,
      * or foreground resumes so duplex snapshot streams and pending writes converge immediately.
      */
     suspend fun ensureNetworkEnabled(): Boolean = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) return@withContext false
         try {
             db.enableNetwork().await()
             true
@@ -205,28 +282,8 @@ class FirestoreSyncManager(private val context: Context) {
         }
     }
 
-    private val _syncLogs = MutableStateFlow<List<SyncLogItem>>(
-        listOf(
-            SyncLogItem(
-                eventType = "SYSTEM_INIT",
-                source = "FIRESTORE_LIVE",
-                details = "Duplex WebSocket channel initialized for Cloud Firestore (default)",
-                latencyMs = 16L,
-                isSuccess = true
-            ),
-            SyncLogItem(
-                eventType = "LEDGER_READY",
-                source = "GOOGLE_SHEETS",
-                details = "Google Sheets Live Orders ledger integration ready for bidirectional sync",
-                latencyMs = 22L,
-                isSuccess = true
-            )
-        )
-    )
-    val syncLogs: StateFlow<List<SyncLogItem>> = _syncLogs.asStateFlow()
-
-    private val _lastPingLatencyMs = MutableStateFlow<Long>(24L)
-    val lastPingLatencyMs: StateFlow<Long> = _lastPingLatencyMs.asStateFlow()
+    val syncLogs: StateFlow<List<SyncLogItem>> = CloudSyncTelemetryStore.syncLogs
+    val lastPingLatencyMs: StateFlow<Long> = CloudSyncTelemetryStore.lastPingLatencyMs
 
     fun logSyncEvent(
         eventType: String,
@@ -235,25 +292,36 @@ class FirestoreSyncManager(private val context: Context) {
         latencyMs: Long,
         isSuccess: Boolean = true
     ) {
-        val item = SyncLogItem(
+        CloudSyncTelemetryStore.logEvent(
             eventType = eventType,
             source = source,
             details = details,
             latencyMs = latencyMs,
             isSuccess = isSuccess
         )
-        _syncLogs.value = (listOf(item) + _syncLogs.value).take(60)
     }
 
     suspend fun measureFirestorePingLatency(): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
+        if (!isFirebaseInitialized() || isPlaceholderGoogleServices(context)) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            _lastPingLatencyMs.value = elapsed
+            CloudSyncTelemetryStore.recordPingResult(ok = false, latencyMs = elapsed)
             logSyncEvent(
                 "PING_TEST",
                 "FIRESTORE_LIVE",
-                "Cloud standby: Firebase not initialized",
+                "Cloud standby: Firebase not configured",
+                elapsed,
+                false
+            )
+            return@withContext elapsed
+        }
+        if (!hasVerifiedAuth()) {
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            CloudSyncTelemetryStore.recordPingResult(ok = false, latencyMs = elapsed)
+            logSyncEvent(
+                "PING_TEST",
+                "FIRESTORE_LIVE",
+                "Cloud standby: Verified Google Sign-In required before Firestore ping",
                 elapsed,
                 false
             )
@@ -265,23 +333,157 @@ class FirestoreSyncManager(private val context: Context) {
                 .get(Source.SERVER)
                 .await()
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(12L)
-            _lastPingLatencyMs.value = elapsed
+            CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = elapsed)
             logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Verified server roundtrip to Cloud Firestore (default)", elapsed, true)
             elapsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(25L)
-            _lastPingLatencyMs.value = elapsed
+            val errCode = extractFirestoreErrorCode(e)
+            val errMsg = e.localizedMessage ?: "Server ping failed"
+            CloudSyncTelemetryStore.recordPingResult(
+                ok = false,
+                latencyMs = elapsed,
+                errorMessage = errMsg,
+                errorCode = errCode
+            )
             handleFirestoreError(e, OperationType.LIST, "products")
             logSyncEvent(
                 "PING_TEST",
                 "FIRESTORE_LIVE",
-                "Server ping unreachable: ${e.localizedMessage?.take(60) ?: "offline"}",
+                "Server ping unreachable (${errCode ?: "ERR"}): ${errMsg.take(60)}",
                 elapsed,
                 false
             )
             elapsed
+        }
+    }
+
+    /**
+     * Executes a genuine authorized server read (`products` limit 1 via [Source.SERVER]) AND
+     * an authorized server write+readback on `sync_probes/{uid}` so diagnostics can confirm both
+     * cloud read and write paths without modifying operational business collections.
+     */
+    suspend fun runServerReadWriteProbe(
+        email: String = "",
+        roleLabel: String = ""
+    ): CloudServerProbeResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        if (!isFirebaseInitialized() || isPlaceholderGoogleServices(context)) {
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            CloudSyncTelemetryStore.recordProbeResult(
+                readOk = false,
+                writeOk = false,
+                latencyMs = elapsed,
+                errorMessage = "Firebase is not configured",
+                errorCode = "NOT_CONFIGURED"
+            )
+            return@withContext CloudServerProbeResult(false, false, elapsed, "Firebase is not configured", "NOT_CONFIGURED")
+        }
+        val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (authUser == null) {
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            CloudSyncTelemetryStore.recordProbeResult(
+                readOk = false,
+                writeOk = false,
+                latencyMs = elapsed,
+                errorMessage = "Google Sign-In required before server probe",
+                errorCode = "UNAUTHENTICATED"
+            )
+            return@withContext CloudServerProbeResult(false, false, elapsed, "Google Sign-In required", "UNAUTHENTICATED")
+        }
+        if (!authUser.isEmailVerified) {
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            CloudSyncTelemetryStore.recordProbeResult(
+                readOk = false,
+                writeOk = false,
+                latencyMs = elapsed,
+                errorMessage = "Verified email required before server probe",
+                errorCode = "EMAIL_NOT_VERIFIED"
+            )
+            return@withContext CloudServerProbeResult(false, false, elapsed, "Email not verified", "EMAIL_NOT_VERIFIED")
+        }
+
+        val uid = authUser.uid
+        var readOk = false
+        var writeOk = false
+        try {
+            db.collection("products")
+                .limit(1)
+                .get(Source.SERVER)
+                .await()
+            readOk = true
+
+            val probeRef = db.collection("sync_probes").document(uid)
+            val nowMs = System.currentTimeMillis()
+            val cleanEmail = email.ifBlank { authUser.email.orEmpty() }.trim().lowercase().take(128)
+            val cleanRole = roleLabel.trim().ifBlank { "AUTHORIZED" }.take(32)
+            probeRef.set(
+                mapOf(
+                    "probeUid" to uid,
+                    "email" to cleanEmail,
+                    "role" to cleanRole,
+                    "checkedAt" to FieldValue.serverTimestamp(),
+                    "checkedAtMs" to nowMs
+                ),
+                SetOptions.merge()
+            ).await()
+            val verifiedSnap = probeRef.get(Source.SERVER).await()
+            writeOk = verifiedSnap.exists() && !verifiedSnap.metadata.isFromCache
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(15L)
+            CloudSyncTelemetryStore.recordProbeResult(
+                readOk = readOk,
+                writeOk = writeOk,
+                latencyMs = elapsed,
+                errorMessage = if (writeOk) null else "Probe readback returned from cache",
+                errorCode = if (writeOk) null else "CACHE_ONLY"
+            )
+            logSyncEvent(
+                "SERVER_PROBE",
+                "FIRESTORE_LIVE",
+                if (writeOk) {
+                    "Verified server read & write roundtrip (sync_probes/$uid)"
+                } else {
+                    "Server read OK; probe write awaiting server confirmation"
+                },
+                elapsed,
+                writeOk
+            )
+            CloudServerProbeResult(readOk = readOk, writeOk = writeOk, latencyMs = elapsed)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(20L)
+            val errCode = extractFirestoreErrorCode(e)
+            val baseMsg = e.localizedMessage ?: "Firestore probe failed"
+            val detailedMsg = if (readOk && errCode == "PERMISSION_DENIED") {
+                "PERMISSION_DENIED writing sync_probes/$uid — deploy updated firestore.rules in Firebase Console"
+            } else {
+                baseMsg
+            }
+            handleFirestoreError(e, if (readOk) OperationType.WRITE else OperationType.GET, if (readOk) "sync_probes/$uid" else "products")
+            CloudSyncTelemetryStore.recordProbeResult(
+                readOk = readOk,
+                writeOk = false,
+                latencyMs = elapsed,
+                errorMessage = detailedMsg,
+                errorCode = errCode
+            )
+            logSyncEvent(
+                "SERVER_PROBE",
+                "FIRESTORE_LIVE",
+                "Server probe failed (${errCode ?: "ERR"}): ${detailedMsg.take(80)}",
+                elapsed,
+                false
+            )
+            CloudServerProbeResult(
+                readOk = readOk,
+                writeOk = false,
+                latencyMs = elapsed,
+                errorMessage = detailedMsg,
+                errorCode = errCode
+            )
         }
     }
 
@@ -308,14 +510,18 @@ class FirestoreSyncManager(private val context: Context) {
         onReplacementReceived: (ReturnReplacementEntity) -> Unit = {},
         onCategoryReceived: (ArokyaCategoryEntity) -> Unit = {},
         onCategoryRemoved: (categoryId: String) -> Unit = {},
+        onSupplierReceived: (ArokyaSupplierEntity) -> Unit = {},
+        onSupplierRemoved: (supplierId: String) -> Unit = {},
+        onCustomerOrderReceived: (CustomerOrderEntity) -> Unit = {},
+        onCustomerOrderRemoved: (orderId: String) -> Unit = {},
         isAdminScope: Boolean = true,
         scopedStaffId: String = "",
         scopedRoute: String = "",
         skipManagedSnapshotChannels: Boolean = false,
         skipShopsChannel: Boolean = false
     ) {
-        if (!isFirebaseInitialized()) {
-            Log.w(tag, "Skipping Firestore realtime listeners: Firebase not initialized")
+        if (!hasVerifiedAuth()) {
+            Log.w(tag, "Skipping Firestore realtime listeners: verified Firebase Auth required")
             stopOperationalListeners()
             return
         }
@@ -343,11 +549,13 @@ class FirestoreSyncManager(private val context: Context) {
                             handleFirestoreError(error, OperationType.LIST, "orders")
                         }
                         val errMsg = error.localizedMessage ?: "Unable to observe live orders"
+                        markListenerError(errMsg, extractFirestoreErrorCode(error))
                         Log.w(tag, "Orders snapshot error: $errMsg")
                         onOrdersListenerError(errMsg)
                         return@addSnapshotListener
                     }
                     if (snapshots != null) {
+                        markServerRead(!snapshots.metadata.isFromCache)
                         for (change in snapshots.documentChanges) {
                             if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                                 val doc = change.document
@@ -368,6 +576,9 @@ class FirestoreSyncManager(private val context: Context) {
                                     val status = doc.getString("status") ?: "CONFIRMED"
                                     val isLocked = doc.getBoolean("isLocked") ?: true
                                     val idempotencyKey = doc.getString("idempotencyKey") ?: orderId
+                                    val customerType = doc.getString("customerType") ?: "Retailer"
+                                    val totalPurchaseCost = (doc.get("totalPurchaseCost") as? Number)?.toDouble() ?: 0.0
+                                    val netProfit = (doc.get("netProfit") as? Number)?.toDouble() ?: 0.0
                                     val createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
                                         ?: doc.getLong("createdAtLong")
                                         ?: System.currentTimeMillis()
@@ -386,7 +597,10 @@ class FirestoreSyncManager(private val context: Context) {
                                         deliveryStatus = deliveryStatus,
                                         isLocked = isLocked,
                                         idempotencyKey = idempotencyKey,
-                                        createdAt = createdAt
+                                        createdAt = createdAt,
+                                        customerType = customerType,
+                                        totalPurchaseCost = totalPurchaseCost,
+                                        netProfit = netProfit
                                     )
 
                                     val itemsRaw = extractMapList(doc.get("items"))
@@ -402,8 +616,12 @@ class FirestoreSyncManager(private val context: Context) {
                                             quantity = (itm["quantity"] as? Number)?.toInt() ?: 1,
                                             lineTotal = (itm["lineTotal"] as? Number)?.toDouble() ?: 0.0,
                                             lineRetailerMargin = (itm["lineRetailerMargin"] as? Number)?.toDouble() ?: 0.0,
-                                            variantId = itm["variantId"] as? String,
-                                            variantName = itm["variantName"] as? String
+                                            variantId = (itm["variantId"] as? String)?.takeIf { it.isNotBlank() },
+                                            variantName = (itm["variantName"] as? String)?.takeIf { it.isNotBlank() },
+                                            category = itm["category"] as? String ?: "",
+                                            qtyPieces = (itm["qtyPieces"] as? Number)?.toInt() ?: 0,
+                                            unitPurchaseCost = (itm["unitPurchaseCost"] as? Number)?.toDouble() ?: 0.0,
+                                            netProfit = (itm["netProfit"] as? Number)?.toDouble() ?: 0.0
                                         )
                                     }
 
@@ -437,10 +655,15 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "products")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Products listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         Log.w(tag, "Products snapshot error: ${error.message}")
                         return@addSnapshotListener
                     }
                     if (snapshots != null) {
+                        markServerRead(!snapshots.metadata.isFromCache)
                         for (change in snapshots.documentChanges) {
                             if (change.type == DocumentChange.Type.REMOVED) {
                                 val removedId = change.document.getString("productId") ?: change.document.id
@@ -550,10 +773,15 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "shops")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Shops listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         Log.w(tag, "Shops snapshot error: ${error.message}")
                         return@addSnapshotListener
                     }
                     if (snapshots != null) {
+                        markServerRead(!snapshots.metadata.isFromCache)
                         for (change in snapshots.documentChanges) {
                             if (change.type == DocumentChange.Type.REMOVED) {
                                 val removedShopId = change.document.getString("shopId") ?: change.document.id
@@ -610,10 +838,15 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "supplier_inward_purchases")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Inward purchases listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         Log.w(tag, "Supplier inward purchases snapshot error: ${error.message}")
                         return@addSnapshotListener
                     }
                     if (snapshots != null) {
+                        markServerRead(!snapshots.metadata.isFromCache)
                         for (change in snapshots.documentChanges) {
                             if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                                 val doc = change.document
@@ -697,8 +930,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "cash_collections")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Cash collections listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                             val doc = change.document
@@ -753,8 +991,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "payments")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Payments listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                             val doc = change.document
@@ -783,8 +1026,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "van_dispatches")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Van dispatches listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                             val doc = change.document
@@ -842,8 +1090,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "van_inventory")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Van inventory listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                             val doc = change.document
@@ -887,8 +1140,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "return_replacements")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Replacements listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
                             val doc = change.document
@@ -934,8 +1192,13 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.LIST, "arokya_categories")
                         }
+                        markListenerError(
+                            error.localizedMessage ?: "Categories listener error",
+                            extractFirestoreErrorCode(error)
+                        )
                         return@addSnapshotListener
                     }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
                     snapshots?.documentChanges?.forEach { change ->
                         val doc = change.document
                         val catId = doc.getString("categoryId") ?: doc.id
@@ -966,6 +1229,114 @@ class FirestoreSyncManager(private val context: Context) {
         } catch (e: Exception) {
             Log.e(tag, "Failed to start Firestore arokya_categories listener: ${e.message}")
         }
+
+        // 11. Shared Arokya Suppliers Channel (Admin RW, Employee read)
+        try {
+            suppliersListenerReg = db.collection("arokya_suppliers")
+                .addSnapshotListener { snapshots, error ->
+                    if (error != null) {
+                        val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                        if (!activeUid.isNullOrBlank()) {
+                            handleFirestoreError(error, OperationType.LIST, "arokya_suppliers")
+                        }
+                        markListenerError(
+                            error.localizedMessage ?: "Suppliers listener error",
+                            extractFirestoreErrorCode(error)
+                        )
+                        return@addSnapshotListener
+                    }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
+                    snapshots?.documentChanges?.forEach { change ->
+                        val doc = change.document
+                        val supplierId = doc.getString("supplierId") ?: doc.id
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            onSupplierRemoved(supplierId)
+                        } else if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
+                            try {
+                                val supplier = ArokyaSupplierEntity(
+                                    id = supplierId,
+                                    name = doc.getString("name") ?: "",
+                                    supplierCode = doc.getString("supplierCode") ?: "",
+                                    contactPerson = doc.getString("contactPerson") ?: "",
+                                    phone = doc.getString("phone") ?: "",
+                                    plantLocation = doc.getString("plantLocation") ?: "",
+                                    gstin = doc.getString("gstin") ?: "",
+                                    email = doc.getString("email") ?: "",
+                                    outstandingCreditBalance = (doc.get("outstandingCreditBalance") as? Number)?.toDouble() ?: 0.0,
+                                    paymentTerms = doc.getString("paymentTerms") ?: "15 Days Net Credit",
+                                    isActive = doc.getBoolean("isActive") ?: true
+                                )
+                                if (supplier.name.isNotBlank()) {
+                                    onSupplierReceived(supplier)
+                                }
+                            } catch (e: Exception) {
+                                Log.e(tag, "Error parsing arokya_suppliers doc ${doc.id}: ${e.message}")
+                            }
+                        }
+                    }
+                }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed to start Firestore arokya_suppliers listener: ${e.message}")
+        }
+
+        // 12. Shared Customer Orders Register Channel (Bidirectional Admin <-> Staff)
+        try {
+            customerOrdersListenerReg = db.collection("customer_orders")
+                .addSnapshotListener { snapshots, error ->
+                    if (error != null) {
+                        val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                        if (!activeUid.isNullOrBlank()) {
+                            handleFirestoreError(error, OperationType.LIST, "customer_orders")
+                        }
+                        markListenerError(
+                            error.localizedMessage ?: "Customer orders listener error",
+                            extractFirestoreErrorCode(error)
+                        )
+                        return@addSnapshotListener
+                    }
+                    snapshots?.let { markServerRead(!it.metadata.isFromCache) }
+                    snapshots?.documentChanges?.forEach { change ->
+                        val doc = change.document
+                        val docId = doc.id
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            onCustomerOrderRemoved(docId)
+                        } else if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
+                            try {
+                                val remoteDocId = doc.getString("orderId")?.takeIf { it.isNotBlank() } ?: docId
+                                val localId = (doc.get("localId") as? Number)?.toLong()
+                                    ?: docId.removePrefix("CO-").toLongOrNull()
+                                    ?: 0L
+                                val orderDate = (doc.get("orderDate") as? Number)?.toLong() ?: System.currentTimeMillis()
+                                val updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time
+                                    ?: (doc.get("updatedAtLong") as? Number)?.toLong()
+                                    ?: orderDate
+                                val entity = CustomerOrderEntity(
+                                    id = localId.coerceAtLeast(0L),
+                                    remoteDocId = remoteDocId,
+                                    customerName = doc.getString("customerName") ?: "",
+                                    productName = doc.getString("productName") ?: "500ML MILK (Full Cream)",
+                                    productQuantity = (doc.get("productQuantity") as? Number)?.toInt() ?: 1,
+                                    orderDate = orderDate,
+                                    status = doc.getString("status") ?: com.example.data.model.CustomerOrderStatus.PENDING.name,
+                                    notes = doc.getString("notes") ?: "",
+                                    createdByUid = doc.getString("ownerUid") ?: "",
+                                    createdByStaffId = doc.getString("createdByStaffId") ?: "",
+                                    assignedStaffId = doc.getString("assignedStaffId") ?: "",
+                                    assignedStaffName = doc.getString("assignedStaffName") ?: "",
+                                    updatedAt = updatedAt
+                                )
+                                if (entity.remoteDocId.isNotBlank() && entity.customerName.isNotBlank()) {
+                                    onCustomerOrderReceived(entity)
+                                }
+                            } catch (e: Exception) {
+                                Log.e(tag, "Error parsing customer_orders doc ${doc.id}: ${e.message}")
+                            }
+                        }
+                    }
+                }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed to start Firestore customer_orders listener: ${e.message}")
+        }
     }
 
     fun startGoogleSheetsConfigListener(
@@ -974,7 +1345,7 @@ class FirestoreSyncManager(private val context: Context) {
     ) {
         agencyConfigListenerReg?.remove()
         agencyConfigListenerReg = null
-        if (!isFirebaseInitialized()) {
+        if (!hasVerifiedAuth()) {
             return
         }
         try {
@@ -1040,7 +1411,7 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun fetchGoogleSheetsConfigOnce(): GoogleSheetsWorkbookConfig? = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) return@withContext null
+        if (!hasVerifiedAuth()) return@withContext null
         try {
             val snapshot = db.collection("agency_config")
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
@@ -1080,6 +1451,7 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun fetchDriveFolderConfigOnce(): com.example.data.drive.DriveFolderInfo? = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) return@withContext null
         try {
             val snapshot = db.collection("agency_config")
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
@@ -1119,6 +1491,7 @@ class FirestoreSyncManager(private val context: Context) {
         repoProductsSnapshotActive = false
         repoVanInventorySnapshotActive = false
         serviceShopsSnapshotActive = false
+        CloudSyncTelemetryStore.clearErrors()
         ordersListenerReg?.remove()
         ordersListenerReg = null
         productsListenerReg?.remove()
@@ -1139,8 +1512,16 @@ class FirestoreSyncManager(private val context: Context) {
         replacementsListenerReg = null
         categoriesListenerReg?.remove()
         categoriesListenerReg = null
+        suppliersListenerReg?.remove()
+        suppliersListenerReg = null
+        customerOrdersListenerReg?.remove()
+        customerOrdersListenerReg = null
         agencyConfigListenerReg?.remove()
         agencyConfigListenerReg = null
+    }
+
+    fun clearTelemetryOnSignOut() {
+        CloudSyncTelemetryStore.clearAllOnSignOut()
     }
 
     fun stopAdminStaffDirectoryListener() {
@@ -1153,27 +1534,37 @@ class FirestoreSyncManager(private val context: Context) {
     fun stopSelfAuthorizedEmailListener() {
         selfAuthorizedEmailListenerReg?.remove()
         selfAuthorizedEmailListenerReg = null
+    }
+
+    fun stopSelfUserProfileListener() {
         selfUserProfileListenerReg?.remove()
         selfUserProfileListenerReg = null
+    }
+
+    fun stopAllSelfAuthDirectoryListeners() {
+        stopSelfAuthorizedEmailListener()
+        stopSelfUserProfileListener()
     }
 
     fun stopListeners() {
         stopOperationalListeners()
         stopAdminStaffDirectoryListener()
-        stopSelfAuthorizedEmailListener()
+        stopAllSelfAuthDirectoryListeners()
     }
 
     /**
      * Observes the currently signed-in user's own `/authorized_emails/{emailLower}` document in real time.
-     * As soon as an Admin adds or revokes a worker's Gmail in Staff Management, this callback fires immediately.
+     * Uses its own dedicated [selfAuthorizedEmailListenerReg] so parallel `/users/{emailLower}`
+     * observation is never cancelled.
      */
     fun observeSelfAuthorizedEmail(
         email: String,
+        onError: (String, String?) -> Unit = { _, _ -> },
         onResult: (AuthorizedEmailRecord?) -> Unit
     ) {
         stopSelfAuthorizedEmailListener()
         val emailKey = email.trim().lowercase()
-        if (!isFirebaseInitialized() || emailKey.isBlank()) {
+        if (!hasVerifiedAuth() || emailKey.isBlank()) {
             onResult(null)
             return
         }
@@ -1187,6 +1578,7 @@ class FirestoreSyncManager(private val context: Context) {
                             handleFirestoreError(error, OperationType.GET, "authorized_emails/$emailKey")
                         }
                         Log.w(tag, "Self authorized_emails listener error: ${error.message}")
+                        onError(error.localizedMessage ?: "Unable to read authorized_emails", extractFirestoreErrorCode(error))
                         onResult(null)
                         return@addSnapshotListener
                     }
@@ -1194,10 +1586,13 @@ class FirestoreSyncManager(private val context: Context) {
                         onResult(null)
                         return@addSnapshotListener
                     }
-                    val roleStr = snapshot.getString("role")?.uppercase().orEmpty()
+                    if (!snapshot.metadata.isFromCache) {
+                        markServerRead(true)
+                    }
+                    val roleStr = snapshot.getString("role")?.trim()?.uppercase().orEmpty()
                     val role = if (roleStr == "ADMIN") UserRole.ADMIN else UserRole.STAFF
                     val record = AuthorizedEmailRecord(
-                        email = snapshot.getString("email")?.trim()?.lowercase() ?: emailKey,
+                        email = snapshot.getString("email")?.trim()?.lowercase()?.ifBlank { emailKey } ?: emailKey,
                         staffId = snapshot.getString("staffId").orEmpty(),
                         displayName = snapshot.getString("displayName").orEmpty(),
                         role = role,
@@ -1208,22 +1603,25 @@ class FirestoreSyncManager(private val context: Context) {
                 }
         } catch (e: Exception) {
             Log.e(tag, "Failed observing authorized_emails/$emailKey: ${e.message}")
+            onError(e.localizedMessage ?: "Failed observing authorized_emails", extractFirestoreErrorCode(e))
             onResult(null)
         }
     }
 
     /**
-     * Real-time listener on `/users/{emailKey}` so toggling `active = false` by an Admin
-     * immediately fires on the employee's device without reload and blocks access.
+     * Real-time listener on `/users/{emailKey}` using dedicated [selfUserProfileListenerReg].
+     * Emits null when the document does not exist or fails, and preserves `staffId` empty if absent
+     * so `/authorized_emails/{emailKey}` staffId (e.g. "ADMIN-001") is never overwritten with email.
      */
     fun observeSelfUserProfile(
         email: String,
+        onError: (String, String?) -> Unit = { _, _ -> },
         onResult: (AuthorizedEmailRecord?) -> Unit
     ) {
-        selfUserProfileListenerReg?.remove()
-        selfUserProfileListenerReg = null
+        stopSelfUserProfileListener()
         val emailKey = email.trim().lowercase()
-        if (!isFirebaseInitialized() || emailKey.isBlank()) {
+        if (!hasVerifiedAuth() || emailKey.isBlank()) {
+            onResult(null)
             return
         }
         try {
@@ -1236,17 +1634,23 @@ class FirestoreSyncManager(private val context: Context) {
                             handleFirestoreError(error, OperationType.GET, "users/$emailKey")
                         }
                         Log.w(tag, "Self users/$emailKey listener error: ${error.message}")
+                        onError(error.localizedMessage ?: "Unable to read users profile", extractFirestoreErrorCode(error))
+                        onResult(null)
                         return@addSnapshotListener
                     }
                     if (snapshot == null || !snapshot.exists()) {
+                        onResult(null)
                         return@addSnapshotListener
+                    }
+                    if (!snapshot.metadata.isFromCache) {
+                        markServerRead(true)
                     }
                     val roleRaw = snapshot.getString("role")?.trim()?.lowercase().orEmpty()
                     val role = if (roleRaw == "admin") UserRole.ADMIN else UserRole.STAFF
                     val active = snapshot.getBoolean("active") ?: true
                     val record = AuthorizedEmailRecord(
                         email = snapshot.getString("email")?.trim()?.lowercase()?.ifBlank { emailKey } ?: emailKey,
-                        staffId = snapshot.getString("staffId").orEmpty().ifBlank { snapshot.id },
+                        staffId = snapshot.getString("staffId").orEmpty(),
                         displayName = snapshot.getString("name").orEmpty(),
                         role = role,
                         route = snapshot.getString("route").orEmpty(),
@@ -1256,7 +1660,82 @@ class FirestoreSyncManager(private val context: Context) {
                 }
         } catch (e: Exception) {
             Log.e(tag, "Failed observing users/$emailKey: ${e.message}")
+            onError(e.localizedMessage ?: "Failed observing users profile", extractFirestoreErrorCode(e))
+            onResult(null)
         }
+    }
+
+    /**
+     * Authoritative [Source.SERVER] read of both `/authorized_emails/{emailKey}` and `/users/{emailKey}`
+     * used during explicit authorization refreshes on SyncHealthScreen.
+     */
+    suspend fun fetchSelfDirectoryRecordsFromServer(email: String): DualDirectoryFetchResult = withContext(Dispatchers.IO) {
+        val emailKey = email.trim().lowercase()
+        if (!hasVerifiedAuth() || emailKey.isBlank()) {
+            return@withContext DualDirectoryFetchResult()
+        }
+
+        val authObs = try {
+            val snap = db.collection("authorized_emails").document(emailKey).get(Source.SERVER).await()
+            if (!snap.metadata.isFromCache) markServerRead(true)
+            if (snap.exists()) {
+                val roleStr = snap.getString("role")?.trim()?.uppercase().orEmpty()
+                DirectoryDocObservation(
+                    docExists = true,
+                    record = AuthorizedEmailRecord(
+                        email = snap.getString("email")?.trim()?.lowercase()?.ifBlank { emailKey } ?: emailKey,
+                        staffId = snap.getString("staffId").orEmpty(),
+                        displayName = snap.getString("displayName").orEmpty(),
+                        role = if (roleStr == "ADMIN") UserRole.ADMIN else UserRole.STAFF,
+                        route = snap.getString("route").orEmpty(),
+                        isActive = snap.getBoolean("isActive") ?: true
+                    )
+                )
+            } else {
+                DirectoryDocObservation(docExists = false, record = null)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            DirectoryDocObservation(
+                docExists = false,
+                record = null,
+                error = e.localizedMessage ?: "Failed fetching authorized_emails",
+                errorCode = extractFirestoreErrorCode(e)
+            )
+        }
+
+        val userObs = try {
+            val snap = db.collection("users").document(emailKey).get(Source.SERVER).await()
+            if (!snap.metadata.isFromCache) markServerRead(true)
+            if (snap.exists()) {
+                val roleRaw = snap.getString("role")?.trim()?.lowercase().orEmpty()
+                DirectoryDocObservation(
+                    docExists = true,
+                    record = AuthorizedEmailRecord(
+                        email = snap.getString("email")?.trim()?.lowercase()?.ifBlank { emailKey } ?: emailKey,
+                        staffId = snap.getString("staffId").orEmpty(),
+                        displayName = snap.getString("name").orEmpty(),
+                        role = if (roleRaw == "admin") UserRole.ADMIN else UserRole.STAFF,
+                        route = snap.getString("route").orEmpty(),
+                        isActive = snap.getBoolean("active") ?: true
+                    )
+                )
+            } else {
+                DirectoryDocObservation(docExists = false, record = null)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            DirectoryDocObservation(
+                docExists = false,
+                record = null,
+                error = e.localizedMessage ?: "Failed fetching users profile",
+                errorCode = extractFirestoreErrorCode(e)
+            )
+        }
+
+        DualDirectoryFetchResult(authorizedEmail = authObs, userProfile = userObs)
     }
 
     /**
@@ -1268,7 +1747,7 @@ class FirestoreSyncManager(private val context: Context) {
     ) {
         adminUsersListenerReg?.remove()
         adminUsersListenerReg = null
-        if (!isFirebaseInitialized()) return
+        if (!hasVerifiedAuth()) return
         try {
             adminUsersListenerReg = db.collection("users")
                 .addSnapshotListener { snapshots, error ->
@@ -1311,7 +1790,7 @@ class FirestoreSyncManager(private val context: Context) {
         onStaffList: (List<StaffDirectoryRecord>) -> Unit
     ) {
         stopAdminStaffDirectoryListener()
-        if (!isFirebaseInitialized()) return
+        if (!hasVerifiedAuth()) return
         try {
             staffDirectoryListenerReg = db.collection("staff_directory")
                 .addSnapshotListener { snapshots, error ->
@@ -1354,10 +1833,8 @@ class FirestoreSyncManager(private val context: Context) {
         user: UserEntity,
         previousEmail: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val cleanNewEmail = user.email.trim().lowercase()
         val cleanOldEmail = previousEmail.orEmpty().trim().lowercase()
         val now = System.currentTimeMillis()
@@ -1418,6 +1895,7 @@ class FirestoreSyncManager(private val context: Context) {
                 batch.set(db.collection("authorized_emails").document(cleanNewEmail), authEmailPayload)
             }
             batch.commit().await()
+            markServerWrite()
             logSyncEvent(
                 "STAFF_GMAIL_SYNC",
                 "FIRESTORE_LIVE",
@@ -1454,8 +1932,8 @@ class FirestoreSyncManager(private val context: Context) {
         userId: String,
         email: String?
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         val cleanEmail = email.orEmpty().trim().lowercase()
         try {
@@ -1467,6 +1945,7 @@ class FirestoreSyncManager(private val context: Context) {
                 batch.delete(db.collection("users").document(cleanEmail))
             }
             batch.commit().await()
+            markServerWrite()
             logSyncEvent("STAFF_GMAIL_REVOKED", "FIRESTORE_LIVE", "Revoked cloud access for $userId", 16L, true)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1486,55 +1965,101 @@ class FirestoreSyncManager(private val context: Context) {
         admin: UserEntity
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val emailKey = adminEmail.trim().lowercase()
-        if (!isFirebaseInitialized() || emailKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Admin email or Firebase not available"))
+        val uid = requireAuthenticatedUid()
+        if (uid == null || emailKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Verified Admin email or Firebase Auth not available"))
         }
-        val uid = optionalOwnerUid()
         val now = System.currentTimeMillis()
         try {
             val registryRef = db.collection("agency_config").document("admin_registry")
-            val existingRegistry = runCatching { registryRef.get().await() }.getOrNull()
+            val authEmailRef = db.collection("authorized_emails").document(emailKey)
+            val userProfileRef = db.collection("users").document(emailKey)
+
+            val existingRegistry = runCatching { registryRef.get(Source.SERVER).await() }.getOrNull()
+                ?: runCatching { registryRef.get().await() }.getOrNull()
+            val existingAuthEmail = runCatching { authEmailRef.get(Source.SERVER).await() }.getOrNull()
+                ?: runCatching { authEmailRef.get().await() }.getOrNull()
+            val existingUserProfile = runCatching { userProfileRef.get(Source.SERVER).await() }.getOrNull()
+                ?: runCatching { userProfileRef.get().await() }.getOrNull()
+
+            var writeCount = 0
             val batch = db.batch()
             if (existingRegistry == null || !existingRegistry.exists()) {
                 val registryPayload = mapOf(
                     "configId" to "admin_registry",
                     "primaryAdminEmail" to emailKey.take(128),
-                    "primaryAdminName" to admin.name.trim().ifBlank { "VJ Admin" }.take(120),
+                    "primaryAdminName" to (existingUserProfile?.getString("name")?.takeIf { it.isNotBlank() }
+                        ?: admin.name.trim().ifBlank { "VJ Agency Admin" }).take(120),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "updatedAtLong" to now,
                     "ownerUid" to uid
                 )
-                batch.set(registryRef, registryPayload)
+                batch.set(registryRef, registryPayload, SetOptions.merge())
+                writeCount++
             }
-            val adminAuthPayload = mapOf(
-                "email" to emailKey.take(128),
-                "staffId" to admin.id.take(128),
-                "displayName" to admin.name.trim().ifBlank { "VJ Admin" }.take(120),
-                "role" to UserRole.ADMIN.name,
-                "route" to admin.route.trim().ifBlank { "HQ Admin Console" }.take(160),
-                "isActive" to true,
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "updatedAtLong" to now,
-                "ownerUid" to uid
-            )
-            batch.set(db.collection("authorized_emails").document(emailKey), adminAuthPayload)
-            val adminUserProfile = mapOf(
-                "userId" to emailKey.take(128),
-                "staffId" to admin.id.take(128),
-                "name" to admin.name.trim().ifBlank { "VJ Admin" }.take(120),
-                "email" to emailKey.take(128),
-                "phone" to admin.phone.trim().take(32),
-                "role" to "admin",
-                "active" to true,
-                "route" to admin.route.trim().ifBlank { "HQ Admin Console" }.take(160),
-                "deviceId" to admin.deviceId.trim().ifBlank { "ADMIN-CONSOLE" }.take(64),
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "updatedAtLong" to now,
-                "ownerUid" to uid
-            )
-            batch.set(db.collection("users").document(emailKey), adminUserProfile)
-            batch.commit().await()
-            logSyncEvent("ADMIN_REGISTRY_SYNC", "FIRESTORE_LIVE", "Verified Admin Gmail '$emailKey' in /users & cloud directory", 18L, true)
+
+            if (existingAuthEmail == null || !existingAuthEmail.exists() ||
+                existingAuthEmail.getString("role")?.equals("ADMIN", ignoreCase = true) != true
+            ) {
+                val preservedStaffId = existingAuthEmail?.getString("staffId")?.takeIf { it.isNotBlank() }
+                    ?: admin.id.take(128)
+                val preservedDisplayName = existingAuthEmail?.getString("displayName")?.takeIf { it.isNotBlank() }
+                    ?: existingUserProfile?.getString("name")?.takeIf { it.isNotBlank() }
+                    ?: admin.name.trim().ifBlank { "VJ Agency Admin" }
+                val preservedRoute = existingAuthEmail?.getString("route")?.takeIf { it.isNotBlank() }
+                    ?: admin.route.trim().ifBlank { "ALL" }
+                val adminAuthPayload = mapOf(
+                    "email" to emailKey.take(128),
+                    "staffId" to preservedStaffId.take(128),
+                    "displayName" to preservedDisplayName.take(120),
+                    "role" to UserRole.ADMIN.name,
+                    "route" to preservedRoute.take(160),
+                    "isActive" to (existingAuthEmail?.getBoolean("isActive") ?: true),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtLong" to now,
+                    "ownerUid" to uid
+                )
+                batch.set(authEmailRef, adminAuthPayload, SetOptions.merge())
+                writeCount++
+            }
+
+            if (existingUserProfile == null || !existingUserProfile.exists() ||
+                existingUserProfile.getString("role")?.equals("admin", ignoreCase = true) != true
+            ) {
+                val preservedName = existingUserProfile?.getString("name")?.takeIf { it.isNotBlank() }
+                    ?: existingAuthEmail?.getString("displayName")?.takeIf { it.isNotBlank() }
+                    ?: admin.name.trim().ifBlank { "VJ Agency Admin" }
+                val preservedStaffId = existingUserProfile?.getString("staffId")?.takeIf { it.isNotBlank() }
+                    ?: existingAuthEmail?.getString("staffId")?.takeIf { it.isNotBlank() }
+                    ?: admin.id.take(128)
+                val preservedRoute = existingUserProfile?.getString("route")?.takeIf { it.isNotBlank() }
+                    ?: existingAuthEmail?.getString("route")?.takeIf { it.isNotBlank() }
+                    ?: admin.route.trim().ifBlank { "ALL" }
+                val adminUserProfile = mapOf(
+                    "userId" to emailKey.take(128),
+                    "staffId" to preservedStaffId.take(128),
+                    "name" to preservedName.take(120),
+                    "email" to emailKey.take(128),
+                    "phone" to (existingUserProfile?.getString("phone") ?: admin.phone.trim()).take(32),
+                    "role" to "admin",
+                    "active" to (existingUserProfile?.getBoolean("active") ?: true),
+                    "route" to preservedRoute.take(160),
+                    "deviceId" to admin.deviceId.trim().ifBlank { "ADMIN-CONSOLE" }.take(64),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtLong" to now,
+                    "ownerUid" to uid
+                )
+                batch.set(userProfileRef, adminUserProfile, SetOptions.merge())
+                writeCount++
+            }
+
+            if (writeCount > 0) {
+                batch.commit().await()
+                markServerWrite()
+                logSyncEvent("ADMIN_REGISTRY_SYNC", "FIRESTORE_LIVE", "Verified Admin Gmail '$emailKey' in /users & cloud directory", 18L, true)
+            } else {
+                markServerRead(true)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1554,10 +2079,7 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         try {
             val itemsData = items.map { itm ->
                 mapOf(
@@ -1571,7 +2093,11 @@ class FirestoreSyncManager(private val context: Context) {
                     "lineTotal" to itm.lineTotal,
                     "lineRetailerMargin" to itm.lineRetailerMargin,
                     "variantId" to (itm.variantId ?: ""),
-                    "variantName" to (itm.variantName ?: "")
+                    "variantName" to (itm.variantName ?: ""),
+                    "category" to itm.category,
+                    "qtyPieces" to itm.qtyPieces,
+                    "unitPurchaseCost" to itm.unitPurchaseCost,
+                    "netProfit" to itm.netProfit
                 )
             }
 
@@ -1599,6 +2125,9 @@ class FirestoreSyncManager(private val context: Context) {
                 "deliveryStatus" to order.deliveryStatus,
                 "isLocked" to order.isLocked,
                 "idempotencyKey" to order.idempotencyKey,
+                "customerType" to order.customerType,
+                "totalPurchaseCost" to order.totalPurchaseCost,
+                "netProfit" to order.netProfit,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "createdAtLong" to order.createdAt,
@@ -1612,6 +2141,7 @@ class FirestoreSyncManager(private val context: Context) {
             db.collection("orders").document(order.id)
                 .set(orderData, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
             logSyncEvent("OUTBOUND_ORDER", "FIRESTORE_LIVE", "Published Order #${order.id.takeLast(6)} for ${order.shopName} (₹${order.totalAmount.toInt()})", latency, true)
             Log.i(tag, "Successfully published order ${order.id} to Firestore")
@@ -1642,10 +2172,8 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Result<Map<String, Int>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
 
         val orderRef = db.collection("orders").document(order.id)
         val traysByProductId = mutableMapOf<String, Int>()
@@ -1676,7 +2204,11 @@ class FirestoreSyncManager(private val context: Context) {
                     "lineTotal" to itm.lineTotal,
                     "lineRetailerMargin" to itm.lineRetailerMargin,
                     "variantId" to (itm.variantId ?: ""),
-                    "variantName" to (itm.variantName ?: "")
+                    "variantName" to (itm.variantName ?: ""),
+                    "category" to itm.category,
+                    "qtyPieces" to itm.qtyPieces,
+                    "unitPurchaseCost" to itm.unitPurchaseCost,
+                    "netProfit" to itm.netProfit
                 )
             }
             val txBalanceAmt = (order.totalAmount - order.cashReceived).coerceAtLeast(0.0)
@@ -1703,6 +2235,9 @@ class FirestoreSyncManager(private val context: Context) {
                 "deliveryStatus" to order.deliveryStatus,
                 "isLocked" to order.isLocked,
                 "idempotencyKey" to order.idempotencyKey,
+                "customerType" to order.customerType,
+                "totalPurchaseCost" to order.totalPurchaseCost,
+                "netProfit" to order.netProfit,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "createdAtLong" to order.createdAt,
@@ -1819,6 +2354,7 @@ class FirestoreSyncManager(private val context: Context) {
                 transaction.set(orderRef, orderData, SetOptions.merge())
                 stockMap
             }.await()
+            markServerWrite()
 
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
             logSyncEvent(
@@ -1858,7 +2394,7 @@ class FirestoreSyncManager(private val context: Context) {
         shopRoutes: Map<String, String> = emptyMap(),
         staffRoutes: Map<String, String> = emptyMap()
     ): Int = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized() || ordersWithItems.isEmpty()) return@withContext 0
+        if (!hasVerifiedAuth() || ordersWithItems.isEmpty()) return@withContext 0
 
         var pushed = 0
         for ((order, items) in ordersWithItems) {
@@ -1899,10 +2435,7 @@ class FirestoreSyncManager(private val context: Context) {
         route: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         val path = "orders/$orderId"
         try {
             val now = System.currentTimeMillis()
@@ -1930,6 +2463,9 @@ class FirestoreSyncManager(private val context: Context) {
                     "paymentMode" to (fallbackOrder?.paymentMode ?: "CASH"),
                     "isLocked" to (fallbackOrder?.isLocked ?: true),
                     "idempotencyKey" to (fallbackOrder?.idempotencyKey ?: orderId),
+                    "customerType" to (fallbackOrder?.customerType ?: "Retailer"),
+                    "totalPurchaseCost" to (fallbackOrder?.totalPurchaseCost ?: 0.0).coerceAtLeast(0.0),
+                    "netProfit" to (fallbackOrder?.netProfit ?: 0.0),
                     "status" to status,
                     "deliveryStatus" to deliveryStatus,
                     "cashReceived" to cashReceived.coerceAtLeast(0.0),
@@ -1944,6 +2480,7 @@ class FirestoreSyncManager(private val context: Context) {
                 }
                 docRef.set(payload, SetOptions.merge()).await()
             }
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_ORDER_STATUS",
@@ -1980,10 +2517,7 @@ class FirestoreSyncManager(private val context: Context) {
         appVersion: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         try {
             val payload = mutableMapOf<String, Any>(
                 "configId" to GoogleSheetsConfig.CONFIG_DOC_ID,
@@ -2009,6 +2543,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
                 .set(payload, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_GOOGLE_SHEETS",
@@ -2049,10 +2584,7 @@ class FirestoreSyncManager(private val context: Context) {
         fallbackWorkbook: GoogleSheetsWorkbookConfig? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         try {
             val existingWorkbook = fallbackWorkbook ?: fetchGoogleSheetsConfigOnce()
             if (existingWorkbook == null || existingWorkbook.spreadsheetId.isBlank()) {
@@ -2081,6 +2613,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(GoogleSheetsConfig.CONFIG_DOC_ID)
                 .set(payload, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_GOOGLE_DRIVE",
@@ -2109,10 +2642,7 @@ class FirestoreSyncManager(private val context: Context) {
         newStockQty: Int? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         try {
             val updates = mutableMapOf<String, Any>(
                 "productId" to product.id,
@@ -2134,6 +2664,7 @@ class FirestoreSyncManager(private val context: Context) {
             db.collection("products").document(product.id)
                 .set(updates, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
             logSyncEvent("OUTBOUND_PRICE_STOCK", "FIRESTORE_LIVE", "Published pricing/stock update for ${product.name}", latency, true)
             Log.i(tag, "Successfully published product ${product.id} updates to Firestore")
@@ -2157,10 +2688,7 @@ class FirestoreSyncManager(private val context: Context) {
         variants: List<ProductVariantEntity>
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         try {
             val variantMaps = variants.map { v ->
                 mapOf(
@@ -2198,6 +2726,7 @@ class FirestoreSyncManager(private val context: Context) {
             db.collection("products").document(product.id)
                 .set(updates, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
             logSyncEvent("OUTBOUND_VARIANTS", "FIRESTORE_LIVE", "Synced ${variants.size} variants for ${product.name}", latency, true)
             true
@@ -2224,8 +2753,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2263,6 +2792,7 @@ class FirestoreSyncManager(private val context: Context) {
                 remoteStock
             }.await()
 
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_PRICE_TX",
@@ -2296,8 +2826,8 @@ class FirestoreSyncManager(private val context: Context) {
         preDeltaStockFallback: Int = product.stockQty
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2338,6 +2868,7 @@ class FirestoreSyncManager(private val context: Context) {
                 nextStock
             }.await()
 
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_RESTOCK_TX",
@@ -2370,8 +2901,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2412,6 +2943,7 @@ class FirestoreSyncManager(private val context: Context) {
                 targetStock
             }.await()
 
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_STOCK_SET_TX",
@@ -2445,8 +2977,8 @@ class FirestoreSyncManager(private val context: Context) {
         idempotencyKey: String? = null
     ): Result<Pair<Int, List<ProductVariantEntity>>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required"))
         }
         val prodRef = db.collection("products").document(product.id)
         try {
@@ -2565,6 +3097,7 @@ class FirestoreSyncManager(private val context: Context) {
                 nextParentStock to mergedVariants
             }.await()
 
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
             logSyncEvent(
                 "OUTBOUND_VARIANTS_TX",
@@ -2589,10 +3122,7 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun pushShop(shop: ShopEntity): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         val path = "shops/${shop.id}"
         try {
             val docRef = db.collection("shops").document(shop.id)
@@ -2618,6 +3148,7 @@ class FirestoreSyncManager(private val context: Context) {
                 shopData["createdAtLong"] = shop.createdAt
                 docRef.set(shopData, SetOptions.merge()).await()
             }
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent("OUTBOUND_RETAILER", "FIRESTORE_LIVE", "Published retailer ${shop.name} to Cloud", latency, true)
             Log.i(tag, "Successfully published shop ${shop.id} to Firestore")
@@ -2648,10 +3179,7 @@ class FirestoreSyncManager(private val context: Context) {
         paymentMode: String = "CASH"
     ): Boolean = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext false
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid() ?: return@withContext false
         val paymentId = "PAY-$orderId"
         val path = "payments/$paymentId"
         try {
@@ -2680,6 +3208,7 @@ class FirestoreSyncManager(private val context: Context) {
             db.collection("payments").document(paymentId)
                 .set(paymentData, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
             logSyncEvent("OUTBOUND_PAYMENT", "FIRESTORE_LIVE", "Published cash settlement for $shopName (₹${amountCollected.toInt()})", latency, true)
             Log.i(tag, "Successfully published payment $paymentId to Firestore")
@@ -2708,10 +3237,8 @@ class FirestoreSyncManager(private val context: Context) {
         prePurchaseStocks: Map<String, Int> = emptyMap()
     ): Result<Map<String, Int>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
 
         if (items.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("No inward items to sync to Firestore"))
@@ -2837,6 +3364,7 @@ class FirestoreSyncManager(private val context: Context) {
                 resultingStocks
             }.await()
 
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(18L)
             logSyncEvent(
                 "OUTBOUND_SUPPLIER_INWARD",
@@ -2874,8 +3402,8 @@ class FirestoreSyncManager(private val context: Context) {
         scopedStaffId: String?
     ): Result<List<OrderEntity>> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         val cleanStaffId = scopedStaffId.orEmpty().trim()
         if (!isAdminScope && cleanStaffId.isBlank()) {
@@ -2906,6 +3434,9 @@ class FirestoreSyncManager(private val context: Context) {
                     val status = doc.getString("status") ?: "CONFIRMED"
                     val isLocked = doc.getBoolean("isLocked") ?: true
                     val idempotencyKey = doc.getString("idempotencyKey") ?: orderId
+                    val customerType = doc.getString("customerType") ?: "Retailer"
+                    val totalPurchaseCost = (doc.get("totalPurchaseCost") as? Number)?.toDouble() ?: 0.0
+                    val netProfit = (doc.get("netProfit") as? Number)?.toDouble() ?: 0.0
                     val createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
                         ?: (doc.get("createdAtLong") as? Number)?.toLong()
                         ?: System.currentTimeMillis()
@@ -2927,7 +3458,10 @@ class FirestoreSyncManager(private val context: Context) {
                         deliveryStatus = deliveryStatus,
                         isLocked = isLocked,
                         idempotencyKey = idempotencyKey,
-                        createdAt = createdAt
+                        createdAt = createdAt,
+                        customerType = customerType,
+                        totalPurchaseCost = totalPurchaseCost,
+                        netProfit = netProfit
                     )
                 } catch (e: Exception) {
                     Log.w(tag, "Skipped malformed completed order doc ${doc.id}: ${e.message}")
@@ -2971,10 +3505,8 @@ class FirestoreSyncManager(private val context: Context) {
         newCategory: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val cleanCategory = newCategory.trim().take(80)
         if (cleanCategory.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Product category cannot be empty"))
@@ -3002,6 +3534,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(product.id)
                 .set(payload, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_CATEGORY_UPDATE",
@@ -3033,10 +3566,8 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun pushFullProduct(product: ProductEntity): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val path = "products/${product.id}"
         try {
             val now = System.currentTimeMillis()
@@ -3060,6 +3591,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(product.id)
                 .set(payload, SetOptions.merge())
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_PRODUCT_SAVE",
@@ -3090,8 +3622,8 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun deleteProductInFirestore(productId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         val path = "products/$productId"
         try {
@@ -3099,6 +3631,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(productId)
                 .delete()
                 .await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent(
                 "OUTBOUND_PRODUCT_DELETE",
@@ -3130,10 +3663,8 @@ class FirestoreSyncManager(private val context: Context) {
      * immediately receive the updated catalog with per-product tray counts.
      */
     suspend fun syncCatalogReplacementToFirestore(newProducts: List<ProductEntity>): Result<Int> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         try {
             val existingDocs = db.collection("products").get().await()
             val docsById = mutableMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
@@ -3192,6 +3723,7 @@ class FirestoreSyncManager(private val context: Context) {
                 }
             }
             if (changedCount > 0) {
+                markServerWrite()
                 logSyncEvent(
                     "CATALOG_REPLACEMENT_SYNC",
                     "FIRESTORE_LIVE",
@@ -3210,9 +3742,10 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun deleteShopInFirestore(shopId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) return@withContext Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!hasVerifiedAuth()) return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required"))
         try {
             db.collection("shops").document(shopId).delete().await()
+            markServerWrite()
             logSyncEvent("OUTBOUND_RETAILER_DELETE", "FIRESTORE_LIVE", "Removed shop $shopId from cloud directory", 14L, true)
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -3225,10 +3758,8 @@ class FirestoreSyncManager(private val context: Context) {
 
     suspend fun pushCashCollection(collection: CashCollectionEntity): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val path = "cash_collections/${collection.id}"
         try {
             val docRef = db.collection("cash_collections").document(collection.id)
@@ -3266,6 +3797,7 @@ class FirestoreSyncManager(private val context: Context) {
                 payload["collectedAt"] = FieldValue.serverTimestamp()
                 docRef.set(payload, SetOptions.merge()).await()
             }
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
             logSyncEvent("OUTBOUND_CASH_COLLECTION", "FIRESTORE_LIVE", "Published collection ${collection.receiptNumber}: ₹${collection.amountCollected.toInt()}", latency, true)
             Result.success(Unit)
@@ -3283,10 +3815,8 @@ class FirestoreSyncManager(private val context: Context) {
         vanInventory: List<VanInventoryEntity>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         try {
             val safeDate = dispatch.dispatchDate.takeIf { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
                 ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
@@ -3336,6 +3866,7 @@ class FirestoreSyncManager(private val context: Context) {
                 batch.set(db.collection("van_inventory").document(entryId), entryPayload, SetOptions.merge())
             }
             batch.commit().await()
+            markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(15L)
             logSyncEvent("OUTBOUND_VAN_DISPATCH", "FIRESTORE_LIVE", "Synced Van Dispatch ${dispatch.id} (${dispatch.totalTrays} trays -> ${dispatch.staffName})", latency, true)
             Result.success(Unit)
@@ -3351,10 +3882,8 @@ class FirestoreSyncManager(private val context: Context) {
         entries: List<VanInventoryEntity>,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         if (entries.isEmpty()) return@withContext Result.success(Unit)
         try {
             val batch = db.batch()
@@ -3377,6 +3906,7 @@ class FirestoreSyncManager(private val context: Context) {
                 batch.set(db.collection("van_inventory").document(entryId), payload, SetOptions.merge())
             }
             batch.commit().await()
+            markServerWrite()
             logSyncEvent("OUTBOUND_VAN_STOCK", "FIRESTORE_LIVE", "Updated ${entries.size} live van stock entries", 14L, true)
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -3391,10 +3921,8 @@ class FirestoreSyncManager(private val context: Context) {
         replacement: ReturnReplacementEntity,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val path = "return_replacements/${replacement.id}"
         try {
             val docRef = db.collection("return_replacements").document(replacement.id)
@@ -3429,6 +3957,7 @@ class FirestoreSyncManager(private val context: Context) {
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 docRef.set(payload, SetOptions.merge()).await()
             }
+            markServerWrite()
             logSyncEvent("OUTBOUND_REPLACEMENT", "FIRESTORE_LIVE", "Synced replacement ${replacement.id} (${replacement.status})", 14L, true)
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -3447,10 +3976,8 @@ class FirestoreSyncManager(private val context: Context) {
         replacementFallback: ReturnReplacementEntity? = null,
         route: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val path = "return_replacements/$replacementId"
         try {
             val docRef = db.collection("return_replacements").document(replacementId)
@@ -3465,6 +3992,7 @@ class FirestoreSyncManager(private val context: Context) {
                         "ownerUid" to uid
                     )
                 ).await()
+                markServerWrite()
                 Result.success(Unit)
             } else if (replacementFallback != null) {
                 pushReturnReplacement(
@@ -3487,10 +4015,8 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun pushCategory(category: ArokyaCategoryEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
-        }
-        val uid = optionalOwnerUid()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val path = "arokya_categories/${category.id}"
         try {
             val payload = mapOf(
@@ -3508,6 +4034,7 @@ class FirestoreSyncManager(private val context: Context) {
                 "ownerUid" to uid
             )
             db.collection("arokya_categories").document(category.id).set(payload, SetOptions.merge()).await()
+            markServerWrite()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -3518,11 +4045,12 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun deleteCategoryInFirestore(categoryId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         try {
             db.collection("arokya_categories").document(categoryId).delete().await()
+            markServerWrite()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -3533,8 +4061,8 @@ class FirestoreSyncManager(private val context: Context) {
     }
 
     suspend fun syncAllCategoriesToFirestore(categories: List<ArokyaCategoryEntity>): Result<Int> = withContext(Dispatchers.IO) {
-        if (!isFirebaseInitialized()) {
-            return@withContext Result.failure(IllegalStateException("Firebase not initialized."))
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         try {
             val existingIds = db.collection("arokya_categories").get().await().documents.map { it.id }.toSet()
@@ -3552,4 +4080,104 @@ class FirestoreSyncManager(private val context: Context) {
             Result.failure(e)
         }
     }
+
+    suspend fun pushSupplier(supplier: ArokyaSupplierEntity): Result<Unit> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val path = "arokya_suppliers/${supplier.id}"
+        try {
+            val payload = mapOf(
+                "supplierId" to supplier.id.take(128),
+                "name" to supplier.name.trim().take(150),
+                "supplierCode" to supplier.supplierCode.trim().take(64),
+                "contactPerson" to supplier.contactPerson.trim().take(120),
+                "phone" to supplier.phone.trim().take(32),
+                "plantLocation" to supplier.plantLocation.trim().take(160),
+                "gstin" to supplier.gstin.trim().take(32),
+                "email" to supplier.email.trim().take(128),
+                "outstandingCreditBalance" to supplier.outstandingCreditBalance.coerceAtLeast(0.0),
+                "paymentTerms" to supplier.paymentTerms.trim().take(120),
+                "isActive" to supplier.isActive,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMillis" to System.currentTimeMillis(),
+                "ownerUid" to uid
+            )
+            db.collection("arokya_suppliers")
+                .document(supplier.id)
+                .set(payload, SetOptions.merge())
+                .await()
+            markServerWrite()
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
+            logSyncEvent("OUTBOUND_SUPPLIER", "FIRESTORE_LIVE", "Published supplier ${supplier.name}", latency, true)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushCustomerOrder(order: CustomerOrderEntity): Result<Unit> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val docId = order.effectiveRemoteDocId
+        val path = "customer_orders/$docId"
+        try {
+            val effectiveOwnerUid = order.createdByUid.ifBlank { uid }
+            val payload = mapOf(
+                "orderId" to docId,
+                "localId" to order.id.coerceAtLeast(1L),
+                "customerName" to order.customerName.trim().take(160),
+                "productName" to order.productName.trim().take(200),
+                "productQuantity" to order.productQuantity.coerceAtLeast(1),
+                "orderDate" to order.orderDate,
+                "status" to order.status.trim().take(40),
+                "notes" to order.notes.trim().take(500),
+                "createdByStaffId" to order.createdByStaffId.trim().take(128),
+                "assignedStaffId" to order.assignedStaffId.trim().take(128),
+                "assignedStaffName" to order.assignedStaffName.trim().take(120),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to order.updatedAt.coerceAtLeast(System.currentTimeMillis()),
+                "ownerUid" to effectiveOwnerUid
+            )
+            db.collection("customer_orders")
+                .document(docId)
+                .set(payload, SetOptions.merge())
+                .await()
+            markServerWrite()
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(14L)
+            logSyncEvent("OUTBOUND_CUSTOMER_ORDER", "FIRESTORE_LIVE", "Synced customer order $docId (${order.customerName})", latency, true)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomerOrderInFirestore(remoteDocOrLocalId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        val clean = remoteDocOrLocalId.trim()
+        if (clean.isBlank()) return@withContext Result.success(Unit)
+        val docId = if (clean.startsWith("CO-")) clean else "CO-$clean"
+        try {
+            db.collection("customer_orders").document(docId).delete().await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "customer_orders/$docId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomerOrderInFirestore(orderId: Long): Result<Unit> =
+        deleteCustomerOrderInFirestore("CO-$orderId")
 }

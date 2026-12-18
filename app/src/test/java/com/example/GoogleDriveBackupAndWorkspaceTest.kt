@@ -55,6 +55,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -599,7 +600,7 @@ class GoogleDriveBackupAndWorkspaceTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("card_google_drive_backup").assertIsDisplayed()
-        composeRule.onNodeWithText("Full Drive File Management (drive + drive.file)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("App-Scoped Drive Backup (drive.file)").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("switch_drive_auto_backup").performScrollTo().performClick()
         assertEquals(false, toggledValue)
 
@@ -615,30 +616,36 @@ class GoogleDriveBackupAndWorkspaceTest {
     }
 
     @Test
-    fun `Google Drive OAuth configuration includes full drive scope and helper builds valid requests`() {
-        assertTrue(GoogleDriveConfig.ALL_DRIVE_SCOPES.contains("https://www.googleapis.com/auth/drive"))
+    fun `Google Drive OAuth configuration uses least-privilege drive file scope isolated from Sheets`() {
+        assertFalse(GoogleDriveConfig.ALL_DRIVE_SCOPES.contains("https://www.googleapis.com/auth/drive"))
         assertTrue(GoogleDriveConfig.ALL_DRIVE_SCOPES.contains("https://www.googleapis.com/auth/drive.file"))
 
-        assertTrue(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.contains("https://www.googleapis.com/auth/drive"))
-        assertTrue(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.contains("https://www.googleapis.com/auth/drive.file"))
+        assertFalse(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.contains("https://www.googleapis.com/auth/drive"))
+        assertFalse(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.contains("https://www.googleapis.com/auth/drive.file"))
         assertTrue(GoogleSheetsConfig.ALL_WORKSPACE_SCOPES.contains("https://www.googleapis.com/auth/spreadsheets"))
 
         val workspaceReq = GoogleSheetsOAuthHelper.buildAuthorizationRequest()
         val workspaceScopes = workspaceReq.requestedScopes.map { it.scopeUri }.toSet()
-        assertTrue(workspaceScopes.contains("https://www.googleapis.com/auth/drive"))
+        assertFalse(workspaceScopes.contains("https://www.googleapis.com/auth/drive"))
+        assertFalse(workspaceScopes.contains("https://www.googleapis.com/auth/drive.file"))
         assertTrue(workspaceScopes.contains("https://www.googleapis.com/auth/spreadsheets"))
 
         val driveReq = GoogleSheetsOAuthHelper.buildDriveAuthorizationRequest()
         val driveScopes = driveReq.requestedScopes.map { it.scopeUri }.toSet()
-        assertTrue(driveScopes.contains("https://www.googleapis.com/auth/drive"))
+        assertFalse(driveScopes.contains("https://www.googleapis.com/auth/drive"))
         assertTrue(driveScopes.contains("https://www.googleapis.com/auth/drive.file"))
 
-        GoogleSheetsOAuthHelper.clearCachedToken()
+        GoogleSheetsOAuthHelper.clearAllCachedTokensForTest()
         assertFalse(GoogleSheetsOAuthHelper.hasFullDriveScope())
-        GoogleSheetsOAuthHelper.cacheToken("token-full-drive", GoogleDriveConfig.ALL_DRIVE_SCOPES)
-        assertTrue(GoogleSheetsOAuthHelper.hasFullDriveScope())
-        assertEquals("token-full-drive", GoogleSheetsOAuthHelper.getCachedTokenOrNull())
-        GoogleSheetsOAuthHelper.clearCachedToken()
+        GoogleSheetsOAuthHelper.cacheDriveToken("token-drive-only", GoogleDriveConfig.ALL_DRIVE_SCOPES)
+        GoogleSheetsOAuthHelper.cacheSheetsToken("token-sheets-only", GoogleSheetsConfig.SHEETS_ONLY_SCOPES)
+        assertFalse(GoogleSheetsOAuthHelper.hasFullDriveScope())
+        assertEquals("token-drive-only", GoogleSheetsOAuthHelper.getCachedDriveTokenOrNull())
+        assertEquals("token-sheets-only", GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull())
+        GoogleSheetsOAuthHelper.clearSheetsCachedToken()
+        assertEquals("token-drive-only", GoogleSheetsOAuthHelper.getCachedDriveTokenOrNull())
+        assertNull(GoogleSheetsOAuthHelper.getCachedSheetsTokenOrNull())
+        GoogleSheetsOAuthHelper.clearAllCachedTokensForTest()
     }
 
     @Test

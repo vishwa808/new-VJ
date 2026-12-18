@@ -252,8 +252,8 @@ class AppsScriptSheetWebhookTest {
     fun `GoogleSheetsPreferences persists sheetWebhookUrl and builds virtual workbook`() {
         val prefs = GoogleSheetsPreferences(appContext)
         val repo = GoogleSheetsSyncRepository(appContext, preferences = prefs)
-        assertEquals(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, repo.getSheetWebhookUrl())
-        assertEquals(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, BuildConfig.SHEET_WEBHOOK_URL)
+        assertEquals("", repo.getSheetWebhookUrl())
+        assertEquals("UNSET", BuildConfig.SHEET_WEBHOOK_URL)
 
         val url = "https://script.google.com/macros/s/AKfycbyCustomSheetUrl/exec"
 
@@ -277,9 +277,10 @@ class AppsScriptSheetWebhookTest {
         val errorStatusClient = AppsScriptWebhookClient(FakeWebhookTransport(statusCode = 200, responseBody = """{"status":"error","message":"Denied"}"""))
         val payload = AppsScriptWebhookPayload(action = "ORDER_CONFIRMED", branchId = "VJ-HQ")
 
-        assertTrue(okClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isSuccess)
-        assertTrue(statusSuccessClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isSuccess)
-        assertTrue(errorStatusClient.postPayload(GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL, payload).isFailure)
+        val fakeUrl = "https://script.google.com/macros/s/AKfycbxTestFakeDeployment/exec"
+        assertTrue(okClient.postPayload(fakeUrl, payload).isSuccess)
+        assertTrue(statusSuccessClient.postPayload(fakeUrl, payload).isSuccess)
+        assertTrue(errorStatusClient.postPayload(fakeUrl, payload).isFailure)
     }
 
     @Test

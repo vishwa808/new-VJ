@@ -26,6 +26,14 @@ keytool -genkeypair -v \
 Verify fingerprints (needed for Firebase & Google Sign-In):
 
 ```bash
+# Linux / macOS
+./gradlew signingReport
+keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android
+```
+
+```powershell
+# Windows (PowerShell / CMD)
+.\gradlew.bat signingReport
 keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android
 ```
 
@@ -50,7 +58,7 @@ In your GitHub repository, open **Settings -> Secrets and variables -> Actions**
 
 | Secret Name | Required | Description |
 | --- | --- | --- |
-| `GOOGLE_SERVICES_JSON` | Yes (for cloud sync) | Full raw JSON contents of your Firebase `google-services.json`. Validated via `python3` in CI. If omitted, CI generates an offline placeholder (`project_id: vj-agency-offline`) and emits a warning that cloud sync will not work. |
+| `GOOGLE_SERVICES_JSON` | Yes | Full raw JSON contents of your real Firebase `app/google-services.json` (`gen-lang-client-0123639539`). Validated via `python3` in CI for non-placeholder `project_id` and package `com.aistudio.ganonoraagency.gvordx`. **The CI build fails immediately if omitted or placeholder.** |
 | `KEYSTORE_BASE64` | Yes (for upgradeable releases) | Base64-encoded release `.jks` keystore (`base64 -w 0 vj_agency_release.jks`). If omitted, CI generates a temporary keystore with a random password and uploads `VJ-Agency-Keystore-BACKUP` as an artifact (updates signed with a temp keystore cannot install over prior builds). |
 | `KEYSTORE_PASSWORD` | Yes when `KEYSTORE_BASE64` is set | Keystore store password. |
 | `KEY_ALIAS` | Yes when `KEYSTORE_BASE64` is set | Signing key alias inside the `.jks` file. |
@@ -78,15 +86,27 @@ Store the release keystore and passwords securely in a password manager; never c
 
 ## 3. Firebase, OAuth & Security Configuration
 
-### 3.1 Register SHA-1 and SHA-256 Certificates
-1. Extract SHA-1 and SHA-256 from **both** your `debug.keystore` and your permanent release `.jks` (and Play App Signing key if publishing via Google Play):
-   ```bash
-   keytool -list -v -keystore vj_agency_release.jks -alias <YOUR_KEY_ALIAS>
-   ```
-2. Open **Firebase Console -> Project Settings -> Your apps -> Android (`com.aistudio.ganonoraagency.gvordx`) -> Add fingerprint**.
-3. Add SHA-1 and SHA-256 for every signing key used on devices.
-4. Re-download `google-services.json` so it includes the Web OAuth client (`client_type: 3`), which generates `R.string.default_web_client_id` for Jetpack Credential Manager Google Sign-In.
-5. Update `GOOGLE_SERVICES_JSON` in GitHub Secrets.
+### 3.1 Enable Google Sign-In & Register SHA-1 / SHA-256 Certificates
+1. In **Firebase Console -> Build -> Authentication -> Sign-in method**, enable **Google** and set the project support email (e.g., `capvishwavs360d@gmail.com`).
+2. Extract SHA-1 and SHA-256 from **both** your debug keystore and your permanent release `.jks` (plus Play App Signing key if publishing via Google Play):
+   - **Recorded Debug Keystore Fingerprints (`debugConfig`):**
+     - **SHA-1:** `9C:17:73:B0:DB:D0:28:CF:2F:C3:D6:93:1B:19:9C:A3:B1:95:91:31`
+     - **SHA-256:** `19:C6:89:9D:BF:AA:47:C8:46:32:85:10:EB:50:DD:EF:EA:86:2C:71:EA:44:BF:72:41:75:B3:27:62:A2:77:00`
+   - **Release Keystore (`vj_agency_release.jks` / `my-upload-key.jks`):**
+     ```powershell
+     # Windows
+     .\gradlew.bat signingReport
+     keytool -list -v -keystore vj_agency_release.jks -alias <YOUR_KEY_ALIAS>
+     ```
+     ```bash
+     # Linux / macOS
+     ./gradlew signingReport
+     keytool -list -v -keystore vj_agency_release.jks -alias <YOUR_KEY_ALIAS>
+     ```
+3. Open **Firebase Console -> Project Settings -> Your apps -> Android (`com.aistudio.ganonoraagency.gvordx`) -> Add fingerprint**.
+4. Add SHA-1 and SHA-256 for **every** signing key (debug + release) used on physical devices.
+5. Re-download `app/google-services.json` after registering SHA-1/SHA-256 so it contains both the Android OAuth client (`client_type: 1`) and Web OAuth client (`client_type: 3`, which generates `R.string.default_web_client_id` for Credential Manager Google Sign-In; without `client_type: 1`, real devices hit `DEVELOPER_ERROR` / error `10`).
+6. Update `GOOGLE_SERVICES_JSON` in GitHub Secrets.
 
 ### 3.2 Configure OAuth Consent Screen & Test Users
 1. Open **Google Cloud Console -> APIs & Services -> OAuth consent screen**.
@@ -100,9 +120,10 @@ Install the Firebase CLI (`npm install -g firebase-tools`), sign in (`firebase l
 firebase deploy --only firestore:rules
 ```
 
-> **Important (`(default)` Spark Plan Database):**
+> **Important (`(default)` Spark Plan Database & User Authorization):**
 > - All Firestore connections across the Android app, `firebase.json`, `app/src/main/res/values/firebase_applet_config.xml`, and `firestore.test.js` target the standard **`(default)`** Cloud Firestore database so the app runs on Firebase's free Spark plan.
 > - Running `firebase deploy --only firestore:rules` deploys `firestore.rules` directly to `(default)`.
+> - Ensure Admin and Delivery Employee Gmail addresses (with verified emails) are registered in **Admin -> Staff Management** / Firestore `authorized_emails` so `firestore.rules` grants read/write access.
 
 ### 3.4 Restrict the Firebase API Key in Google Cloud Console
 1. Open **Google Cloud Console -> APIs & Services -> Credentials**.

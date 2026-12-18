@@ -29,9 +29,9 @@ class GoogleDriveAutoBackupWorker(
             return Result.success()
         }
 
-        val token = GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(applicationContext)
+        val token = GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(applicationContext)
         if (token.isNullOrBlank()) {
-            Log.i(TAG, "No cached/silent Workspace OAuth token available; waiting for user consent")
+            Log.i(TAG, "No cached/silent Drive OAuth token available; waiting for user consent")
             return Result.failure()
         }
 
@@ -51,8 +51,12 @@ class GoogleDriveAutoBackupWorker(
         } else {
             val err = backupRes.exceptionOrNull()
             when {
-                err is GoogleDriveApiException && (err.statusCode == 401 || err.statusCode == 403) -> {
-                    Log.w(TAG, "Auth rejected during Drive auto-backup (${err.statusCode})")
+                err is GoogleDriveApiException && err.statusCode == 401 -> {
+                    Log.w(TAG, "Drive token expired/revoked (401) during auto-backup; reauthorization required")
+                    Result.failure()
+                }
+                err is GoogleDriveApiException && err.statusCode == 403 -> {
+                    Log.w(TAG, "Drive access denied (403${err.errorReason?.let { ", $it" } ?: ""}) during auto-backup")
                     Result.failure()
                 }
                 err is IOException || (err is GoogleDriveApiException && err.statusCode >= 500) -> {

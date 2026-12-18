@@ -5,14 +5,12 @@ import org.json.JSONArray
 
 object GoogleSheetsConfig {
     const val SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
-    const val DRIVE_FULL_SCOPE = "https://www.googleapis.com/auth/drive"
     const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-    val ALL_WORKSPACE_SCOPES = listOf(SHEETS_SCOPE, DRIVE_FULL_SCOPE, DRIVE_FILE_SCOPE)
+    val SHEETS_ONLY_SCOPES = listOf(SHEETS_SCOPE)
+    val ALL_WORKSPACE_SCOPES = SHEETS_ONLY_SCOPES
 
     const val DEFAULT_WORKBOOK_TITLE = "VJ Agency Live Orders"
     const val UNSET_VALUE = "UNSET"
-    const val DEFAULT_SHEET_WEBHOOK_URL =
-        "https://script.google.com/macros/s/AKfycbznalmbmPSs3UsdrrTLPEDmynRPmrklGsmxXQKaVXukT6loFcsikHWBSahLKGZlba_tTQ/exec"
     const val CONFIG_DOC_ID = "google_sheets"
     const val ORDERS_TAB = "Orders"
     const val ORDER_ITEMS_TAB = "Order_Items"
@@ -139,7 +137,7 @@ class GoogleSheetsPreferences(context: Context) {
         ) {
             return buildConfigUrl
         }
-        return GoogleSheetsConfig.DEFAULT_SHEET_WEBHOOK_URL
+        return ""
     }
 
     fun isWebhookConfigured(): Boolean = getSheetWebhookUrl().isNotBlank()
@@ -227,6 +225,58 @@ class GoogleSheetsPreferences(context: Context) {
         }
     }
 
+    fun getSheetsRetryCount(eventId: String): Int {
+        if (eventId.isBlank()) return 0
+        val json = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_RETRY_COUNTS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: return 0
+        return json.optInt(eventId, 0).coerceAtLeast(0)
+    }
+
+    fun incrementSheetsRetryCount(eventId: String): Int {
+        if (eventId.isBlank()) return 0
+        val json = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_RETRY_COUNTS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: org.json.JSONObject()
+        val next = json.optInt(eventId, 0).coerceAtLeast(0) + 1
+        json.put(eventId, next)
+        prefs.edit().putString(KEY_SHEETS_RETRY_COUNTS, json.toString()).apply()
+        return next
+    }
+
+    fun saveSheetsLastError(eventId: String, error: String) {
+        if (eventId.isBlank()) return
+        val json = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_LAST_ERRORS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: org.json.JSONObject()
+        json.put(eventId, GoogleSheetsOAuthHelper.redactSensitiveText(error).take(300))
+        prefs.edit().putString(KEY_SHEETS_LAST_ERRORS, json.toString()).apply()
+    }
+
+    fun getSheetsLastError(eventId: String): String? {
+        if (eventId.isBlank()) return null
+        val json = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_LAST_ERRORS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: return null
+        return json.optString(eventId, "").takeIf { it.isNotBlank() }
+    }
+
+    fun clearSheetsRetryState(eventId: String) {
+        if (eventId.isBlank()) return
+        val counts = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_RETRY_COUNTS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: org.json.JSONObject()
+        val errors = runCatching {
+            org.json.JSONObject(prefs.getString(KEY_SHEETS_LAST_ERRORS, "{}").orEmpty().ifBlank { "{}" })
+        }.getOrNull() ?: org.json.JSONObject()
+        counts.remove(eventId)
+        errors.remove(eventId)
+        prefs.edit()
+            .putString(KEY_SHEETS_RETRY_COUNTS, counts.toString())
+            .putString(KEY_SHEETS_LAST_ERRORS, errors.toString())
+            .apply()
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
     }
@@ -242,5 +292,7 @@ class GoogleSheetsPreferences(context: Context) {
         private const val KEY_UPDATED_AT = "updated_at"
         private const val KEY_SYNCED_ORDER_IDS = "synced_order_ids"
         private const val KEY_SHEET_WEBHOOK_URL = "sheet_webhook_url"
+        private const val KEY_SHEETS_RETRY_COUNTS = "sheets_outbox_retry_counts"
+        private const val KEY_SHEETS_LAST_ERRORS = "sheets_outbox_last_errors"
     }
 }

@@ -128,6 +128,7 @@ class AgencyRepository(private val database: AppDatabase) {
     private val productDao = database.productDao()
     private val productVariantDao = database.productVariantDao()
     private val orderDao = database.orderDao()
+    private val customerOrderDao = database.customerOrderDao()
     private val dailyClosingDao = database.dailyClosingDao()
     private val returnReplacementDao = database.returnReplacementDao()
     private val syncOutboxDao = database.syncOutboxDao()
@@ -253,7 +254,13 @@ class AgencyRepository(private val database: AppDatabase) {
         cashCollectionDao.markSynced(id)
     }
 
-    suspend fun queueOutboxEvent(eventType: String, entityId: String, payloadJson: String) {
+    suspend fun queueOutboxEvent(
+        eventType: String,
+        entityId: String,
+        payloadJson: String,
+        sheetsStatus: String = "NOT_APPLICABLE",
+        firestoreStatus: String = "PENDING"
+    ) {
         val idempotencyKey = "$eventType-$entityId-${UUID.randomUUID()}"
         syncOutboxDao.insertEvent(
             SyncOutboxEntity(
@@ -262,7 +269,54 @@ class AgencyRepository(private val database: AppDatabase) {
                 entityId = entityId,
                 payloadJson = payloadJson,
                 status = "PENDING",
-                idempotencyKey = idempotencyKey
+                idempotencyKey = idempotencyKey,
+                firestoreStatus = firestoreStatus,
+                sheetsStatus = sheetsStatus
+            )
+        )
+    }
+
+    suspend fun getPendingOutboxEvents(): List<SyncOutboxEntity> = syncOutboxDao.getPendingEvents()
+
+    suspend fun getPendingSheetsOutboxEvents(): List<SyncOutboxEntity> = syncOutboxDao.getPendingSheetsEvents()
+
+    suspend fun getFailedOutboxEvents(): List<SyncOutboxEntity> = syncOutboxDao.getFailedEvents()
+
+    suspend fun retryFailedOutboxEvents(): Int = syncOutboxDao.resetFailedFirestoreEventsToPending()
+
+    suspend fun updateOutboxSheetsStatusOnly(id: String, sheetsStatus: String) {
+        syncOutboxDao.updateSheetsStatusOnly(id = id, sheetsStatus = sheetsStatus)
+    }
+
+    suspend fun updateOutboxChannelStatuses(
+        id: String,
+        status: String,
+        firestoreStatus: String,
+        sheetsStatus: String,
+        lastError: String?,
+        lastAttemptAt: Long?,
+        syncedAt: Long?,
+        retryIncrement: Int = 0
+    ) {
+        syncOutboxDao.updateChannelStatuses(
+            id = id,
+            status = status,
+            firestoreStatus = firestoreStatus,
+            sheetsStatus = sheetsStatus,
+            lastError = lastError,
+            lastAttemptAt = lastAttemptAt,
+            syncedAt = syncedAt,
+            retryIncrement = retryIncrement
+        )
+    }
+
+    suspend fun logOutboxBatchExecution(totalProcessed: Int, successCount: Int, failedCount: Int) {
+        auditLogDao.insertLog(
+            AuditLogEntity(
+                userId = "SYSTEM",
+                userName = "Cloud Sync Worker",
+                action = "OUTBOX_SYNC_EXECUTED",
+                details = "Processed $totalProcessed outbox events ($successCount synced, $failedCount pending/failed)."
             )
         )
     }
@@ -336,6 +390,74 @@ class AgencyRepository(private val database: AppDatabase) {
 
     suspend fun deleteStreamedShop(shopId: String) {
         shopDao.deleteShop(shopId)
+    }
+
+    suspend fun getSupplierById(supplierId: String): ArokyaSupplierEntity? =
+        arokyaSupplierDao.getSupplierById(supplierId)
+
+    suspend fun getAllSuppliersSnapshot(): List<ArokyaSupplierEntity> =
+        arokyaSupplierDao.getAllSuppliersList()
+
+    suspend fun upsertStreamedSupplier(supplier: ArokyaSupplierEntity) {
+        arokyaSupplierDao.insertSupplier(supplier)
+    }
+
+    suspend fun deleteStreamedSupplier(supplierId: String) {
+        arokyaSupplierDao.deleteSupplier(supplierId)
+    }
+
+    suspend fun getCustomerOrderById(orderId: Long): com.example.data.model.CustomerOrderEntity? =
+        customerOrderDao.getOrderById(orderId)
+
+    suspend fun getCustomerOrderByRemoteDocId(remoteDocId: String): com.example.data.model.CustomerOrderEntity? =
+        customerOrderDao.getOrderByRemoteDocId(remoteDocId)
+
+    suspend fun getAllCustomerOrdersSnapshot(): List<com.example.data.model.CustomerOrderEntity> =
+        customerOrderDao.getAllOrdersList()
+
+    suspend fun upsertStreamedCustomerOrder(order: com.example.data.model.CustomerOrderEntity) {
+        val targetRemoteDocId = order.effectiveRemoteDocId
+        val hasPendingDelete = syncOutboxDao.getPendingEvents().any { pending ->
+            if (pending.eventType != "CUSTOMER_ORDER_DELETED") return@any false
+            if (pending.entityId == targetRemoteDocId) return@any true
+            val json = runCatching { org.json.JSONObject(pending.payloadJson) }.getOrNull()
+            json?.optString("remoteDocId") == targetRemoteDocId
+        }
+        if (hasPendingDelete) return
+
+        val existing = customerOrderDao.getOrderByRemoteDocId(targetRemoteDocId)
+        if (existing != null) {
+            if (existing.updatedAt > order.updatedAt) return
+            customerOrderDao.insertOrder(
+                order.copy(
+                    id = existing.id,
+                    remoteDocId = targetRemoteDocId
+                )
+            )
+        } else {
+            customerOrderDao.insertOrder(
+                order.copy(
+                    id = 0L,
+                    remoteDocId = targetRemoteDocId
+                )
+            )
+        }
+    }
+
+    suspend fun deleteStreamedCustomerOrder(orderId: Long) {
+        customerOrderDao.deleteOrderById(orderId)
+    }
+
+    suspend fun deleteStreamedCustomerOrderByRemoteId(remoteDocOrLocalId: String) {
+        val trimmed = remoteDocOrLocalId.trim()
+        if (trimmed.isBlank()) return
+        customerOrderDao.deleteOrderByRemoteDocId(trimmed)
+        trimmed.toLongOrNull()?.let { numericId ->
+            val existing = customerOrderDao.getOrderById(numericId)
+            if (existing != null && (existing.remoteDocId.isBlank() || existing.remoteDocId == "CO-$numericId")) {
+                customerOrderDao.deleteOrderById(numericId)
+            }
+        }
     }
 
     suspend fun updateProductPricingAndAddStock(productId: String, mrp: Double, sellingPrice: Double, purchaseCost: Double, addStock: Int, updatedAt: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
@@ -1771,6 +1893,24 @@ class AgencyRepository(private val database: AppDatabase) {
         }
         database.withTransaction {
             arokyaSupplierDao.insertSupplier(supplier)
+            val now = System.currentTimeMillis()
+            val payload = JSONObject().apply {
+                put("supplierId", supplier.id)
+                put("name", supplier.name)
+                put("supplierCode", supplier.supplierCode)
+                put("outstandingCreditBalance", supplier.outstandingCreditBalance)
+                put("updatedAt", now)
+            }.toString()
+            syncOutboxDao.insertEvent(
+                SyncOutboxEntity(
+                    id = UUID.randomUUID().toString(),
+                    eventType = "SUPPLIER_UPSERT",
+                    entityId = supplier.id,
+                    payloadJson = payload,
+                    status = "PENDING",
+                    idempotencyKey = "SUP-ADD-${supplier.id}-$now"
+                )
+            )
             auditLogDao.insertLog(
                 AuditLogEntity(
                     userId = admin.id,
@@ -1801,6 +1941,24 @@ class AgencyRepository(private val database: AppDatabase) {
 
         database.withTransaction {
             arokyaSupplierDao.adjustCreditBalance(supplierId, -amount)
+            val now = System.currentTimeMillis()
+            val payload = JSONObject().apply {
+                put("supplierId", supplierId)
+                put("amount", amount)
+                put("paymentMode", paymentMode)
+                put("reference", reference)
+                put("updatedAt", now)
+            }.toString()
+            syncOutboxDao.insertEvent(
+                SyncOutboxEntity(
+                    id = UUID.randomUUID().toString(),
+                    eventType = "SUPPLIER_UPSERT",
+                    entityId = supplierId,
+                    payloadJson = payload,
+                    status = "PENDING",
+                    idempotencyKey = "SUP-PAY-$supplierId-$now"
+                )
+            )
             auditLogDao.insertLog(
                 AuditLogEntity(
                     userId = admin.id,
@@ -1823,6 +1981,22 @@ class AgencyRepository(private val database: AppDatabase) {
         }
         database.withTransaction {
             arokyaSupplierDao.updateCreditBalance(supplierId, newBalance)
+            val now = System.currentTimeMillis()
+            val payload = JSONObject().apply {
+                put("supplierId", supplierId)
+                put("newBalance", newBalance)
+                put("updatedAt", now)
+            }.toString()
+            syncOutboxDao.insertEvent(
+                SyncOutboxEntity(
+                    id = UUID.randomUUID().toString(),
+                    eventType = "SUPPLIER_UPSERT",
+                    entityId = supplierId,
+                    payloadJson = payload,
+                    status = "PENDING",
+                    idempotencyKey = "SUP-BAL-$supplierId-$now"
+                )
+            )
             auditLogDao.insertLog(
                 AuditLogEntity(
                     userId = admin.id,
@@ -2501,39 +2675,71 @@ class AgencyRepository(private val database: AppDatabase) {
             return SyncResult(0, 0, 0, "All VJ local records are synchronized with live cloud backend.")
         }
 
+        if (remoteExecutor == null) {
+            val attemptAt = System.currentTimeMillis()
+            for (event in pendingEvents) {
+                syncOutboxDao.updateChannelStatuses(
+                    id = event.id,
+                    status = "RETRY",
+                    firestoreStatus = if (event.firestoreStatus == "SYNCED") "SYNCED" else "RETRY",
+                    sheetsStatus = event.sheetsStatus,
+                    lastError = "No remote cloud executor configured",
+                    lastAttemptAt = attemptAt,
+                    syncedAt = null,
+                    retryIncrement = 1
+                )
+            }
+            return SyncResult(
+                totalProcessed = pendingEvents.size,
+                successCount = 0,
+                failedCount = pendingEvents.size,
+                message = "No remote cloud executor configured; ${pendingEvents.size} event(s) kept queued."
+            )
+        }
+
         var successCount = 0
         var failedCount = 0
 
         for (event in pendingEvents) {
+            val attemptAt = System.currentTimeMillis()
             try {
-                val execResult = if (remoteExecutor != null) {
-                    remoteExecutor(event)
-                } else {
-                    Result.success(Unit)
-                }
+                val execResult = remoteExecutor(event)
                 if (execResult.isSuccess) {
                     val syncTimestamp = System.currentTimeMillis()
-                    syncOutboxDao.updateEventStatus(
+                    syncOutboxDao.updateChannelStatuses(
                         id = event.id,
                         status = "SYNCED",
+                        firestoreStatus = "SYNCED",
+                        sheetsStatus = event.sheetsStatus,
+                        lastError = null,
+                        lastAttemptAt = attemptAt,
                         syncedAt = syncTimestamp,
                         retryIncrement = 0
                     )
                     successCount++
                 } else {
                     failedCount++
-                    syncOutboxDao.updateEventStatus(
+                    val errMsg = execResult.exceptionOrNull()?.message ?: "Outbox execution failed"
+                    syncOutboxDao.updateChannelStatuses(
                         id = event.id,
                         status = "RETRY",
+                        firestoreStatus = "RETRY",
+                        sheetsStatus = event.sheetsStatus,
+                        lastError = errMsg,
+                        lastAttemptAt = attemptAt,
                         syncedAt = null,
                         retryIncrement = 1
                     )
                 }
             } catch (e: Exception) {
                 failedCount++
-                syncOutboxDao.updateEventStatus(
+                syncOutboxDao.updateChannelStatuses(
                     id = event.id,
                     status = "RETRY",
+                    firestoreStatus = "RETRY",
+                    sheetsStatus = event.sheetsStatus,
+                    lastError = e.message ?: "Outbox exception",
+                    lastAttemptAt = attemptAt,
                     syncedAt = null,
                     retryIncrement = 1
                 )

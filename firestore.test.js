@@ -1220,4 +1220,832 @@ test("arokya_categories allow authenticated read and Admin-only writes", async (
   await assertSucceeds(adminDb.collection("arokya_categories").doc("CAT-VJ-MILK").delete());
 });
 
+test("arokya_suppliers enforce active Admin/Staff reads, Admin-only writes, and stranger block", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const strangerDb = testEnv.authenticatedContext("uid-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+  const now = new Date(Date.now() - 1000);
+
+  const validSupplier = {
+    supplierId: "SUP-ARO-01",
+    name: "Hatsun Agro Product Ltd.",
+    supplierCode: "HAPL-01",
+    contactPerson: "Senthil",
+    phone: "9842100001",
+    plantLocation: "Madurai Cold Hub",
+    gstin: "33AAACH1234A1Z5",
+    email: "dispatch@hap.in",
+    outstandingCreditBalance: 0,
+    paymentTerms: "15 Days Net Credit",
+    isActive: true,
+    updatedAt: now,
+    updatedAtMillis: Date.now() - 1000,
+    ownerUid: "uid-admin-1",
+  };
+
+  await assertSucceeds(adminDb.collection("arokya_suppliers").doc("SUP-ARO-01").set(validSupplier));
+  await assertSucceeds(staff1Db.collection("arokya_suppliers").get());
+  await assertFails(strangerDb.collection("arokya_suppliers").get());
+  await assertFails(
+    staff1Db.collection("arokya_suppliers").doc("SUP-STAFF-BAD").set({
+      ...validSupplier,
+      supplierId: "SUP-STAFF-BAD",
+      ownerUid: "uid-staff-1",
+    })
+  );
+  await assertSucceeds(adminDb.collection("arokya_suppliers").doc("SUP-ARO-01").delete());
+});
+
+test("customer_orders allow Admin & active Staff read/create/update, Admin-only delete, and deny strangers", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const strangerDb = testEnv.authenticatedContext("uid-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+  const now = new Date(Date.now() - 1000);
+
+  const validCustOrder = {
+    orderId: "CO-1",
+    localId: 1,
+    customerName: "Sri Murugan Mart",
+    productName: "500ML MILK (Full Cream)",
+    productQuantity: 5,
+    orderDate: Date.now() - 500,
+    status: "PENDING",
+    notes: "Morning drop",
+    updatedAt: now,
+    updatedAtLong: Date.now() - 500,
+    ownerUid: "uid-staff-1",
+  };
+
+  await assertSucceeds(staff1Db.collection("customer_orders").doc("CO-1").set(validCustOrder));
+  await assertSucceeds(adminDb.collection("customer_orders").get());
+  await assertFails(strangerDb.collection("customer_orders").get());
+  await assertSucceeds(
+    staff1Db.collection("customer_orders").doc("CO-1").update({
+      status: "CONFIRMED",
+      updatedAt: new Date(Date.now() - 200),
+      updatedAtLong: Date.now() - 200,
+    })
+  );
+  await assertFails(staff1Db.collection("customer_orders").doc("CO-1").delete());
+  await assertSucceeds(adminDb.collection("customer_orders").doc("CO-1").delete());
+});
+
+test("orders accept customerType, totalPurchaseCost, and netProfit fields while products block stranger reads", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const strangerDb = testEnv.authenticatedContext("uid-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    adminDb.collection("products").doc("PROD-TEST-PROFIT").set({
+      productId: "PROD-TEST-PROFIT",
+      name: "500ML MILK (Full Cream)",
+      packSize: "500ML",
+      trayCount: 28,
+      sellingPrice: 1148,
+      mrp: 1204,
+      purchaseCost: 1106,
+      stockQty: 40,
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+  await assertFails(strangerDb.collection("products").get());
+  await assertFails(strangerDb.collection("arokya_categories").get());
+
+  await assertSucceeds(
+    staff1Db.collection("orders").doc("ORD-PROFIT-01").set({
+      orderId: "ORD-PROFIT-01",
+      shopId: "SHOP-L1-01",
+      shopName: "Sri Murugan Mart",
+      staffId: "USR-STAFF-01",
+      staffName: "Rajesh Kumar",
+      route: ROUTE_1,
+      status: "CONFIRMED",
+      totalAmount: 1148,
+      customerType: "RETAILER",
+      totalPurchaseCost: 1106,
+      netProfit: 42,
+      totalRetailerMargin: 56,
+      paymentMode: "CASH",
+      cashReceived: 1148,
+      deliveryStatus: "DELIVERED",
+      createdAt: now,
+      updatedAt: now,
+      ownerUid: "uid-staff-1",
+      items: [{ productId: "PROD-TEST-PROFIT", productName: "500ML MILK (Full Cream)", quantity: 1 }],
+    })
+  );
+});
+
+test("SECURITY REGRESSION: unauthenticated access denied across all 18 collections", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+  const collections = [
+    "orders",
+    "products",
+    "payments",
+    "shops",
+    "expenses",
+    "daily_closings",
+    "supplier_inward_purchases",
+    "agency_config",
+    "staff_directory",
+    "authorized_emails",
+    "users",
+    "cash_collections",
+    "van_dispatches",
+    "van_inventory",
+    "return_replacements",
+    "arokya_categories",
+    "arokya_suppliers",
+    "customer_orders",
+  ];
+  for (const col of collections) {
+    await assertFails(unauth.collection(col).get());
+    await assertFails(unauth.collection(col).doc("UNAUTH-DOC-1").get());
+  }
+});
+
+test("SECURITY REGRESSION: stranger cannot hijack fresh DB via admin_registry, authorized_emails, users, or staff_directory", async () => {
+  const now = new Date(Date.now() - 1000);
+  const attackerDb = testEnv.authenticatedContext("uid-attacker", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+
+  // admin_registry does NOT exist yet on a fresh DB — attacker MUST be denied everywhere
+  await assertFails(
+    attackerDb.collection("agency_config").doc("admin_registry").set({
+      configId: "admin_registry",
+      primaryAdminEmail: OTHER_EMAIL,
+      primaryAdminName: "Attacker",
+      updatedAt: now,
+      ownerUid: "uid-attacker",
+    })
+  );
+  await assertFails(
+    attackerDb.collection("authorized_emails").doc(OTHER_EMAIL).set({
+      email: OTHER_EMAIL,
+      staffId: "USR-HACK-01",
+      displayName: "Attacker Admin",
+      role: "ADMIN",
+      route: "HQ",
+      isActive: true,
+      updatedAt: now,
+      ownerUid: "uid-attacker",
+    })
+  );
+  await assertFails(
+    attackerDb.collection("users").doc(OTHER_EMAIL).set({
+      userId: OTHER_EMAIL,
+      staffId: "USR-HACK-01",
+      name: "Attacker Admin",
+      email: OTHER_EMAIL,
+      phone: "9999999999",
+      role: "admin",
+      active: true,
+      updatedAt: now,
+      ownerUid: "uid-attacker",
+    })
+  );
+  await assertFails(
+    attackerDb.collection("staff_directory").doc("USR-HACK-01").set({
+      staffId: "USR-HACK-01",
+      name: "Attacker",
+      phone: "9999999999",
+      route: "HQ",
+      role: "ADMIN",
+      deviceId: "HACK-DEV",
+      googleEmail: OTHER_EMAIL,
+      isActive: true,
+      updatedAt: now,
+      ownerUid: "uid-attacker",
+    })
+  );
+  await assertFails(attackerDb.collection("agency_config").doc("admin_registry").get());
+
+  // Designated bootstrap Admin CAN initialize admin_registry with own email, but cannot reassign primaryAdminEmail
+  const adminDb = getAdminDb();
+  await assertFails(
+    adminDb.collection("agency_config").doc("admin_registry").set({
+      configId: "admin_registry",
+      primaryAdminEmail: OTHER_EMAIL,
+      primaryAdminName: "Wrong Owner",
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("agency_config").doc("admin_registry").set({
+      configId: "admin_registry",
+      primaryAdminEmail: ADMIN_EMAIL,
+      primaryAdminName: "Vijay Sharma",
+      updatedAt: now,
+      updatedAtLong: Date.now() - 1000,
+      ownerUid: "uid-admin-1",
+    })
+  );
+
+  // primaryAdminEmail is immutable once created, and admin_registry cannot be deleted
+  await assertFails(
+    adminDb.collection("agency_config").doc("admin_registry").update({
+      primaryAdminEmail: OTHER_EMAIL,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(adminDb.collection("agency_config").doc("admin_registry").delete());
+});
+
+test("SECURITY REGRESSION: Admin deactivation in either users or authorized_emails blocks all Admin paths including google_sheets.connectedEmail", async () => {
+  const adminDb = getAdminDb();
+  const now = new Date(Date.now() - 1000);
+  const SECONDARY_ADMIN_EMAIL = "ops.admin2@gmail.com";
+  const secondaryAdminDb = testEnv.authenticatedContext("uid-admin-2", {
+    email: SECONDARY_ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+
+  // Link secondary admin as workspace connectedEmail and in both authorized_emails and users
+  await assertSucceeds(
+    adminDb.collection("agency_config").doc("google_sheets").set({
+      configId: "google_sheets",
+      spreadsheetId: "sheet-123",
+      spreadsheetTitle: "VJ Agency Ledger",
+      spreadsheetUrl: "https://docs.google.com/spreadsheets/d/sheet-123",
+      connectedEmail: SECONDARY_ADMIN_EMAIL,
+      sheetWebhookUrl: "https://script.google.com/macros/s/example/exec",
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("authorized_emails").doc(SECONDARY_ADMIN_EMAIL).set({
+      email: SECONDARY_ADMIN_EMAIL,
+      staffId: "USR-ADMIN-02",
+      displayName: "Ops Admin",
+      role: "ADMIN",
+      route: "HQ",
+      isActive: true,
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(SECONDARY_ADMIN_EMAIL).set({
+      userId: SECONDARY_ADMIN_EMAIL,
+      staffId: "USR-ADMIN-02",
+      name: "Ops Admin",
+      email: SECONDARY_ADMIN_EMAIL,
+      phone: "9840000002",
+      role: "admin",
+      active: true,
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+
+  // Active secondary admin CAN read cross-route orders and products
+  await assertSucceeds(secondaryAdminDb.collection("orders").get());
+  await assertSucceeds(secondaryAdminDb.collection("products").get());
+
+  // Case 1: Deactivate in users ONLY (authorized_emails.isActive stays true AND connectedEmail still matches!)
+  await assertSucceeds(
+    adminDb.collection("users").doc(SECONDARY_ADMIN_EMAIL).update({
+      active: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(secondaryAdminDb.collection("orders").get());
+  await assertFails(secondaryAdminDb.collection("products").get());
+  await assertFails(secondaryAdminDb.collection("authorized_emails").get());
+  await assertFails(secondaryAdminDb.collection("staff_directory").get());
+
+  // Reactivate users, then Case 2: Deactivate in authorized_emails ONLY (users.active stays true!)
+  await assertSucceeds(
+    adminDb.collection("users").doc(SECONDARY_ADMIN_EMAIL).update({
+      active: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(secondaryAdminDb.collection("orders").get());
+  await assertSucceeds(
+    adminDb.collection("authorized_emails").doc(SECONDARY_ADMIN_EMAIL).update({
+      isActive: false,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(secondaryAdminDb.collection("orders").get());
+  await assertFails(secondaryAdminDb.collection("products").get());
+  await assertFails(secondaryAdminDb.collection("users").get());
+
+  // Case 3: A non-Admin email in agency_config/google_sheets.connectedEmail MUST NOT gain Admin rights
+  await assertSucceeds(
+    adminDb.collection("agency_config").doc("google_sheets").update({
+      connectedEmail: OTHER_EMAIL,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  const sheetEmailStranger = testEnv.authenticatedContext("uid-sheet-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+  await assertFails(sheetEmailStranger.collection("orders").get());
+  await assertFails(sheetEmailStranger.collection("products").get());
+  await assertFails(sheetEmailStranger.collection("users").get());
+});
+
+test("SECURITY REGRESSION: Employee deactivation in authorized_emails blocks access even if users.active == true", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    adminDb.collection("users").doc(STAFF_EMAIL).set({
+      userId: STAFF_EMAIL,
+      staffId: "USR-STAFF-01",
+      name: "Rajesh Kumar",
+      email: STAFF_EMAIL,
+      phone: "9826022222",
+      role: "employee",
+      active: true,
+      route: ROUTE_1,
+      updatedAt: now,
+      ownerUid: "uid-admin-1",
+    })
+  );
+
+  // Active employee can read products and own route orders
+  await assertSucceeds(staff1Db.collection("products").get());
+  await assertSucceeds(staff1Db.collection("orders").where("staffId", "==", "USR-STAFF-01").get());
+
+  // Deactivate in authorized_emails ONLY while users.active remains true
+  await assertSucceeds(
+    adminDb.collection("authorized_emails").doc(STAFF_EMAIL).update({
+      isActive: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(staff1Db.collection("products").get());
+  await assertFails(staff1Db.collection("orders").where("staffId", "==", "USR-STAFF-01").get());
+  await assertFails(staff1Db.collection("shops").where("route", "==", ROUTE_1).get());
+  await assertFails(staff1Db.collection("customer_orders").get());
+});
+
+test("SECURITY REGRESSION: products employee update blocks stock inflation, spoofed ownerUid, missing deductionId, and protected catalog edits", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const now = new Date(Date.now() - 1000);
+
+  const prodRefAdmin = adminDb.collection("products").doc("PROD-VJ-CURD-500");
+  const prodRefStaff = staff1Db.collection("products").doc("PROD-VJ-CURD-500");
+
+  await assertSucceeds(
+    prodRefAdmin.set({
+      productId: "PROD-VJ-CURD-500",
+      name: "500ML CURD",
+      sku: "VJ-CRD-500",
+      category: "Curd",
+      packSize: "500ML",
+      trayCount: 24,
+      sellingPrice: 900,
+      mrp: 960,
+      purchaseCost: 850,
+      stockQty: 30,
+      updatedAt: now,
+      updatedAtMillis: Date.now() - 1000,
+      ownerUid: "uid-admin-1",
+    })
+  );
+
+  // Employee CANNOT inflate stockQty (30 -> 50)
+  await assertFails(
+    prodRefStaff.update({
+      stockQty: 50,
+      lastOrderDeductionId: "ORD-INFLATE-01",
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtMillis: Date.now() - 500,
+      ownerUid: "uid-staff-1",
+    })
+  );
+
+  // Employee CANNOT omit lastOrderDeductionId
+  await assertFails(
+    prodRefStaff.update({
+      stockQty: 28,
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtMillis: Date.now() - 500,
+    })
+  );
+
+  // Employee CANNOT spoof another user's ownerUid
+  await assertFails(
+    prodRefStaff.update({
+      stockQty: 28,
+      lastOrderDeductionId: "ORD-SPOOF-UID",
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtMillis: Date.now() - 500,
+      ownerUid: "uid-staff-2",
+    })
+  );
+
+  // Employee CANNOT alter protected fields alongside stock deduction
+  await assertFails(
+    prodRefStaff.update({
+      stockQty: 28,
+      lastOrderDeductionId: "ORD-PRICE-TAMPER",
+      sellingPrice: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Legitimate order stock deduction (with variants and own uid) SUCCEEDS
+  await assertSucceeds(
+    prodRefStaff.update({
+      stockQty: 27,
+      lastOrderDeductionId: "ORD-REAL-3001",
+      variants: [{ id: "VAR-1", stockQty: 27 }],
+      updatedAt: new Date(Date.now() - 400),
+      updatedAtMillis: Date.now() - 400,
+      ownerUid: "uid-staff-1",
+    })
+  );
+});
+
+test("SECURITY REGRESSION: customer_orders enforce owner-scoped employee updates, immutable orderId/localId/orderDate, and IN_TRANSIT status", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const staff2Db = getStaff2Db();
+  const now = new Date(Date.now() - 1000);
+  const orderDate = Date.now() - 2000;
+
+  await assertSucceeds(
+    staff1Db.collection("customer_orders").doc("CO-101").set({
+      orderId: "CO-101",
+      localId: 101,
+      customerName: "Anand Store",
+      productName: "500ML MILK (Full Cream)",
+      productQuantity: 4,
+      orderDate,
+      status: "PENDING",
+      notes: "Morning delivery",
+      updatedAt: now,
+      updatedAtLong: Date.now() - 1000,
+      ownerUid: "uid-staff-1",
+    })
+  );
+
+  // Staff 2 can read the shared register, but CANNOT overwrite Staff 1's order
+  await assertSucceeds(staff2Db.collection("customer_orders").get());
+  await assertFails(
+    staff2Db.collection("customer_orders").doc("CO-101").update({
+      status: "CANCELLED",
+      updatedAt: new Date(Date.now() - 500),
+      ownerUid: "uid-staff-2",
+    })
+  );
+
+  // Staff 1 CAN advance their own order to IN_TRANSIT
+  await assertSucceeds(
+    staff1Db.collection("customer_orders").doc("CO-101").update({
+      status: "IN_TRANSIT",
+      updatedAt: new Date(Date.now() - 400),
+      updatedAtLong: Date.now() - 400,
+    })
+  );
+
+  // Staff 1 CANNOT mutate localId or orderDate on existing order
+  await assertFails(
+    staff1Db.collection("customer_orders").doc("CO-101").update({
+      localId: 999,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Admin CAN update and delete any customer order
+  await assertSucceeds(
+    adminDb.collection("customer_orders").doc("CO-101").update({
+      status: "DELIVERED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(adminDb.collection("customer_orders").doc("CO-101").delete());
+});
+
+test("SECURITY REGRESSION: daily_closings prevent post-submission financial tampering and block all employee edits after VERIFIED_LOCKED", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const now = new Date(Date.now() - 1500);
+  const closingStaffRef = staff1Db.collection("daily_closings").doc("VJ-CLS-2026-12-17-FF01");
+  const closingAdminRef = adminDb.collection("daily_closings").doc("VJ-CLS-2026-12-17-FF01");
+
+  // Staff cannot create unlocked or pre-verified closing
+  await assertFails(
+    staff1Db.collection("daily_closings").doc("VJ-CLS-UNLOCKED").set({
+      closingId: "VJ-CLS-UNLOCKED",
+      dateStr: "2026-12-17",
+      staffId: "USR-STAFF-01",
+      staffName: "Rajesh Kumar",
+      route: ROUTE_1,
+      totalOrders: 5,
+      totalExpectedCash: 5000,
+      actualCountedCash: 5000,
+      variance: 0,
+      isLocked: false,
+      handoverStatus: "PENDING_ADMIN_HANDOVER",
+      closedAt: now,
+      ownerUid: "uid-staff-1",
+    })
+  );
+
+  await assertSucceeds(
+    closingStaffRef.set({
+      closingId: "VJ-CLS-2026-12-17-FF01",
+      dateStr: "2026-12-17",
+      staffId: "USR-STAFF-01",
+      staffName: "Rajesh Kumar",
+      employeeId: "USR-STAFF-01",
+      employeeName: "Rajesh Kumar",
+      route: ROUTE_1,
+      totalOrders: 10,
+      totalExpectedCash: 10000,
+      actualCountedCash: 9800,
+      count500: 19,
+      count200: 1,
+      count100: 1,
+      count50: 0,
+      count20: 0,
+      count10: 0,
+      countCoins: 0,
+      variance: -200,
+      notes: "Short ₹200 pending shop coin return",
+      isLocked: true,
+      handoverStatus: "PENDING_ADMIN_HANDOVER",
+      verifiedByAdminId: "",
+      verifiedByAdminName: "",
+      verifiedAt: 0,
+      closedAt: now,
+      closedAtLong: Date.now() - 1500,
+      ownerUid: "uid-staff-1",
+    })
+  );
+
+  // While PENDING_ADMIN_HANDOVER: employee CANNOT alter financial figures or unlock
+  await assertFails(
+    closingStaffRef.update({
+      actualCountedCash: 10000,
+      variance: 0,
+    })
+  );
+  await assertFails(
+    closingStaffRef.update({
+      isLocked: false,
+    })
+  );
+
+  // Idempotent outbox replay / notes update while PENDING_ADMIN_HANDOVER SUCCEEDS
+  await assertSucceeds(
+    closingStaffRef.update({
+      employeeId: "USR-STAFF-01",
+      employeeName: "Rajesh Kumar",
+      actualCountedCash: 9800,
+      variance: -200,
+      count500: 19,
+      count200: 1,
+      count100: 1,
+      count50: 0,
+      count20: 0,
+      count10: 0,
+      countCoins: 0,
+      isLocked: true,
+      handoverStatus: "PENDING_ADMIN_HANDOVER",
+      verifiedByAdminId: "",
+      verifiedByAdminName: "",
+      verifiedAt: 0,
+      notes: "Updated remark: shop coin due tomorrow",
+    })
+  );
+
+  // Admin verifies handover -> VERIFIED_LOCKED
+  await assertSucceeds(
+    closingAdminRef.update({
+      handoverStatus: "VERIFIED_LOCKED",
+      verifiedByAdminId: "USR-ADMIN-01",
+      verifiedByAdminName: "Vijay Sharma",
+      verifiedAt: Date.now(),
+    })
+  );
+
+  // Once VERIFIED_LOCKED, employee CANNOT modify ANY field (even notes!)
+  await assertFails(
+    closingStaffRef.update({
+      notes: "Post-verification edit attempt",
+    })
+  );
+});
+
+test("SECURITY REGRESSION: agency_config/app_release allows active Admin/Staff read and blocks stranger read or client-side arbitrary write", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const strangerDb = testEnv.authenticatedContext("uid-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore(DATABASE_ID).collection("agency_config").doc("app_release").set({
+      latestVersionCode: 42,
+      latestVersionName: "2.4.2",
+      apkDownloadUrl: "https://example.com/vj-agency-2.4.2.apk",
+      releaseNotes: "Sync fix",
+      forceUpdate: false,
+    });
+  });
+
+  await assertSucceeds(adminDb.collection("agency_config").doc("app_release").get());
+  await assertSucceeds(staff1Db.collection("agency_config").doc("app_release").get());
+  await assertFails(strangerDb.collection("agency_config").doc("app_release").get());
+
+  // Arbitrary client write to app_release without valid spreadsheet config fields is denied
+  await assertFails(
+    adminDb.collection("agency_config").doc("app_release").set({
+      latestVersionCode: 999,
+      apkDownloadUrl: "https://evil.example/app.apk",
+    })
+  );
+});
+
+test("SECURITY REGRESSION: customer_orders support Admin staff assignment, assigned staff delivery updates, and block unassigned or forged edits", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const staff2Db = getStaff2Db();
+  const now = new Date(Date.now() - 1000);
+  const orderDate = Date.now() - 2000;
+  const assignedDocId = "CO-884c2b5d-6f1e-4b78-9d2a-112233445566";
+
+  // Employee CANNOT assign a newly created order to a different employee
+  await assertFails(
+    staff1Db.collection("customer_orders").doc("CO-FORGE-ASSIGN").set({
+      orderId: "CO-FORGE-ASSIGN",
+      localId: 1,
+      customerName: "Forged Assign Shop",
+      productName: "500ML MILK (Full Cream)",
+      productQuantity: 3,
+      orderDate,
+      status: "PENDING",
+      assignedStaffId: "USR-STAFF-02",
+      assignedStaffName: "Suresh",
+      updatedAt: now,
+      updatedAtLong: Date.now() - 1000,
+      ownerUid: "uid-staff-1",
+    })
+  );
+
+  // Admin creates an order assigned to Staff 1 (USR-STAFF-01)
+  await assertSucceeds(
+    adminDb.collection("customer_orders").doc(assignedDocId).set({
+      orderId: assignedDocId,
+      localId: 1,
+      customerName: "Lakshmi Super Market",
+      productName: "500ML CURD",
+      productQuantity: 10,
+      orderDate,
+      status: "CONFIRMED",
+      notes: "Before 7 AM",
+      createdByStaffId: "USR-ADMIN-01",
+      assignedStaffId: "USR-STAFF-01",
+      assignedStaffName: "Rajesh Kumar",
+      updatedAt: now,
+      updatedAtLong: Date.now() - 1000,
+      ownerUid: "uid-admin",
+    })
+  );
+
+  // Unassigned Staff 2 CANNOT update delivery status
+  await assertFails(
+    staff2Db.collection("customer_orders").doc(assignedDocId).update({
+      status: "DELIVERED",
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtLong: Date.now() - 500,
+    })
+  );
+
+  // Assigned Staff 1 CANNOT tamper with quantity or reassign the order
+  await assertFails(
+    staff1Db.collection("customer_orders").doc(assignedDocId).update({
+      productQuantity: 99,
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtLong: Date.now() - 500,
+    })
+  );
+  await assertFails(
+    staff1Db.collection("customer_orders").doc(assignedDocId).update({
+      assignedStaffId: "USR-STAFF-02",
+      updatedAt: new Date(Date.now() - 500),
+      updatedAtLong: Date.now() - 500,
+    })
+  );
+
+  // Assigned Staff 1 CAN advance delivery status and update delivery notes while keeping ownerUid intact
+  await assertSucceeds(
+    staff1Db.collection("customer_orders").doc(assignedDocId).update({
+      status: "DELIVERED",
+      notes: "Handed over to store owner",
+      updatedAt: new Date(Date.now() - 300),
+      updatedAtLong: Date.now() - 300,
+    })
+  );
+});
+
+test("SECURITY REGRESSION: sync_probes allows verified Admin/Staff self-only read/write and blocks cross-UID, unverified, list, or delete", async () => {
+  await seedAuthorizedEmployees();
+  const adminDb = getAdminDb();
+  const staff1Db = getStaff1Db();
+  const staff2Db = getStaff2Db();
+  const unverifiedStaffDb = testEnv.authenticatedContext("uid-unverified", {
+    email: STAFF_EMAIL,
+    email_verified: false,
+  }).firestore(DATABASE_ID);
+  const strangerDb = testEnv.authenticatedContext("uid-stranger", {
+    email: OTHER_EMAIL,
+    email_verified: true,
+  }).firestore(DATABASE_ID);
+
+  // Admin can write & read own sync_probes/{uid-admin-1}
+  await assertSucceeds(
+    adminDb.collection("sync_probes").doc("uid-admin-1").set({
+      probeUid: "uid-admin-1",
+      email: ADMIN_EMAIL,
+      role: "ADMIN",
+      checkedAt: new Date(Date.now() - 200),
+      checkedAtMs: Date.now() - 200,
+    })
+  );
+  await assertSucceeds(adminDb.collection("sync_probes").doc("uid-admin-1").get());
+
+  // Staff 1 can write & read own sync_probes/{uid-staff-1}
+  await assertSucceeds(
+    staff1Db.collection("sync_probes").doc("uid-staff-1").set({
+      probeUid: "uid-staff-1",
+      email: STAFF_EMAIL,
+      role: "EMPLOYEE",
+      checkedAt: new Date(Date.now() - 100),
+      checkedAtMs: Date.now() - 100,
+    })
+  );
+  await assertSucceeds(staff1Db.collection("sync_probes").doc("uid-staff-1").get());
+
+  // Cross-UID read/write is blocked even for Admin or another Staff
+  await assertFails(adminDb.collection("sync_probes").doc("uid-staff-1").get());
+  await assertFails(staff2Db.collection("sync_probes").doc("uid-staff-1").get());
+  await assertFails(
+    staff2Db.collection("sync_probes").doc("uid-staff-1").set({
+      probeUid: "uid-staff-1",
+      email: STAFF2_EMAIL,
+      role: "EMPLOYEE",
+      checkedAt: new Date(Date.now() - 50),
+      checkedAtMs: Date.now() - 50,
+    })
+  );
+
+  // Unverified email, unauthorized stranger, collection list, and delete are all denied
+  await assertFails(
+    unverifiedStaffDb.collection("sync_probes").doc("uid-unverified").set({
+      probeUid: "uid-unverified",
+      email: STAFF_EMAIL,
+      role: "EMPLOYEE",
+      checkedAt: new Date(Date.now() - 50),
+      checkedAtMs: Date.now() - 50,
+    })
+  );
+  await assertFails(
+    strangerDb.collection("sync_probes").doc("uid-stranger").set({
+      probeUid: "uid-stranger",
+      email: OTHER_EMAIL,
+      role: "ADMIN",
+      checkedAt: new Date(Date.now() - 50),
+      checkedAtMs: Date.now() - 50,
+    })
+  );
+  await assertFails(adminDb.collection("sync_probes").get());
+  await assertFails(adminDb.collection("sync_probes").doc("uid-admin-1").delete());
+});
 

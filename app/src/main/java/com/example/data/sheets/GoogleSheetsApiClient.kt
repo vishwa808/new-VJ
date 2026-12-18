@@ -71,7 +71,8 @@ class OkHttpGoogleSheetsTransport(
 
 class GoogleSheetsApiException(
     val statusCode: Int,
-    override val message: String
+    override val message: String,
+    val errorReason: String? = null
 ) : Exception(message)
 
 class GoogleSheetsApiClient(
@@ -189,10 +190,8 @@ class GoogleSheetsApiClient(
 
         val createResp = transport.execute("POST", BASE_URL, accessToken, createPayload)
         if (createResp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(
-                createResp.statusCode,
-                extractErrorMessage(createResp)
-            )
+            val (msg, reason) = extractErrorDetails(createResp)
+            throw GoogleSheetsApiException(createResp.statusCode, msg, reason)
         }
         val createdJson = JSONObject(createResp.body)
         val spreadsheetId = createdJson.getString("spreadsheetId")
@@ -224,10 +223,8 @@ class GoogleSheetsApiClient(
             headersPayload
         )
         if (headerResp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(
-                headerResp.statusCode,
-                extractErrorMessage(headerResp)
-            )
+            val (msg, reason) = extractErrorDetails(headerResp)
+            throw GoogleSheetsApiException(headerResp.statusCode, msg, reason)
         }
 
         GoogleSheetsWorkbookConfig(
@@ -248,7 +245,8 @@ class GoogleSheetsApiClient(
         val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A2:A")
         val resp = transport.execute("GET", "$BASE_URL/$spreadsheetId/values/$range", accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleSheetsApiException(resp.statusCode, msg, reason)
         }
         val root = JSONObject(resp.body)
         val values = root.optJSONArray("values") ?: return@runCatching null
@@ -286,7 +284,8 @@ class GoogleSheetsApiClient(
                 body
             )
             if (putResp.statusCode !in 200..299) {
-                throw GoogleSheetsApiException(putResp.statusCode, extractErrorMessage(putResp))
+                val (msg, reason) = extractErrorDetails(putResp)
+                throw GoogleSheetsApiException(putResp.statusCode, msg, reason)
             }
             existingRow
         } else {
@@ -302,7 +301,8 @@ class GoogleSheetsApiClient(
                 appendBody
             )
             if (appendResp.statusCode !in 200..299) {
-                throw GoogleSheetsApiException(appendResp.statusCode, extractErrorMessage(appendResp))
+                val (msg, reason) = extractErrorDetails(appendResp)
+                throw GoogleSheetsApiException(appendResp.statusCode, msg, reason)
             }
             val updatedRange = JSONObject(appendResp.body)
                 .optJSONObject("updates")
@@ -388,7 +388,8 @@ class GoogleSheetsApiClient(
             payload
         )
         if (resp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleSheetsApiException(resp.statusCode, msg, reason)
         }
         rowNum
     }
@@ -400,7 +401,8 @@ class GoogleSheetsApiClient(
         val range = encodeRange("${GoogleSheetsConfig.ORDERS_TAB}!A2:N")
         val resp = transport.execute("GET", "$BASE_URL/$spreadsheetId/values/$range", accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleSheetsApiException(resp.statusCode, msg, reason)
         }
         parseSheetOrderRows(resp.body)
     }
@@ -415,7 +417,8 @@ class GoogleSheetsApiClient(
             accessToken
         )
         if (metaResp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(metaResp.statusCode, extractErrorMessage(metaResp))
+            val (msg, reason) = extractErrorDetails(metaResp)
+            throw GoogleSheetsApiException(metaResp.statusCode, msg, reason)
         }
         val existingTitles = mutableSetOf<String>()
         val sheetsArr = JSONObject(metaResp.body).optJSONArray("sheets")
@@ -458,7 +461,8 @@ class GoogleSheetsApiClient(
                 addBody
             )
             if (addResp.statusCode !in 200..299) {
-                throw GoogleSheetsApiException(addResp.statusCode, extractErrorMessage(addResp))
+                val (msg, reason) = extractErrorDetails(addResp)
+                throw GoogleSheetsApiException(addResp.statusCode, msg, reason)
             }
         }
     }
@@ -543,7 +547,8 @@ class GoogleSheetsApiClient(
                 batchPayload
             )
             if (resp.statusCode !in 200..299) {
-                throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+                val (msg, reason) = extractErrorDetails(resp)
+                throw GoogleSheetsApiException(resp.statusCode, msg, reason)
             }
         }
     }
@@ -559,22 +564,49 @@ class GoogleSheetsApiClient(
         val pingUrl = "$BASE_URL/$spreadsheetId?fields=spreadsheetId,properties.title"
         val resp = transport.execute("GET", pingUrl, accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleSheetsApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleSheetsApiException(resp.statusCode, msg, reason)
         }
         val json = JSONObject(resp.body)
         val title = json.optJSONObject("properties")?.optString("title", "").orEmpty()
         title.ifBlank { "Google Sheet Connected" }
     }
 
-    private fun extractErrorMessage(resp: SheetsHttpResponse): String {
+    private fun extractErrorDetails(resp: SheetsHttpResponse): Pair<String, String?> {
         return try {
             val json = JSONObject(resp.body)
             val errObj = json.optJSONObject("error")
-            val msg = errObj?.optString("message", "").orEmpty()
-            if (msg.isNotBlank()) "Sheets API (${resp.statusCode}): $msg"
-            else "Sheets API HTTP ${resp.statusCode}"
+            val rawMsg = errObj?.optString("message", "").orEmpty()
+            val safeMsg = GoogleSheetsOAuthHelper.redactSensitiveText(rawMsg)
+            val reason = errObj?.optJSONArray("errors")
+                ?.optJSONObject(0)
+                ?.optString("reason", "")
+                ?.takeIf { it.isNotBlank() }
+                ?: errObj?.optString("status", "")?.takeIf { it.isNotBlank() }
+            val formatted = when {
+                reason.equals("accessNotConfigured", ignoreCase = true) ->
+                    "Sheets API (${resp.statusCode}, $reason): Google Sheets API is not enabled for this Google Cloud project."
+                resp.statusCode == 401 ->
+                    "Sheets API (401${reason?.let { ", $it" } ?: ""}): Authorization expired or revoked. Please reconnect Google Sheets."
+                resp.statusCode == 403 && reason.equals("insufficientPermissions", ignoreCase = true) ->
+                    "Sheets API (403, insufficientPermissions): Missing required spreadsheets permission."
+                resp.statusCode == 403 ->
+                    "Sheets API (403${reason?.let { ", $it" } ?: ""}): Access restricted. ${safeMsg.ifBlank { "Verify Sheets API & account permissions." }}"
+                safeMsg.isNotBlank() && reason != null ->
+                    "Sheets API (${resp.statusCode}, $reason): $safeMsg"
+                safeMsg.isNotBlank() ->
+                    "Sheets API (${resp.statusCode}): $safeMsg"
+                reason != null ->
+                    "Sheets API HTTP ${resp.statusCode} ($reason)"
+                else ->
+                    "Sheets API HTTP ${resp.statusCode}"
+            }
+            formatted to reason
         } catch (_: Exception) {
-            "Sheets API HTTP ${resp.statusCode}: ${resp.body.take(120)}"
+            val safeBody = GoogleSheetsOAuthHelper.redactSensitiveText(resp.body.take(120))
+            "Sheets API HTTP ${resp.statusCode}${if (safeBody.isNotBlank()) ": $safeBody" else ""}" to null
         }
     }
+
+    private fun extractErrorMessage(resp: SheetsHttpResponse): String = extractErrorDetails(resp).first
 }

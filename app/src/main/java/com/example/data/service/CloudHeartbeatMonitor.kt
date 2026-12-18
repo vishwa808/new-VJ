@@ -148,11 +148,20 @@ class CloudHeartbeatProber(
     private val context: Context,
     private val isNetworkAvailableProvider: () -> Boolean = { checkNetworkOnline(context) },
     private val firebaseProbe: suspend () -> CloudServiceProbeResult = { defaultFirebaseProbe(context) },
-    private val workspaceTokenProvider: suspend (Boolean) -> String? = { forceRefresh ->
-        GoogleSheetsOAuthHelper.tryGetCachedOrSilentWorkspaceToken(
-            context = context,
-            forceRefresh = forceRefresh || GoogleSheetsOAuthHelper.isTokenExpiringSoon()
-        )
+    private val workspaceTokenProvider: (suspend (Boolean) -> String?)? = null,
+    private val sheetsTokenProvider: suspend (Boolean) -> String? = { forceRefresh ->
+        workspaceTokenProvider?.invoke(forceRefresh)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentSheetsToken(
+                context = context,
+                forceRefresh = forceRefresh || GoogleSheetsOAuthHelper.isTokenExpiringSoon()
+            )
+    },
+    private val driveTokenProvider: suspend (Boolean) -> String? = { forceRefresh ->
+        workspaceTokenProvider?.invoke(forceRefresh)
+            ?: GoogleSheetsOAuthHelper.tryGetCachedOrSilentDriveToken(
+                context = context,
+                forceRefresh = forceRefresh || GoogleSheetsOAuthHelper.isDriveTokenExpiringSoon()
+            )
     },
     private val sheetsProbe: suspend (String?) -> CloudServiceProbeResult = { token ->
         defaultGoogleSheetsProbe(context, token)
@@ -213,15 +222,19 @@ class CloudHeartbeatProber(
                     }
                 }
 
-                val tokenDeferred = async {
-                    runCatching { workspaceTokenProvider(forceTokenRefresh) }.getOrNull()
+                val sheetsTokenDeferred = async {
+                    runCatching { sheetsTokenProvider(forceTokenRefresh) }.getOrNull()
+                }
+                val driveTokenDeferred = async {
+                    runCatching { driveTokenProvider(forceTokenRefresh) }.getOrNull()
                 }
 
-                val token = tokenDeferred.await()
+                val sheetsToken = sheetsTokenDeferred.await()
+                val driveToken = driveTokenDeferred.await()
 
                 val sheetsDeferred = async {
                     try {
-                        sheetsProbe(token)
+                        sheetsProbe(sheetsToken)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
@@ -236,7 +249,7 @@ class CloudHeartbeatProber(
 
                 val driveDeferred = async {
                     try {
-                        driveProbe(token)
+                        driveProbe(driveToken)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
@@ -309,92 +322,123 @@ class CloudHeartbeatProber(
                     checkedAtMs = now
                 )
             }
+            if (!com.example.data.firestore.hasVerifiedSignedInUser(context.applicationContext)) {
+                return CloudServiceProbeResult(
+                    serviceName = "Firebase",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    detail = "Google Sign-In required for Cloud Firestore sync",
+                    checkedAtMs = now
+                )
+            }
 
             val syncManager = FirestoreSyncManager(context.applicationContext)
             val networkReady = syncManager.ensureNetworkEnabled()
             val start = System.currentTimeMillis()
-            val latencyMs = syncManager.measureFirestorePingLatency()
-            val lastPingSuccess = syncManager.syncLogs.value.firstOrNull { it.eventType == "PING_TEST" }?.isSuccess
-                ?: networkReady
+            val probe = syncManager.runServerReadWriteProbe()
+            val latencyMs = probe.latencyMs.coerceAtLeast(1L)
 
-            return if (lastPingSuccess) {
-                CloudServiceProbeResult(
+            return when {
+                probe.isFullyVerified -> CloudServiceProbeResult(
                     serviceName = "Firebase",
                     status = CloudServiceProbeStatus.ONLINE,
                     latencyMs = latencyMs,
-                    detail = "Cloud Firestore (default) verified (${latencyMs}ms)",
+                    detail = "Cloud Firestore (default) read & write verified (${latencyMs}ms)",
                     checkedAtMs = System.currentTimeMillis()
                 )
-            } else {
-                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                CloudServiceProbeResult(
+                probe.readOk && !probe.writeOk -> CloudServiceProbeResult(
                     serviceName = "Firebase",
                     status = CloudServiceProbeStatus.DEGRADED,
-                    latencyMs = elapsed,
-                    detail = "Firestore server ping retrying",
+                    latencyMs = latencyMs,
+                    detail = listOfNotNull(
+                        probe.errorCode,
+                        probe.errorMessage ?: "Server read OK, probe write denied/cached"
+                    ).joinToString(": ").take(90),
                     checkedAtMs = System.currentTimeMillis()
                 )
+                else -> {
+                    val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(latencyMs)
+                    val detailMsg = listOfNotNull(
+                        probe.errorCode,
+                        probe.errorMessage ?: if (networkReady) "Firestore server probe failed" else "Network channel unavailable"
+                    ).joinToString(": ").take(90)
+                    CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.DEGRADED,
+                        latencyMs = elapsed,
+                        detail = detailMsg,
+                        checkedAtMs = System.currentTimeMillis()
+                    )
+                }
             }
         }
 
-        private suspend fun defaultGoogleSheetsProbe(
+        internal suspend fun defaultGoogleSheetsProbe(
             context: Context,
             accessToken: String?
         ): CloudServiceProbeResult {
             val now = System.currentTimeMillis()
             val sheetsRepo = GoogleSheetsSyncRepository(context.applicationContext)
-            val webhookUrl = sheetsRepo.getSheetWebhookUrl()
-            if (webhookUrl.isNotBlank()) {
+            val webhookUrl = sheetsRepo.getSheetWebhookUrl().trim()
+            val workbook = sheetsRepo.getSavedWorkbook()
+
+            // Direct Sheets REST API v4 metadata-only verification if an actual spreadsheet ID & OAuth token exist
+            val hasDirectWorkbook = workbook != null &&
+                workbook.spreadsheetId.isNotBlank() &&
+                workbook.spreadsheetId != com.example.data.sheets.GoogleSheetsPreferences.WEBHOOK_VIRTUAL_SPREADSHEET_ID
+
+            if (hasDirectWorkbook && !accessToken.isNullOrBlank()) {
+                val start = System.currentTimeMillis()
+                val apiClient = GoogleSheetsApiClient()
+                val pingResult = apiClient.verifySpreadsheetReachable(accessToken, workbook.spreadsheetId)
+                val latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+
+                return pingResult.fold(
+                    onSuccess = { title ->
+                        CloudServiceProbeResult(
+                            serviceName = "Google Sheets",
+                            status = CloudServiceProbeStatus.ONLINE,
+                            latencyMs = latencyMs,
+                            detail = "'$title' reachable (${latencyMs}ms)",
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    },
+                    onFailure = { err ->
+                        CloudServiceProbeResult(
+                            serviceName = "Google Sheets",
+                            status = CloudServiceProbeStatus.DEGRADED,
+                            latencyMs = latencyMs,
+                            detail = err.localizedMessage?.take(90) ?: "Sheets verification failed",
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                )
+            }
+
+            if (webhookUrl.isNotBlank() && !webhookUrl.equals(com.example.data.sheets.GoogleSheetsConfig.UNSET_VALUE, ignoreCase = true)) {
+                // Do not POST test orders or claim ONLINE without a safe read-only verification endpoint.
                 return CloudServiceProbeResult(
                     serviceName = "Google Sheets",
-                    status = CloudServiceProbeStatus.ONLINE,
-                    latencyMs = 1L,
-                    detail = "Apps Script Webhook active (zero-OAuth)",
+                    status = CloudServiceProbeStatus.STANDBY,
+                    latencyMs = null,
+                    detail = "Webhook configured — use Test & Sync to verify (no data posted automatically)",
                     checkedAtMs = now
                 )
             }
 
-            val workbook = sheetsRepo.getSavedWorkbook()
-                ?: return CloudServiceProbeResult(
+            if (workbook == null) {
+                return CloudServiceProbeResult(
                     serviceName = "Google Sheets",
                     status = CloudServiceProbeStatus.UNCONFIGURED,
                     detail = "Optional: Set Apps Script Webhook URL in Admin",
                     checkedAtMs = now
                 )
-
-            if (accessToken.isNullOrBlank()) {
-                return CloudServiceProbeResult(
-                    serviceName = "Google Sheets",
-                    status = CloudServiceProbeStatus.STANDBY,
-                    detail = "Add Apps Script Webhook URL for zero-OAuth sync",
-                    checkedAtMs = now
-                )
             }
 
-            val start = System.currentTimeMillis()
-            val apiClient = GoogleSheetsApiClient()
-            val pingResult = apiClient.verifySpreadsheetReachable(accessToken, workbook.spreadsheetId)
-            val latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-
-            return pingResult.fold(
-                onSuccess = { title ->
-                    CloudServiceProbeResult(
-                        serviceName = "Google Sheets",
-                        status = CloudServiceProbeStatus.ONLINE,
-                        latencyMs = latencyMs,
-                        detail = "'$title' reachable (${latencyMs}ms)",
-                        checkedAtMs = System.currentTimeMillis()
-                    )
-                },
-                onFailure = { err ->
-                    CloudServiceProbeResult(
-                        serviceName = "Google Sheets",
-                        status = CloudServiceProbeStatus.DEGRADED,
-                        latencyMs = latencyMs,
-                        detail = err.localizedMessage?.take(70) ?: "Sheets verification failed",
-                        checkedAtMs = System.currentTimeMillis()
-                    )
-                }
+            return CloudServiceProbeResult(
+                serviceName = "Google Sheets",
+                status = CloudServiceProbeStatus.STANDBY,
+                detail = "Sheets OAuth reconnect or Webhook verification required",
+                checkedAtMs = now
             )
         }
 

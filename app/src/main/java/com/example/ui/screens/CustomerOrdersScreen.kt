@@ -78,8 +78,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.CustomerOrderEntity
 import com.example.data.model.CustomerOrderStatus
+import com.example.data.model.UserEntity
+import com.example.data.model.UserRole
 import com.example.ui.CustomerOrdersUiState
 import com.example.ui.CustomerOrdersViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.ApplePrimaryButton
@@ -113,16 +117,18 @@ private val QUICK_PRODUCTS = listOf(
 @Composable
 fun CustomerOrdersScreen(
     onBack: () -> Unit,
-    viewModel: CustomerOrdersViewModel = viewModel()
+    viewModel: CustomerOrdersViewModel = viewModel(),
+    currentUser: UserEntity? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     CustomerOrdersScreenContent(
         uiState = uiState,
+        currentUser = currentUser,
         onBack = onBack,
         onSearchQueryChange = viewModel::setSearchQuery,
         onStatusFilterSelected = viewModel::setStatusFilter,
-        onCreateOrder = { customer, product, quantity, orderDate, status, notes, onSuccess ->
+        onCreateOrder = { customer, product, quantity, orderDate, status, notes, assignedStaffId, assignedStaffName, onSuccess ->
             viewModel.createOrder(
                 customerName = customer,
                 productName = product,
@@ -130,10 +136,14 @@ fun CustomerOrdersScreen(
                 orderDate = orderDate,
                 status = status,
                 notes = notes,
+                createdByStaffId = currentUser?.id.orEmpty(),
+                assignedStaffId = assignedStaffId,
+                assignedStaffName = assignedStaffName,
                 onSuccess = { onSuccess() }
             )
         },
         onUpdateStatus = viewModel::updateOrderStatus,
+        onAssignOrder = viewModel::assignOrder,
         onDeleteOrder = viewModel::deleteOrder,
         onClearMessages = viewModel::clearMessages
     )
@@ -143,6 +153,7 @@ fun CustomerOrdersScreen(
 @Composable
 fun CustomerOrdersScreenContent(
     uiState: CustomerOrdersUiState,
+    currentUser: UserEntity? = null,
     onBack: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onStatusFilterSelected: (CustomerOrderStatus?) -> Unit,
@@ -153,9 +164,12 @@ fun CustomerOrdersScreenContent(
         orderDate: Long,
         status: CustomerOrderStatus,
         notes: String,
+        assignedStaffId: String,
+        assignedStaffName: String,
         onSuccess: () -> Unit
     ) -> Unit,
     onUpdateStatus: (Long, CustomerOrderStatus) -> Unit,
+    onAssignOrder: (Long, String, String) -> Unit = { _, _, _ -> },
     onDeleteOrder: (Long) -> Unit,
     onClearMessages: () -> Unit
 ) {
@@ -163,6 +177,9 @@ fun CustomerOrdersScreenContent(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var assigningOrder by remember { mutableStateOf<CustomerOrderEntity?>(null) }
+    val isAdmin = currentUser == null || currentUser.role == UserRole.ADMIN
+    val activeFirebaseUid = remember { runCatching { Firebase.auth.currentUser?.uid.orEmpty() }.getOrDefault("") }
 
     LaunchedEffect(uiState.feedbackMessage, uiState.errorMessage) {
         val msg = uiState.errorMessage ?: uiState.feedbackMessage
@@ -417,11 +434,19 @@ fun CustomerOrdersScreenContent(
                     }
                 }
             } else {
-                items(uiState.filteredOrders, key = { it.id }) { order ->
+                items(uiState.filteredOrders, key = { it.effectiveRemoteDocId }) { order ->
+                    val canUpdateStatus = isAdmin ||
+                        (activeFirebaseUid.isNotBlank() && order.createdByUid == activeFirebaseUid) ||
+                        (order.createdByStaffId.isNotBlank() && order.createdByStaffId == currentUser.id) ||
+                        (order.assignedStaffId.isNotBlank() && order.assignedStaffId == currentUser.id)
                     CustomerOrderCard(
                         order = order,
                         formattedDate = dateFormatter.format(Date(order.orderDate)),
+                        canUpdateStatus = canUpdateStatus,
+                        canAssign = isAdmin && uiState.availableStaff.isNotEmpty(),
+                        canDelete = isAdmin,
                         onAdvanceStatus = { nextStatus -> onUpdateStatus(order.id, nextStatus) },
+                        onAssignClick = { assigningOrder = order },
                         onDelete = { onDeleteOrder(order.id) }
                     )
                 }
@@ -431,11 +456,28 @@ fun CustomerOrdersScreenContent(
 
     if (showCreateDialog) {
         CreateCustomerOrderDialog(
+            availableStaff = if (isAdmin) uiState.availableStaff else emptyList(),
             onDismiss = { showCreateDialog = false },
-            onSave = { customer, product, qty, orderDate, status, notes ->
-                onCreateOrder(customer, product, qty, orderDate, status, notes) {
+            onSave = { customer, product, qty, orderDate, status, notes, assignedStaffId, assignedStaffName ->
+                onCreateOrder(customer, product, qty, orderDate, status, notes, assignedStaffId, assignedStaffName) {
                     showCreateDialog = false
                 }
+            }
+        )
+    }
+
+    assigningOrder?.let { targetOrder ->
+        AssignCustomerOrderDialog(
+            order = targetOrder,
+            availableStaff = uiState.availableStaff,
+            onDismiss = { assigningOrder = null },
+            onAssign = { staff ->
+                onAssignOrder(
+                    targetOrder.id,
+                    staff?.id.orEmpty(),
+                    staff?.name.orEmpty()
+                )
+                assigningOrder = null
             }
         )
     }
@@ -476,7 +518,11 @@ private fun OrderKpiBox(
 private fun CustomerOrderCard(
     order: CustomerOrderEntity,
     formattedDate: String,
+    canUpdateStatus: Boolean,
+    canAssign: Boolean,
+    canDelete: Boolean,
     onAdvanceStatus: (CustomerOrderStatus) -> Unit,
+    onAssignClick: () -> Unit,
     onDelete: () -> Unit
 ) {
     val status = order.parsedStatus
@@ -578,6 +624,23 @@ private fun CustomerOrderCard(
             }
         }
 
+        if (order.assignedStaffName.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                color = SoftSage.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.testTag("order_assigned_staff_${order.id}")
+            ) {
+                Text(
+                    text = "Assigned to: ${order.assignedStaffName}",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ForestGreen,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
         if (order.notes.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -596,7 +659,7 @@ private fun CustomerOrderCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (nextAction != null) {
+            if (nextAction != null && canUpdateStatus) {
                 Button(
                     onClick = { onAdvanceStatus(nextAction.second) },
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
@@ -617,6 +680,16 @@ private fun CustomerOrderCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(nextAction.first, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
+            } else if (nextAction != null) {
+                Text(
+                    text = if (order.assignedStaffName.isNotBlank()) {
+                        "Handled by ${order.assignedStaffName}"
+                    } else {
+                        "Admin / Creator managed"
+                    },
+                    fontSize = 12.sp,
+                    color = SecondaryMuted
+                )
             } else {
                 Text(
                     text = if (status == CustomerOrderStatus.DELIVERED) "Completed" else "Cancelled",
@@ -626,17 +699,39 @@ private fun CustomerOrderCard(
                 )
             }
 
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("btn_delete_order_${order.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = "Delete order for ${order.customerName}",
-                    tint = CrimsonError
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canAssign) {
+                    OutlinedButton(
+                        onClick = onAssignClick,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_assign_staff_${order.id}")
+                    ) {
+                        Text(
+                            text = if (order.assignedStaffId.isBlank()) "Assign" else "Reassign",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ForestGreen
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_delete_order_${order.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Delete order for ${order.customerName}",
+                            tint = CrimsonError
+                        )
+                    }
+                }
             }
         }
     }
@@ -645,6 +740,7 @@ private fun CustomerOrderCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateCustomerOrderDialog(
+    availableStaff: List<UserEntity>,
     onDismiss: () -> Unit,
     onSave: (
         customerName: String,
@@ -652,7 +748,9 @@ private fun CreateCustomerOrderDialog(
         productQuantity: Int,
         orderDate: Long,
         status: CustomerOrderStatus,
-        notes: String
+        notes: String,
+        assignedStaffId: String,
+        assignedStaffName: String
     ) -> Unit
 ) {
     var customerName by remember { mutableStateOf("") }
@@ -660,6 +758,7 @@ private fun CreateCustomerOrderDialog(
     var quantityText by remember { mutableStateOf("1") }
     var selectedDateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var selectedStatus by remember { mutableStateOf(CustomerOrderStatus.PENDING) }
+    var selectedStaff by remember { mutableStateOf<UserEntity?>(null) }
     var notes by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -843,6 +942,44 @@ private fun CreateCustomerOrderDialog(
                     }
                 }
 
+                if (availableStaff.isNotEmpty()) {
+                    Text(
+                        text = "Assign Delivery Staff (optional)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PrimaryInk
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedStaff == null,
+                            onClick = { selectedStaff = null },
+                            label = { Text("Unassigned", fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("assign_staff_chip_none")
+                        )
+                        availableStaff.forEach { staff ->
+                            FilterChip(
+                                selected = selectedStaff?.id == staff.id,
+                                onClick = { selectedStaff = staff },
+                                label = { Text(staff.name, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SoftSage,
+                                    selectedLabelColor = ForestGreen
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("assign_staff_chip_${staff.id}")
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -885,7 +1022,9 @@ private fun CreateCustomerOrderDialog(
                                 qty,
                                 selectedDateMillis,
                                 selectedStatus,
-                                notes.trim()
+                                notes.trim(),
+                                selectedStaff?.id.orEmpty(),
+                                selectedStaff?.name.orEmpty()
                             )
                         }
                     }
@@ -934,4 +1073,72 @@ private fun CreateCustomerOrderDialog(
             DatePicker(state = datePickerState)
         }
     }
+}
+
+@Composable
+private fun AssignCustomerOrderDialog(
+    order: CustomerOrderEntity,
+    availableStaff: List<UserEntity>,
+    onDismiss: () -> Unit,
+    onAssign: (UserEntity?) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardSurface,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.testTag("dialog_assign_customer_order"),
+        title = {
+            Text(
+                text = "Assign Delivery Staff",
+                fontWeight = FontWeight.SemiBold,
+                color = PrimaryInk
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${order.customerName} (${order.productQuantity} × ${order.productName})",
+                    fontSize = 13.sp,
+                    color = SecondaryMuted
+                )
+                OutlinedButton(
+                    onClick = { onAssign(null) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_assign_option_none")
+                ) {
+                    Text("Unassigned (Admin / Creator Only)", color = PrimaryInk)
+                }
+                availableStaff.forEach { staff ->
+                    val isCurrent = order.assignedStaffId == staff.id
+                    OutlinedButton(
+                        onClick = { onAssign(staff) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isCurrent) ForestGreen else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_assign_option_${staff.id}")
+                    ) {
+                        Text(
+                            text = if (isCurrent) "${staff.name} (Assigned)" else staff.name,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrent) ForestGreen else PrimaryInk
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Close", color = SecondaryMuted)
+            }
+        }
+    )
 }

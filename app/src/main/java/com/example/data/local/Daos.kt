@@ -332,6 +332,24 @@ interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox WHERE status = 'PENDING' OR status = 'RETRY' ORDER BY createdAt ASC")
     suspend fun getPendingEvents(): List<SyncOutboxEntity>
 
+    @Query("SELECT * FROM sync_outbox WHERE sheetsStatus = 'PENDING' OR sheetsStatus = 'RETRY' ORDER BY createdAt ASC")
+    suspend fun getPendingSheetsEvents(): List<SyncOutboxEntity>
+
+    @Query("SELECT * FROM sync_outbox WHERE status = 'FAILED' OR firestoreStatus = 'FAILED' ORDER BY createdAt DESC")
+    suspend fun getFailedEvents(): List<SyncOutboxEntity>
+
+    @Query(
+        """
+        UPDATE sync_outbox
+        SET status = 'PENDING',
+            firestoreStatus = CASE WHEN firestoreStatus = 'FAILED' THEN 'PENDING' ELSE firestoreStatus END,
+            lastError = NULL,
+            retryCount = 0
+        WHERE status = 'FAILED' OR firestoreStatus = 'FAILED'
+        """
+    )
+    suspend fun resetFailedFirestoreEventsToPending(): Int
+
     @Query("SELECT COUNT(*) FROM sync_outbox WHERE status = 'PENDING'")
     suspend fun getPendingCount(): Int
 
@@ -347,16 +365,43 @@ interface SyncOutboxDao {
     @Query("UPDATE sync_outbox SET status = :status, syncedAt = :syncedAt, retryCount = retryCount + :retryIncrement WHERE id = :id")
     suspend fun updateEventStatus(id: String, status: String, syncedAt: Long?, retryIncrement: Int = 0)
 
-    @Query("UPDATE sync_outbox SET status = 'SYNCED', syncedAt = :syncedAt WHERE id = :id")
+    @Query(
+        """
+        UPDATE sync_outbox
+        SET status = :status,
+            firestoreStatus = :firestoreStatus,
+            sheetsStatus = :sheetsStatus,
+            lastError = :lastError,
+            lastAttemptAt = :lastAttemptAt,
+            syncedAt = :syncedAt,
+            retryCount = retryCount + :retryIncrement
+        WHERE id = :id
+        """
+    )
+    suspend fun updateChannelStatuses(
+        id: String,
+        status: String,
+        firestoreStatus: String,
+        sheetsStatus: String,
+        lastError: String?,
+        lastAttemptAt: Long?,
+        syncedAt: Long?,
+        retryIncrement: Int = 0
+    )
+
+    @Query("UPDATE sync_outbox SET sheetsStatus = :sheetsStatus WHERE id = :id")
+    suspend fun updateSheetsStatusOnly(id: String, sheetsStatus: String)
+
+    @Query("UPDATE sync_outbox SET status = 'SYNCED', firestoreStatus = 'SYNCED', lastError = NULL, syncedAt = :syncedAt WHERE id = :id")
     suspend fun markAsSynced(id: String, syncedAt: Long)
 
-    @Query("UPDATE sync_outbox SET status = 'SYNCED', syncedAt = :syncedAt WHERE idempotencyKey = :idempotencyKey")
+    @Query("UPDATE sync_outbox SET status = 'SYNCED', firestoreStatus = 'SYNCED', lastError = NULL, syncedAt = :syncedAt WHERE idempotencyKey = :idempotencyKey")
     suspend fun markAsSyncedByKey(idempotencyKey: String, syncedAt: Long)
 
-    @Query("UPDATE sync_outbox SET status = 'RETRY', retryCount = :retryCount WHERE id = :id")
+    @Query("UPDATE sync_outbox SET status = 'RETRY', firestoreStatus = 'RETRY', retryCount = :retryCount WHERE id = :id")
     suspend fun markForRetry(id: String, retryCount: Int)
 
-    @Query("UPDATE sync_outbox SET status = 'RETRY', retryCount = retryCount + 1 WHERE idempotencyKey = :idempotencyKey AND status != 'SYNCED'")
+    @Query("UPDATE sync_outbox SET status = 'RETRY', firestoreStatus = 'RETRY', retryCount = retryCount + 1 WHERE idempotencyKey = :idempotencyKey AND status != 'SYNCED'")
     suspend fun markForRetryByKey(idempotencyKey: String)
 }
 

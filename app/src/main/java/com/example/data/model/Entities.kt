@@ -233,11 +233,15 @@ data class SyncOutboxEntity(
     val eventType: String, // ORDER_CONFIRMED, SHOP_REGISTERED, DAILY_CLOSING, REPLACEMENT_APPROVED, AROKYA_PURCHASE_RECEIVED
     val entityId: String,
     val payloadJson: String,
-    val status: String = "PENDING", // PENDING, SYNCED, RETRY
+    val status: String = "PENDING", // PENDING, SYNCED, RETRY, FAILED
     val idempotencyKey: String,
     val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val syncedAt: Long? = null
+    val syncedAt: Long? = null,
+    val firestoreStatus: String = "PENDING", // PENDING, SYNCED, RETRY, FAILED, NOT_APPLICABLE
+    val sheetsStatus: String = "NOT_APPLICABLE", // NOT_APPLICABLE, PENDING, SYNCED, RETRY, FAILED
+    val lastError: String? = null,
+    val lastAttemptAt: Long? = null
 )
 
 @Entity(tableName = "audit_logs")

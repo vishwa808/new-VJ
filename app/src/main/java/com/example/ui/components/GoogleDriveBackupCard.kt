@@ -176,7 +176,7 @@ fun GoogleDriveBackupCard(
             Spacer(modifier = Modifier.height(6.dp))
             DriveInfoRow(
                 label = "OAuth Access",
-                value = "Full Drive File Management (drive + drive.file)"
+                value = "App-Scoped Drive Backup (drive.file)"
             )
             if (folder != null && folder.connectedEmail.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))

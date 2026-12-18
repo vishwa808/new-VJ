@@ -70,7 +70,8 @@ class OkHttpGoogleDriveTransport(
 
 class GoogleDriveApiException(
     val statusCode: Int,
-    override val message: String
+    override val message: String,
+    val errorReason: String? = null
 ) : Exception(message)
 
 class GoogleDriveApiClient(
@@ -83,7 +84,8 @@ class GoogleDriveApiClient(
         val aboutUrl = "${GoogleDriveConfig.DRIVE_ABOUT_URL}?fields=user(emailAddress,displayName),storageQuota(limit,usage)"
         val resp = transport.execute("GET", aboutUrl, accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
         val json = JSONObject(resp.body)
         val user = json.optJSONObject("user")
@@ -93,7 +95,7 @@ class GoogleDriveApiClient(
             displayName = user?.optString("displayName", "").orEmpty(),
             storageUsedBytes = quota?.optString("usage", "")?.toLongOrNull() ?: quota?.optLong("usage", 0L) ?: 0L,
             storageLimitBytes = quota?.optString("limit", "")?.toLongOrNull() ?: quota?.optLong("limit", 0L) ?: 0L,
-            grantedScope = GoogleDriveConfig.DRIVE_FULL_SCOPE
+            grantedScope = GoogleDriveConfig.DRIVE_FILE_SCOPE
         )
     }
 
@@ -109,7 +111,8 @@ class GoogleDriveApiClient(
 
         val searchResp = transport.execute("GET", searchUrl, accessToken)
         if (searchResp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(searchResp.statusCode, extractErrorMessage(searchResp))
+            val (msg, reason) = extractErrorDetails(searchResp)
+            throw GoogleDriveApiException(searchResp.statusCode, msg, reason)
         }
 
         val existingFiles = JSONObject(searchResp.body).optJSONArray("files")
@@ -125,7 +128,7 @@ class GoogleDriveApiClient(
                 folderUrl = url,
                 connectedEmail = connectedEmail,
                 updatedAt = System.currentTimeMillis(),
-                grantedScope = GoogleDriveConfig.DRIVE_FULL_SCOPE
+                grantedScope = GoogleDriveConfig.DRIVE_FILE_SCOPE
             )
         }
 
@@ -141,7 +144,8 @@ class GoogleDriveApiClient(
             rawBody = createBody
         )
         if (createResp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(createResp.statusCode, extractErrorMessage(createResp))
+            val (msg, reason) = extractErrorDetails(createResp)
+            throw GoogleDriveApiException(createResp.statusCode, msg, reason)
         }
 
         val createdJson = JSONObject(createResp.body)
@@ -158,7 +162,7 @@ class GoogleDriveApiClient(
             folderUrl = createdUrl,
             connectedEmail = connectedEmail,
             updatedAt = System.currentTimeMillis(),
-            grantedScope = GoogleDriveConfig.DRIVE_FULL_SCOPE
+            grantedScope = GoogleDriveConfig.DRIVE_FILE_SCOPE
         )
     }
 
@@ -193,7 +197,8 @@ class GoogleDriveApiClient(
             rawBody = multipartPayload
         )
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
         parseFileRevision(JSONObject(resp.body), fallbackSize = content.toByteArray(Charsets.UTF_8).size.toLong())
     }
@@ -228,7 +233,8 @@ class GoogleDriveApiClient(
             rawBody = multipartPayload
         )
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
         parseFileRevision(JSONObject(resp.body), fallbackSize = content.toByteArray(Charsets.UTF_8).size.toLong())
     }
@@ -247,7 +253,8 @@ class GoogleDriveApiClient(
             transport.execute("PATCH", url, accessToken, rawBody = trashBody)
         }
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
     }
 
@@ -268,7 +275,8 @@ class GoogleDriveApiClient(
 
         val resp = transport.execute("GET", url, accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
         val files = JSONObject(resp.body).optJSONArray("files") ?: return@runCatching emptyList()
         buildList {
@@ -286,7 +294,8 @@ class GoogleDriveApiClient(
         val url = "${GoogleDriveConfig.DRIVE_FILES_URL}/$fileId?alt=media&supportsAllDrives=true"
         val resp = transport.execute("GET", url, accessToken)
         if (resp.statusCode !in 200..299) {
-            throw GoogleDriveApiException(resp.statusCode, extractErrorMessage(resp))
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleDriveApiException(resp.statusCode, msg, reason)
         }
         resp.body
     }
@@ -333,13 +342,41 @@ class GoogleDriveApiClient(
         )
     }
 
-    private fun extractErrorMessage(resp: DriveHttpResponse): String {
+    private fun extractErrorDetails(resp: DriveHttpResponse): Pair<String, String?> {
         return try {
             val json = JSONObject(resp.body)
-            val msg = json.optJSONObject("error")?.optString("message", "").orEmpty()
-            if (msg.isNotBlank()) "Drive API (${resp.statusCode}): $msg" else "Drive API HTTP ${resp.statusCode}"
+            val errObj = json.optJSONObject("error")
+            val rawMsg = errObj?.optString("message", "").orEmpty()
+            val safeMsg = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(rawMsg)
+            val reason = errObj?.optJSONArray("errors")
+                ?.optJSONObject(0)
+                ?.optString("reason", "")
+                ?.takeIf { it.isNotBlank() }
+                ?: errObj?.optString("status", "")?.takeIf { it.isNotBlank() }
+            val formatted = when {
+                reason.equals("accessNotConfigured", ignoreCase = true) ->
+                    "Drive API (${resp.statusCode}, $reason): Google Drive API is not enabled for this Google Cloud project."
+                resp.statusCode == 401 ->
+                    "Drive API (401${reason?.let { ", $it" } ?: ""}): Authorization expired or revoked. Please reconnect Google Drive."
+                resp.statusCode == 403 && reason.equals("insufficientPermissions", ignoreCase = true) ->
+                    "Drive API (403, insufficientPermissions): Missing required drive.file permission."
+                resp.statusCode == 403 ->
+                    "Drive API (403${reason?.let { ", $it" } ?: ""}): Access restricted. ${safeMsg.ifBlank { "Verify Drive API & account permissions." }}"
+                safeMsg.isNotBlank() && reason != null ->
+                    "Drive API (${resp.statusCode}, $reason): $safeMsg"
+                safeMsg.isNotBlank() ->
+                    "Drive API (${resp.statusCode}): $safeMsg"
+                reason != null ->
+                    "Drive API HTTP ${resp.statusCode} ($reason)"
+                else ->
+                    "Drive API HTTP ${resp.statusCode}"
+            }
+            formatted to reason
         } catch (_: Exception) {
-            "Drive API HTTP ${resp.statusCode}: ${resp.body.take(120)}"
+            val safeBody = com.example.data.sheets.GoogleSheetsOAuthHelper.redactSensitiveText(resp.body.take(120))
+            "Drive API HTTP ${resp.statusCode}${if (safeBody.isNotBlank()) ": $safeBody" else ""}" to null
         }
     }
+
+    private fun extractErrorMessage(resp: DriveHttpResponse): String = extractErrorDetails(resp).first
 }

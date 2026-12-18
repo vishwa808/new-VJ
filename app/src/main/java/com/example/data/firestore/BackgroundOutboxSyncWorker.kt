@@ -32,11 +32,12 @@ class BackgroundOutboxSyncWorker(
         val firebaseReady = runCatching {
             com.google.firebase.FirebaseApp.getApps(applicationContext).isNotEmpty()
         }.getOrDefault(false)
+        val hasVerifiedCloudAuth = firebaseReady && hasVerifiedSignedInUser(applicationContext)
         val webhookConfigured = runCatching {
             com.example.data.sheets.GoogleSheetsSyncRepository(applicationContext).getSheetWebhookUrl().isNotBlank()
         }.getOrDefault(false)
-        if (!firebaseReady && !webhookConfigured) {
-            Log.i(TAG, "Background outbox sync deferred: neither Firebase nor Sheet webhook configured")
+        if (!hasVerifiedCloudAuth && !webhookConfigured) {
+            Log.i(TAG, "Background outbox sync deferred: verified Google Sign-In or Sheet webhook required")
             return Result.success()
         }
 
@@ -45,7 +46,10 @@ class BackgroundOutboxSyncWorker(
             TAG,
             "Background outbox flush finished: ${syncResult.successCount} synced, ${syncResult.failedCount} pending retry"
         )
-        return if (syncResult.failedCount > 0 && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+        val deterministicFailure = syncResult.message.contains("PERMISSION_DENIED", ignoreCase = true) ||
+            isAppsScriptHtmlErrorMessage(syncResult.message) ||
+            syncResult.message.contains("Sign-In required", ignoreCase = true)
+        return if (syncResult.failedCount > 0 && !deterministicFailure && runAttemptCount < MAX_RETRY_ATTEMPTS) {
             Result.retry()
         } else {
             Result.success()
