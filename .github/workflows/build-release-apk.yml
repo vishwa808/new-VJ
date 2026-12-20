@@ -114,6 +114,10 @@ jobs:
             echo "::error::Persistent release signing secrets are required. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Actions Secrets. Refusing to generate a temporary keystore for production release builds."
             exit 1
           fi
+          if [ "$KEY_ALIAS" != "upload" ]; then
+            echo "::error::KEY_ALIAS must be 'upload' to match app/build.gradle.kts signingConfigs.release.keyAlias."
+            exit 1
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/vj_agency_release.jks
           if [ ! -s app/vj_agency_release.jks ]; then
             echo "::error::Decoded app/vj_agency_release.jks is empty. Verify KEYSTORE_BASE64."
@@ -133,14 +137,17 @@ jobs:
         env:
           SHEET_WEBHOOK_URL: ${{ secrets.SHEET_WEBHOOK_URL }}
           SHEET_WEBHOOK_TOKEN: ${{ secrets.SHEET_WEBHOOK_TOKEN }}
+          KEYSTORE_PATH: ${{ github.workspace }}/app/vj_agency_release.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PversionCode="${{ github.run_number }}" \
-            -Pandroid.injected.signing.store.file="$(pwd)/app/vj_agency_release.jks" \
-            -Pandroid.injected.signing.store.password="$EFFECTIVE_STORE_PASS" \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$EFFECTIVE_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$EFFECTIVE_KEY_PASS"
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
