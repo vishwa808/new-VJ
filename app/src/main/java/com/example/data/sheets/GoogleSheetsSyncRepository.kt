@@ -321,8 +321,10 @@ class GoogleSheetsSyncRepository(
                 "status" to order.status
             )
         )
-        return webhookClient.postPayload(webhookUrl, payload).onSuccess {
-            preferences.markOrderSynced(order.id)
+        return webhookClient.postPayload(webhookUrl, payload).onSuccess { result ->
+            if (!result.skipped) {
+                preferences.markOrderSynced(order.id)
+            }
         }
     }
 
@@ -450,6 +452,8 @@ class GoogleSheetsSyncRepository(
             )
             if (upsertRes.isSuccess) {
                 preferences.markOrderSynced(orderId)
+            } else {
+                handleAuthFailureIf401(upsertRes.exceptionOrNull())
             }
             return upsertRes
         }
@@ -505,6 +509,8 @@ class GoogleSheetsSyncRepository(
         val existingRows = existingSheetRes.getOrThrow()
         val existingByOrderId = existingRows.associateBy { it.orderId }
         var pushedCount = 0
+        var failedCount = 0
+        var lastPushError: Throwable? = null
 
         // Push any local orders missing from the Google Sheet
         for (ord in localOrders.sortedBy { it.createdAt }) {
@@ -521,10 +527,22 @@ class GoogleSheetsSyncRepository(
                 if (pushRes.isSuccess) {
                     pushedCount++
                     preferences.markOrderSynced(ord.id)
+                } else {
+                    failedCount++
+                    val err = pushRes.exceptionOrNull()
+                    if (err != null) {
+                        lastPushError = err
+                        handleAuthFailureIf401(err)
+                    }
                 }
             } else {
                 preferences.markOrderSynced(ord.id)
             }
+        }
+
+        // If every missing order failed to write, surface the real API error instead of reporting success
+        if (pushedCount == 0 && failedCount > 0 && lastPushError != null) {
+            return Result.failure(lastPushError)
         }
 
         // Re-fetch unified orders if we pushed new rows
@@ -544,8 +562,9 @@ class GoogleSheetsSyncRepository(
                 closings = closings
             )
         }
+        val confirmedTotal = maxOf(finalRows.size, existingRows.size + pushedCount)
         workbook = workbook.copy(
-            syncedOrderCount = finalRows.size.coerceAtLeast(preferences.getSyncedOrderIds().size),
+            syncedOrderCount = confirmedTotal,
             updatedAt = System.currentTimeMillis()
         )
         preferences.saveWorkbookConfig(workbook)
@@ -556,8 +575,10 @@ class GoogleSheetsSyncRepository(
                 workbook = workbook,
                 pushedCount = pushedCount,
                 pulledRows = finalRows,
-                totalSheetOrders = finalRows.size,
-                latencyMs = latency
+                totalSheetOrders = confirmedTotal,
+                latencyMs = latency,
+                failedCount = failedCount,
+                lastError = lastPushError?.localizedMessage
             )
         )
     }

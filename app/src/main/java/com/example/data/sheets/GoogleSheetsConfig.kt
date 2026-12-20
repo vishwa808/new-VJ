@@ -10,6 +10,7 @@ object GoogleSheetsConfig {
     val ALL_WORKSPACE_SCOPES = SHEETS_ONLY_SCOPES
 
     const val DEFAULT_WORKBOOK_TITLE = "VJ Agency Live Orders"
+    const val DEFAULT_TIMEZONE = "Asia/Kolkata"
     const val UNSET_VALUE = "UNSET"
     const val CONFIG_DOC_ID = "google_sheets"
     const val ORDERS_TAB = "Orders"
@@ -119,7 +120,9 @@ data class GoogleSheetsSyncSummary(
     val pushedCount: Int,
     val pulledRows: List<SheetOrderRow>,
     val totalSheetOrders: Int,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val failedCount: Int = 0,
+    val lastError: String? = null
 )
 
 class GoogleSheetsPreferences(context: Context) {

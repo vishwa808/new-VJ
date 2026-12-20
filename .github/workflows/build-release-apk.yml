@@ -32,37 +32,59 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
-            echo "::error::GOOGLE_SERVICES_JSON secret is not set and app/google-services.json is missing. Refusing to build a release APK without a real Firebase configuration."
+            echo "::error::GOOGLE_SERVICES_JSON secret is not set (expected raw JSON, not Base64) and app/google-services.json is missing. Refusing to build a release APK without a real Firebase configuration."
             exit 1
           fi
-          python3 - << 'EOF'
-          import json, sys
-
-          data = json.load(open("app/google-services.json"))
-          project_id = (data.get("project_info") or {}).get("project_id", "").strip()
-          clients = data.get("client") or []
-          pkgs = [((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") for c in clients]
-          if project_id != "gen-lang-client-0123639539":
-              print("::error::app/google-services.json project_id mismatch:", project_id)
-              sys.exit(1)
-          matching_clients = [
-              c for c in clients
-              if ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") == "com.aistudio.ganonoraagency.gvordx"
-          ]
-          if not matching_clients:
-              print("::error::app/google-services.json does not contain package com.aistudio.ganonoraagency.gvordx:", pkgs)
-              sys.exit(1)
-          client_info = matching_clients[0].get("client_info") or {}
-          app_id = (client_info.get("mobilesdk_app_id") or "").strip()
-          if app_id != "1:90704320883:android:791cff898b62e0cd560d06":
-              print("::error::app/google-services.json mobilesdk_app_id mismatch:", app_id)
-              sys.exit(1)
-          oauth_clients = matching_clients[0].get("oauth_client") or []
-          if not any(c.get("client_type") == 3 and (c.get("client_id") or "").strip() for c in oauth_clients):
-              print("::error::app/google-services.json missing Web OAuth client (client_type 3)")
-              sys.exit(1)
-          print("Validated Firebase project_id:", project_id, "app_id:", app_id, "packages:", pkgs)
-          EOF
+          python3 -c '
+import json, sys
+try:
+    data = json.load(open("app/google-services.json", encoding="utf-8"))
+except Exception as exc:
+    print("::error::app/google-services.json is not valid raw JSON (do not Base64-encode GOOGLE_SERVICES_JSON):", exc)
+    sys.exit(1)
+project_info = data.get("project_info") or {}
+project_id = (project_info.get("project_id") or "").strip()
+project_number = str(project_info.get("project_number") or "").strip()
+clients = data.get("client") or []
+pkgs = [((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") for c in clients]
+if project_id != "gen-lang-client-0123639539":
+    print("::error::app/google-services.json project_id mismatch:", project_id)
+    sys.exit(1)
+if project_number != "90704320883":
+    print("::error::app/google-services.json project_number mismatch:", project_number)
+    sys.exit(1)
+matching_clients = [
+    c for c in clients
+    if ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "") == "com.aistudio.ganonoraagency.gvordx"
+]
+if not matching_clients:
+    print("::error::app/google-services.json does not contain package com.aistudio.ganonoraagency.gvordx:", pkgs)
+    sys.exit(1)
+client_info = matching_clients[0].get("client_info") or {}
+app_id = (client_info.get("mobilesdk_app_id") or "").strip()
+if app_id != "1:90704320883:android:791cff898b62e0cd560d06":
+    print("::error::app/google-services.json mobilesdk_app_id mismatch:", app_id)
+    sys.exit(1)
+oauth_clients = matching_clients[0].get("oauth_client") or []
+has_android_oauth = any(
+    c.get("client_type") == 1
+    and (c.get("client_id") or "").strip()
+    and ((c.get("android_info") or {}).get("package_name") or "").strip() == "com.aistudio.ganonoraagency.gvordx"
+    and ((c.get("android_info") or {}).get("certificate_hash") or "").strip()
+    for c in oauth_clients
+)
+if not has_android_oauth:
+    print("::error::app/google-services.json missing Android OAuth client (client_type 1) for com.aistudio.ganonoraagency.gvordx")
+    sys.exit(1)
+has_web_oauth = any(
+    c.get("client_type") == 3 and (c.get("client_id") or "").strip()
+    for c in oauth_clients
+)
+if not has_web_oauth:
+    print("::error::app/google-services.json missing Web OAuth client (client_type 3)")
+    sys.exit(1)
+print("Validated Firebase project_id:", project_id, "project_number:", project_number, "app_id:", app_id, "packages:", pkgs, "oauth_types: [1, 3]")
+'
 
       - name: Ensure Debug Keystore
         run: |
@@ -81,45 +103,31 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest
 
-      - name: Generate or Restore Release Keystore
-        id: keystore
+      - name: Restore Persistent Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-              echo "::error::KEYSTORE_BASE64 is set, so KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets must all be configured."
-              exit 1
-            fi
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/vj_agency_release.jks
-            echo "generated_temp=false" >> "$GITHUB_OUTPUT"
-            {
-              echo "EFFECTIVE_STORE_PASS=$KEYSTORE_PASSWORD"
-              echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS"
-              echo "EFFECTIVE_KEY_PASS=$KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
-          else
-            echo "::warning::KEYSTORE_BASE64 secret is missing. Generating a temporary signing keystore — APKs from this build will NOT install as updates over previous builds."
-            TEMP_PASS=$(openssl rand -hex 16)
-            echo "::add-mask::$TEMP_PASS"
-            TEMP_ALIAS="vj_agency_temp"
-            keytool -genkeypair -v \
-              -keystore app/vj_agency_release.jks \
-              -alias "$TEMP_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 9125 \
-              -storepass "$TEMP_PASS" \
-              -keypass "$TEMP_PASS" \
-              -dname "CN=VJ Agency, OU=Dairy Distribution, O=A Square Innovations, L=Oddanchatram, ST=Tamil Nadu, C=IN"
-            echo "generated_temp=true" >> "$GITHUB_OUTPUT"
-            {
-              echo "EFFECTIVE_STORE_PASS=$TEMP_PASS"
-              echo "EFFECTIVE_KEY_ALIAS=$TEMP_ALIAS"
-              echo "EFFECTIVE_KEY_PASS=$TEMP_PASS"
-            } >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Persistent release signing secrets are required. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Actions Secrets. Refusing to generate a temporary keystore for production release builds."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/vj_agency_release.jks
+          if [ ! -s app/vj_agency_release.jks ]; then
+            echo "::error::Decoded app/vj_agency_release.jks is empty. Verify KEYSTORE_BASE64."
+            exit 1
+          fi
+          keytool -list \
+            -keystore app/vj_agency_release.jks \
+            -alias "$KEY_ALIAS" \
+            -storepass "$KEYSTORE_PASSWORD" >/dev/null
+          {
+            echo "EFFECTIVE_STORE_PASS=$KEYSTORE_PASSWORD"
+            echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS"
+            echo "EFFECTIVE_KEY_PASS=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK
         env:
@@ -133,13 +141,6 @@ jobs:
             -Pandroid.injected.signing.store.password="$EFFECTIVE_STORE_PASS" \
             -Pandroid.injected.signing.key.alias="$EFFECTIVE_KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$EFFECTIVE_KEY_PASS"
-
-      - name: Upload Temporary Keystore Backup Artifact
-        if: steps.keystore.outputs.generated_temp == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: VJ-Agency-Keystore-BACKUP
-          path: app/vj_agency_release.jks
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4

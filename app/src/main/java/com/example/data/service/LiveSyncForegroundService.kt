@@ -107,7 +107,10 @@ class LiveSyncForegroundService : Service() {
     private var isServiceDestroyed: Boolean = false
 
     @Volatile
-    private var isPingHealthy: Boolean = true
+    private var isPingHealthy: Boolean = false
+
+    @Volatile
+    private var consecutivePingFailures: Int = 0
 
     @Volatile
     private var isReconnectingNow: Boolean = false
@@ -411,6 +414,7 @@ class LiveSyncForegroundService : Service() {
             }
             val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             isPingHealthy = true
+            consecutivePingFailures = 0
             isReconnectingNow = false
             CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = latencyMs)
 
@@ -484,16 +488,27 @@ class LiveSyncForegroundService : Service() {
     }
 
     private suspend fun handleHeartbeatFailureAndReconnect(reason: String, error: Throwable) {
-        isPingHealthy = false
-        isReconnectingNow = true
         val errCode = extractFirestoreErrorCode(error)
         val errMsg = error.localizedMessage ?: reason
+        val isTransient = CloudSyncTelemetryStore.isTransientFirestoreError(errCode ?: reason, errMsg)
+        consecutivePingFailures = if (isTransient) consecutivePingFailures + 1 else CloudSyncTelemetryStore.TRANSIENT_FAILURE_THRESHOLD
         CloudSyncTelemetryStore.recordPingResult(
             ok = false,
             latencyMs = PING_TIMEOUT_MS,
             errorMessage = errMsg,
-            errorCode = errCode
+            errorCode = errCode ?: if (isTransient) "DEADLINE_EXCEEDED" else null
         )
+
+        // Single transient ping blip while listeners are already bound should NOT tear down sockets via disableNetwork().
+        if (isTransient && isPingHealthy && areAllCoreListenersBound() &&
+            consecutivePingFailures < CloudSyncTelemetryStore.TRANSIENT_FAILURE_THRESHOLD
+        ) {
+            Log.i(TAG, "Transient ping blip ($consecutivePingFailures/${CloudSyncTelemetryStore.TRANSIENT_FAILURE_THRESHOLD}): keeping healthy listeners bound")
+            return
+        }
+
+        isPingHealthy = false
+        isReconnectingNow = true
         val nowElapsed = SystemClock.elapsedRealtime()
         val prevState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
         val shouldEmitRetry = prevState.status != LiveSyncHealthStatus.RECONNECTING ||
@@ -507,7 +522,7 @@ class LiveSyncForegroundService : Service() {
                     heartbeatCount = current.heartbeatCount + 1L,
                     lastHeartbeatAtMs = System.currentTimeMillis(),
                     lastSyncTriggerReason = reason,
-                    lastError = error.localizedMessage ?: reason
+                    lastError = errMsg
                 )
             }
             refreshForegroundNotification()
@@ -557,9 +572,9 @@ class LiveSyncForegroundService : Service() {
             // Flush outbox immediately on the fresh network channel
             flushOutboxNow(reason = reason)
 
-            isPingHealthy = true
+            // Do not mark ping healthy purely from local rebind; wait for server-confirmed snapshot/ping.
             isReconnectingNow = false
-            updateSyncState(reason = reason, pingHealthy = true, reconnecting = false)
+            updateSyncState(reason = reason, pingHealthy = isPingHealthy, reconnecting = false)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -635,11 +650,14 @@ class LiveSyncForegroundService : Service() {
                             error.localizedMessage ?: error.message ?: "Products listener error",
                             extractFirestoreErrorCode(error)
                         )
+                        val listenerCode = extractFirestoreErrorCode(error)
+                        val shouldFlipUnhealthy = !CloudSyncTelemetryStore.isTransientFirestoreError(listenerCode, error.localizedMessage) ||
+                            CloudSyncTelemetryStore.snapshot.value.lastListenerError != null
                         updateSyncState(
                             reason = "PRODUCTS_LISTENER_ERROR",
-                            pingHealthy = false,
+                            pingHealthy = if (shouldFlipUnhealthy) false else isPingHealthy,
                             reconnecting = false,
-                            error = error.localizedMessage
+                            error = if (shouldFlipUnhealthy) error.localizedMessage else null
                         )
                         return@addSnapshotListener
                     }
@@ -705,11 +723,14 @@ class LiveSyncForegroundService : Service() {
                             error.localizedMessage ?: error.message ?: "Orders listener error",
                             extractFirestoreErrorCode(error)
                         )
+                        val listenerCode = extractFirestoreErrorCode(error)
+                        val shouldFlipUnhealthy = !CloudSyncTelemetryStore.isTransientFirestoreError(listenerCode, error.localizedMessage) ||
+                            CloudSyncTelemetryStore.snapshot.value.lastListenerError != null
                         updateSyncState(
                             reason = "ORDERS_LISTENER_ERROR",
-                            pingHealthy = false,
+                            pingHealthy = if (shouldFlipUnhealthy) false else isPingHealthy,
                             reconnecting = false,
-                            error = error.localizedMessage
+                            error = if (shouldFlipUnhealthy) error.localizedMessage else null
                         )
                         return@addSnapshotListener
                     }
@@ -770,11 +791,14 @@ class LiveSyncForegroundService : Service() {
                             error.localizedMessage ?: error.message ?: "Shops listener error",
                             extractFirestoreErrorCode(error)
                         )
+                        val listenerCode = extractFirestoreErrorCode(error)
+                        val shouldFlipUnhealthy = !CloudSyncTelemetryStore.isTransientFirestoreError(listenerCode, error.localizedMessage) ||
+                            CloudSyncTelemetryStore.snapshot.value.lastListenerError != null
                         updateSyncState(
                             reason = "RETAILERS_LISTENER_ERROR",
-                            pingHealthy = false,
+                            pingHealthy = if (shouldFlipUnhealthy) false else isPingHealthy,
                             reconnecting = false,
-                            error = error.localizedMessage
+                            error = if (shouldFlipUnhealthy) error.localizedMessage else null
                         )
                         return@addSnapshotListener
                     }

@@ -245,7 +245,7 @@ object OutboxReplayProcessor {
                 if (lastFsFailure != null) {
                     syncManager.markListenerError(lastFsFailure.first, lastFsFailure.second)
                 } else if (fsSucceededCount > 0 && failedCount == 0) {
-                    com.example.data.service.CloudSyncTelemetryStore.clearErrors()
+                    com.example.data.service.CloudSyncTelemetryStore.clearTransientErrors()
                 }
             }
 

@@ -201,6 +201,16 @@ object LiveSyncStatusRegistry {
  * [CloudHeartbeatMonitor], and [com.example.data.firestore.FirestoreCashClosingRepository].
  * Prevents throwaway manager instances from losing confirmed server read/write/probe evidence.
  */
+data class CloudHealthTransitionEvent(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val previousState: String,
+    val newState: String,
+    val reason: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val errorCode: String? = null,
+    val recoveryResult: String? = null
+)
+
 data class CloudTelemetrySnapshot(
     val hasServerConfirmedSnapshot: Boolean = false,
     val lastServerReadAtMs: Long = 0L,
@@ -213,10 +223,65 @@ data class CloudTelemetrySnapshot(
     val lastProbeReadOk: Boolean = false,
     val lastProbeWriteOk: Boolean = false,
     val lastProbeError: String? = null,
-    val lastProbeErrorCode: String? = null
+    val lastProbeErrorCode: String? = null,
+    val consecutiveTransientFailures: Int = 0,
+    val lastTransientError: String? = null,
+    val lastTransientErrorCode: String? = null,
+    val lastTransientErrorAtMs: Long = 0L
 )
 
 object CloudSyncTelemetryStore {
+
+    const val TRANSIENT_FAILURE_THRESHOLD = 2
+    private const val MAX_TRANSITIONS = 40
+
+    private val FATAL_CODES = setOf(
+        "PERMISSION_DENIED",
+        "UNAUTHENTICATED",
+        "INVALID_ARGUMENT",
+        "FAILED_PRECONDITION",
+        "NOT_FOUND",
+        "EMAIL_NOT_VERIFIED",
+        "NOT_AUTHORIZED"
+    )
+
+    private val TRANSIENT_CODES = setOf(
+        "UNAVAILABLE",
+        "DEADLINE_EXCEEDED",
+        "ABORTED",
+        "INTERNAL",
+        "UNKNOWN",
+        "RESOURCE_EXHAUSTED",
+        "TIMEOUT",
+        "PING_TIMEOUT",
+        "PING_TIMEOUT_4S",
+        "CACHE_ONLY"
+    )
+
+    internal fun isTransientFirestoreError(errorCode: String?, message: String?): Boolean {
+        val code = errorCode?.trim()?.uppercase().orEmpty()
+        if (code in FATAL_CODES) return false
+        if (code in TRANSIENT_CODES) return true
+        val lower = message.orEmpty().lowercase()
+        if (lower.contains("permission_denied") || lower.contains("unauthenticated") || lower.contains("not verified")) {
+            return false
+        }
+        return lower.contains("timeout") ||
+            lower.contains("timed out") ||
+            lower.contains("unavailable") ||
+            lower.contains("deadline_exceeded") ||
+            lower.contains("unable to resolve host") ||
+            lower.contains("connection reset") ||
+            lower.contains("network error") ||
+            lower.contains("reconnecting")
+    }
+
+    private fun isFatalCode(errorCode: String?, message: String? = null): Boolean {
+        val code = errorCode?.trim()?.uppercase().orEmpty()
+        if (code in FATAL_CODES) return true
+        val upperMsg = message.orEmpty().uppercase()
+        return upperMsg.contains("PERMISSION_DENIED") || upperMsg.contains("UNAUTHENTICATED")
+    }
 
     private val defaultLogs = listOf(
         com.example.data.firestore.SyncLogItem(
@@ -255,51 +320,132 @@ object CloudSyncTelemetryStore {
     private val _syncLogs = MutableStateFlow(defaultLogs)
     val syncLogs: StateFlow<List<com.example.data.firestore.SyncLogItem>> = _syncLogs.asStateFlow()
 
+    private val _healthTransitions = MutableStateFlow<List<CloudHealthTransitionEvent>>(emptyList())
+    val healthTransitions: StateFlow<List<CloudHealthTransitionEvent>> = _healthTransitions.asStateFlow()
+
     fun markServerRead(isFromServer: Boolean, atMs: Long = System.currentTimeMillis()) {
         if (!isFromServer) return
         _hasServerConfirmedSnapshot.value = true
         _lastServerReadAtMs.value = atMs
-        _lastListenerError.value = null
-        _lastListenerErrorCode.value = null
-        _snapshot.update {
-            it.copy(
+        _snapshot.update { current ->
+            val preserveFatalListener = isFatalCode(current.lastListenerErrorCode, current.lastListenerError)
+            val preserveFatalProbe = isFatalCode(current.lastProbeErrorCode, current.lastProbeError)
+            val nextListenerErr = if (preserveFatalListener) current.lastListenerError else null
+            val nextListenerCode = if (preserveFatalListener) current.lastListenerErrorCode else null
+            _lastListenerError.value = nextListenerErr
+            _lastListenerErrorCode.value = nextListenerCode
+            current.copy(
                 hasServerConfirmedSnapshot = true,
                 lastServerReadAtMs = atMs,
-                lastListenerError = null,
-                lastListenerErrorCode = null
+                lastListenerError = nextListenerErr,
+                lastListenerErrorCode = nextListenerCode,
+                lastProbeError = if (preserveFatalProbe) current.lastProbeError else null,
+                lastProbeErrorCode = if (preserveFatalProbe) current.lastProbeErrorCode else null,
+                consecutiveTransientFailures = 0,
+                lastTransientError = null,
+                lastTransientErrorCode = null
             )
         }
     }
 
     fun markServerWrite(atMs: Long = System.currentTimeMillis()) {
         _lastServerWriteAtMs.value = atMs
-        _snapshot.update {
-            it.copy(lastServerWriteAtMs = atMs)
+        _snapshot.update { current ->
+            val preserveFatalProbe = isFatalCode(current.lastProbeErrorCode, current.lastProbeError)
+            current.copy(
+                lastServerWriteAtMs = atMs,
+                lastProbeError = if (preserveFatalProbe) current.lastProbeError else null,
+                lastProbeErrorCode = if (preserveFatalProbe) current.lastProbeErrorCode else null,
+                consecutiveTransientFailures = 0,
+                lastTransientError = null,
+                lastTransientErrorCode = null
+            )
         }
     }
 
     fun recordPingResult(ok: Boolean, latencyMs: Long, errorMessage: String? = null, errorCode: String? = null) {
         val now = System.currentTimeMillis()
-        _lastServerPingOk.value = ok
         _lastPingLatencyMs.value = latencyMs
         if (ok) {
+            _lastServerPingOk.value = true
             _hasServerConfirmedSnapshot.value = true
             _lastServerReadAtMs.value = now
-            _lastListenerError.value = null
-            _lastListenerErrorCode.value = null
-        } else if (!errorMessage.isNullOrBlank()) {
-            _lastListenerError.value = errorMessage
-            _lastListenerErrorCode.value = errorCode
-        }
-        _snapshot.update {
-            it.copy(
-                hasServerConfirmedSnapshot = if (ok) true else it.hasServerConfirmedSnapshot,
-                lastServerReadAtMs = if (ok) now else it.lastServerReadAtMs,
-                lastServerPingOk = ok,
-                lastPingLatencyMs = latencyMs,
-                lastListenerError = if (ok) null else (errorMessage ?: it.lastListenerError),
-                lastListenerErrorCode = if (ok) null else (errorCode ?: it.lastListenerErrorCode)
-            )
+            _snapshot.update { current ->
+                val hadTransient = current.consecutiveTransientFailures > 0 ||
+                    (current.lastListenerError != null && !isFatalCode(current.lastListenerErrorCode, current.lastListenerError))
+                val preserveFatalListener = isFatalCode(current.lastListenerErrorCode, current.lastListenerError)
+                val preserveFatalProbe = isFatalCode(current.lastProbeErrorCode, current.lastProbeError)
+                val nextListenerErr = if (preserveFatalListener) current.lastListenerError else null
+                val nextListenerCode = if (preserveFatalListener) current.lastListenerErrorCode else null
+                _lastListenerError.value = nextListenerErr
+                _lastListenerErrorCode.value = nextListenerCode
+                if (hadTransient) {
+                    recordHealthTransition(
+                        previousState = if (current.consecutiveTransientFailures >= TRANSIENT_FAILURE_THRESHOLD) "DEGRADED" else "LIVE",
+                        newState = if (preserveFatalListener || preserveFatalProbe) "DEGRADED" else "LIVE",
+                        reason = "Server ping verified (${latencyMs}ms)",
+                        errorCode = null,
+                        recoveryResult = if (preserveFatalListener || preserveFatalProbe) "FATAL_ERROR_STILL_ACTIVE" else "RECOVERED",
+                        atMs = now
+                    )
+                }
+                current.copy(
+                    hasServerConfirmedSnapshot = true,
+                    lastServerReadAtMs = now,
+                    lastServerPingOk = true,
+                    lastPingLatencyMs = latencyMs,
+                    lastListenerError = nextListenerErr,
+                    lastListenerErrorCode = nextListenerCode,
+                    lastProbeError = if (preserveFatalProbe) current.lastProbeError else null,
+                    lastProbeErrorCode = if (preserveFatalProbe) current.lastProbeErrorCode else null,
+                    consecutiveTransientFailures = 0,
+                    lastTransientError = null,
+                    lastTransientErrorCode = null
+                )
+            }
+        } else {
+            val isTransient = isTransientFirestoreError(errorCode, errorMessage)
+            _snapshot.update { current ->
+                val nextTransientCount = if (isTransient) current.consecutiveTransientFailures + 1 else current.consecutiveTransientFailures
+                val shouldEscalate = !isTransient ||
+                    !current.hasServerConfirmedSnapshot ||
+                    nextTransientCount >= TRANSIENT_FAILURE_THRESHOLD
+                val effectiveCode = errorCode ?: if (isTransient) "TIMEOUT" else null
+                val effectiveMsg = errorMessage?.takeIf { it.isNotBlank() }
+                if (shouldEscalate) {
+                    _lastServerPingOk.value = false
+                    if (effectiveMsg != null) {
+                        _lastListenerError.value = effectiveMsg
+                        _lastListenerErrorCode.value = effectiveCode
+                    }
+                    current.copy(
+                        lastServerPingOk = false,
+                        lastPingLatencyMs = latencyMs,
+                        lastListenerError = effectiveMsg ?: current.lastListenerError,
+                        lastListenerErrorCode = effectiveCode ?: current.lastListenerErrorCode,
+                        consecutiveTransientFailures = nextTransientCount,
+                        lastTransientError = if (isTransient) effectiveMsg else current.lastTransientError,
+                        lastTransientErrorCode = if (isTransient) effectiveCode else current.lastTransientErrorCode,
+                        lastTransientErrorAtMs = if (isTransient) now else current.lastTransientErrorAtMs
+                    )
+                } else {
+                    recordHealthTransition(
+                        previousState = "LIVE",
+                        newState = "LIVE",
+                        reason = "Transient ping blip buffered ($nextTransientCount/$TRANSIENT_FAILURE_THRESHOLD): ${effectiveMsg ?: "timeout"}",
+                        errorCode = effectiveCode,
+                        recoveryResult = "RECHECK_SCHEDULED",
+                        atMs = now
+                    )
+                    current.copy(
+                        lastPingLatencyMs = latencyMs,
+                        consecutiveTransientFailures = nextTransientCount,
+                        lastTransientError = effectiveMsg ?: current.lastTransientError,
+                        lastTransientErrorCode = effectiveCode ?: current.lastTransientErrorCode,
+                        lastTransientErrorAtMs = now
+                    )
+                }
+            }
         }
     }
 
@@ -323,36 +469,133 @@ object CloudSyncTelemetryStore {
         if (readOk && writeOk) {
             _lastListenerError.value = null
             _lastListenerErrorCode.value = null
-        } else if (!errorMessage.isNullOrBlank()) {
-            _lastListenerError.value = errorMessage
-            _lastListenerErrorCode.value = errorCode
-        }
-        _snapshot.update {
-            it.copy(
-                hasServerConfirmedSnapshot = if (readOk) true else it.hasServerConfirmedSnapshot,
-                lastServerReadAtMs = if (readOk) now else it.lastServerReadAtMs,
-                lastServerWriteAtMs = if (writeOk) now else it.lastServerWriteAtMs,
-                lastServerPingOk = readOk && writeOk,
-                lastPingLatencyMs = latencyMs,
-                lastListenerError = if (readOk && writeOk) null else (errorMessage ?: it.lastListenerError),
-                lastListenerErrorCode = if (readOk && writeOk) null else (errorCode ?: it.lastListenerErrorCode),
-                lastProbeAtMs = now,
-                lastProbeReadOk = readOk,
-                lastProbeWriteOk = writeOk,
-                lastProbeError = if (readOk && writeOk) null else errorMessage,
-                lastProbeErrorCode = if (readOk && writeOk) null else errorCode
-            )
+            _snapshot.update { current ->
+                if (current.lastListenerError != null || current.lastProbeError != null || current.consecutiveTransientFailures > 0) {
+                    recordHealthTransition(
+                        previousState = "DEGRADED",
+                        newState = "LIVE",
+                        reason = "Authenticated server read & write probe verified (${latencyMs}ms)",
+                        errorCode = null,
+                        recoveryResult = "RECOVERED",
+                        atMs = now
+                    )
+                }
+                current.copy(
+                    hasServerConfirmedSnapshot = true,
+                    lastServerReadAtMs = now,
+                    lastServerWriteAtMs = now,
+                    lastServerPingOk = true,
+                    lastPingLatencyMs = latencyMs,
+                    lastListenerError = null,
+                    lastListenerErrorCode = null,
+                    lastProbeAtMs = now,
+                    lastProbeReadOk = true,
+                    lastProbeWriteOk = true,
+                    lastProbeError = null,
+                    lastProbeErrorCode = null,
+                    consecutiveTransientFailures = 0,
+                    lastTransientError = null,
+                    lastTransientErrorCode = null
+                )
+            }
+        } else {
+            val isTransient = isTransientFirestoreError(errorCode, errorMessage)
+            _snapshot.update { current ->
+                val nextTransientCount = if (isTransient) current.consecutiveTransientFailures + 1 else current.consecutiveTransientFailures
+                val shouldEscalate = !isTransient ||
+                    !current.hasServerConfirmedSnapshot ||
+                    nextTransientCount >= TRANSIENT_FAILURE_THRESHOLD
+                val nextListenerErr = if (shouldEscalate && !errorMessage.isNullOrBlank()) errorMessage else current.lastListenerError
+                val nextListenerCode = if (shouldEscalate && !errorMessage.isNullOrBlank()) errorCode else current.lastListenerErrorCode
+                _lastListenerError.value = nextListenerErr
+                _lastListenerErrorCode.value = nextListenerCode
+                if (!shouldEscalate) {
+                    recordHealthTransition(
+                        previousState = "LIVE",
+                        newState = "LIVE",
+                        reason = "Transient probe blip buffered ($nextTransientCount/$TRANSIENT_FAILURE_THRESHOLD): ${errorMessage ?: "timeout"}",
+                        errorCode = errorCode,
+                        recoveryResult = "RECHECK_SCHEDULED",
+                        atMs = now
+                    )
+                }
+                current.copy(
+                    hasServerConfirmedSnapshot = if (readOk) true else current.hasServerConfirmedSnapshot,
+                    lastServerReadAtMs = if (readOk) now else current.lastServerReadAtMs,
+                    lastServerWriteAtMs = if (writeOk) now else current.lastServerWriteAtMs,
+                    lastServerPingOk = if (shouldEscalate) (readOk && writeOk) else current.lastServerPingOk,
+                    lastPingLatencyMs = latencyMs,
+                    lastListenerError = nextListenerErr,
+                    lastListenerErrorCode = nextListenerCode,
+                    lastProbeAtMs = now,
+                    lastProbeReadOk = readOk,
+                    lastProbeWriteOk = writeOk,
+                    lastProbeError = if (shouldEscalate) errorMessage else current.lastProbeError,
+                    lastProbeErrorCode = if (shouldEscalate) errorCode else current.lastProbeErrorCode,
+                    consecutiveTransientFailures = nextTransientCount,
+                    lastTransientError = if (isTransient) errorMessage else current.lastTransientError,
+                    lastTransientErrorCode = if (isTransient) errorCode else current.lastTransientErrorCode,
+                    lastTransientErrorAtMs = if (isTransient) now else current.lastTransientErrorAtMs
+                )
+            }
         }
     }
 
     fun markListenerError(message: String?, errorCode: String? = null) {
         if (message.isNullOrBlank()) return
-        _lastListenerError.value = message
-        _lastListenerErrorCode.value = errorCode
-        _snapshot.update {
-            it.copy(
-                lastListenerError = message,
-                lastListenerErrorCode = errorCode ?: it.lastListenerErrorCode
+        val now = System.currentTimeMillis()
+        val isTransient = isTransientFirestoreError(errorCode, message)
+        _snapshot.update { current ->
+            val nextTransientCount = if (isTransient) current.consecutiveTransientFailures + 1 else current.consecutiveTransientFailures
+            val shouldEscalate = !isTransient ||
+                !current.hasServerConfirmedSnapshot ||
+                nextTransientCount >= TRANSIENT_FAILURE_THRESHOLD
+            if (shouldEscalate) {
+                _lastListenerError.value = message
+                _lastListenerErrorCode.value = errorCode
+                current.copy(
+                    lastListenerError = message,
+                    lastListenerErrorCode = errorCode ?: current.lastListenerErrorCode,
+                    consecutiveTransientFailures = nextTransientCount,
+                    lastTransientError = if (isTransient) message else current.lastTransientError,
+                    lastTransientErrorCode = if (isTransient) errorCode else current.lastTransientErrorCode,
+                    lastTransientErrorAtMs = if (isTransient) now else current.lastTransientErrorAtMs
+                )
+            } else {
+                recordHealthTransition(
+                    previousState = "LIVE",
+                    newState = "LIVE",
+                    reason = "Transient listener hiccup buffered ($nextTransientCount/$TRANSIENT_FAILURE_THRESHOLD): ${message.take(70)}",
+                    errorCode = errorCode,
+                    recoveryResult = "AUTO_RECONNECTING",
+                    atMs = now
+                )
+                current.copy(
+                    consecutiveTransientFailures = nextTransientCount,
+                    lastTransientError = message,
+                    lastTransientErrorCode = errorCode,
+                    lastTransientErrorAtMs = now
+                )
+            }
+        }
+    }
+
+    fun clearTransientErrors() {
+        _snapshot.update { current ->
+            val preserveFatalListener = isFatalCode(current.lastListenerErrorCode, current.lastListenerError)
+            val preserveFatalProbe = isFatalCode(current.lastProbeErrorCode, current.lastProbeError)
+            val nextListenerErr = if (preserveFatalListener) current.lastListenerError else null
+            val nextListenerCode = if (preserveFatalListener) current.lastListenerErrorCode else null
+            _lastListenerError.value = nextListenerErr
+            _lastListenerErrorCode.value = nextListenerCode
+            current.copy(
+                lastListenerError = nextListenerErr,
+                lastListenerErrorCode = nextListenerCode,
+                lastProbeError = if (preserveFatalProbe) current.lastProbeError else null,
+                lastProbeErrorCode = if (preserveFatalProbe) current.lastProbeErrorCode else null,
+                consecutiveTransientFailures = 0,
+                lastTransientError = null,
+                lastTransientErrorCode = null
             )
         }
     }
@@ -363,7 +606,12 @@ object CloudSyncTelemetryStore {
         _snapshot.update {
             it.copy(
                 lastListenerError = null,
-                lastListenerErrorCode = null
+                lastListenerErrorCode = null,
+                lastProbeError = null,
+                lastProbeErrorCode = null,
+                consecutiveTransientFailures = 0,
+                lastTransientError = null,
+                lastTransientErrorCode = null
             )
         }
     }
@@ -382,8 +630,44 @@ object CloudSyncTelemetryStore {
                 lastProbeReadOk = false,
                 lastProbeWriteOk = false,
                 lastProbeError = null,
-                lastProbeErrorCode = null
+                lastProbeErrorCode = null,
+                consecutiveTransientFailures = 0,
+                lastTransientError = null,
+                lastTransientErrorCode = null,
+                lastTransientErrorAtMs = 0L
             )
+        }
+    }
+
+    fun recordHealthTransition(
+        previousState: String,
+        newState: String,
+        reason: String,
+        errorCode: String? = null,
+        recoveryResult: String? = null,
+        atMs: Long = System.currentTimeMillis()
+    ) {
+        val event = CloudHealthTransitionEvent(
+            previousState = previousState,
+            newState = newState,
+            reason = reason.take(140),
+            timestampMs = atMs,
+            errorCode = errorCode?.takeIf { it.isNotBlank() },
+            recoveryResult = recoveryResult?.takeIf { it.isNotBlank() }
+        )
+        _healthTransitions.update { current ->
+            val top = current.firstOrNull()
+            if (top != null &&
+                top.previousState == event.previousState &&
+                top.newState == event.newState &&
+                top.reason == event.reason &&
+                top.errorCode == event.errorCode &&
+                (event.timestampMs - top.timestampMs) < 5_000L
+            ) {
+                current
+            } else {
+                (listOf(event) + current).take(MAX_TRANSITIONS)
+            }
         }
     }
 
@@ -414,6 +698,8 @@ object CloudSyncTelemetryStore {
         _lastListenerError.value = null
         _lastListenerErrorCode.value = null
         _syncLogs.value = defaultLogs
+        _healthTransitions.value = emptyList()
     }
 }
+
 

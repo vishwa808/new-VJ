@@ -817,6 +817,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val webhookUrl: String
     )
 
+    private val lastRecordedDiagnosticState =
+        java.util.concurrent.atomic.AtomicReference<com.example.data.firestore.CloudDiagnosticState?>(null)
+
     val cloudSyncHealth: StateFlow<com.example.data.firestore.CloudSyncHealthSnapshot> = combine(
         combine(
             _isPlaceholderGoogleServices,
@@ -957,7 +960,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val hasServerSnap = serverInputs.telemetry.hasServerConfirmedSnapshot
         val signInUnavailableReason = com.example.util.GoogleSignInHelper.getGoogleSignInAvailabilityReason(getApplication())
 
-        com.example.data.firestore.computeCloudSyncHealthSnapshot(
+        val snapshot = com.example.data.firestore.computeCloudSyncHealthSnapshot(
             firebaseConfigured = isFirebaseConfigured(),
             isPlaceholderConfig = authInputs.isPlaceholder,
             projectId = com.example.data.firestore.resolveConfiguredFirebaseProjectId(getApplication()),
@@ -990,6 +993,23 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             sheetsIntegrationStatus = sheetsStatus,
             sheetsDetail = sheetsDetail
         )
+        val prevState = lastRecordedDiagnosticState.getAndSet(snapshot.diagnosticState)
+        if (prevState != null && prevState != snapshot.diagnosticState) {
+            val recoveryLabel = when {
+                snapshot.diagnosticState == com.example.data.firestore.CloudDiagnosticState.LIVE -> "RECOVERED"
+                snapshot.diagnosticState == com.example.data.firestore.CloudDiagnosticState.OFFLINE -> "WAITING_NETWORK"
+                snapshot.diagnosticState == com.example.data.firestore.CloudDiagnosticState.CONNECTING -> "RECONNECTING"
+                else -> "PENDING_RECOVERY"
+            }
+            com.example.data.service.CloudSyncTelemetryStore.recordHealthTransition(
+                previousState = prevState.label,
+                newState = snapshot.diagnosticState.label,
+                reason = snapshot.detail,
+                errorCode = snapshot.errorCode,
+                recoveryResult = recoveryLabel
+            )
+        }
+        snapshot
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,

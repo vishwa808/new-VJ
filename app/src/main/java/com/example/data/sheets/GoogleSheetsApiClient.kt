@@ -16,7 +16,15 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+
+data class SpreadsheetMetadata(
+    val spreadsheetId: String,
+    val title: String,
+    val locale: String?,
+    val timeZone: String?
+)
 
 data class SheetsHttpResponse(
     val statusCode: Int,
@@ -82,7 +90,9 @@ class GoogleSheetsApiClient(
         private const val BASE_URL = "https://sheets.googleapis.com/v4/spreadsheets"
 
         fun formatTimestamp(epochMs: Long): String {
-            return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(epochMs))
+            return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone(GoogleSheetsConfig.DEFAULT_TIMEZONE)
+            }.format(Date(epochMs))
         }
 
         fun formatItemsSummary(items: List<OrderItemEntity>): String {
@@ -161,12 +171,18 @@ class GoogleSheetsApiClient(
     suspend fun createAgencySpreadsheet(
         accessToken: String,
         title: String = GoogleSheetsConfig.DEFAULT_WORKBOOK_TITLE,
-        connectedEmail: String = ""
+        connectedEmail: String = "",
+        explicitSupportedLocale: String? = null
     ): Result<GoogleSheetsWorkbookConfig> = runCatching {
+        val cleanLocale = explicitSupportedLocale?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("en_IN", ignoreCase = true) }
         val createPayload = JSONObject().apply {
             put("properties", JSONObject().apply {
                 put("title", title)
-                put("locale", "en_IN")
+                put("timeZone", GoogleSheetsConfig.DEFAULT_TIMEZONE)
+                if (cleanLocale != null) {
+                    put("locale", cleanLocale)
+                }
             })
             put("sheets", JSONArray().apply {
                 put(JSONObject().apply {
@@ -267,7 +283,7 @@ class GoogleSheetsApiClient(
         items: List<OrderItemEntity>,
         route: String
     ): Result<Int> = runCatching {
-        val existingRow = findOrderRowNumber(accessToken, spreadsheetId, order.id).getOrNull()
+        val existingRow = findOrderRowNumber(accessToken, spreadsheetId, order.id).getOrThrow()
         val rowValues = JSONArray(formatOrderRow(order, items, route))
 
         if (existingRow != null && existingRow >= 2) {
@@ -557,6 +573,26 @@ class GoogleSheetsApiClient(
      * Lightweight metadata-only ping verifying that the configured Google Sheet is reachable
      * with the current OAuth2 access token without downloading spreadsheet rows.
      */
+    suspend fun fetchSpreadsheetProperties(
+        accessToken: String,
+        spreadsheetId: String
+    ): Result<SpreadsheetMetadata> = runCatching {
+        val metaUrl = "$BASE_URL/$spreadsheetId?fields=spreadsheetId,properties(title,locale,timeZone)"
+        val resp = transport.execute("GET", metaUrl, accessToken)
+        if (resp.statusCode !in 200..299) {
+            val (msg, reason) = extractErrorDetails(resp)
+            throw GoogleSheetsApiException(resp.statusCode, msg, reason)
+        }
+        val json = JSONObject(resp.body)
+        val props = json.optJSONObject("properties")
+        SpreadsheetMetadata(
+            spreadsheetId = json.optString("spreadsheetId", spreadsheetId),
+            title = props?.optString("title", "").orEmpty(),
+            locale = props?.optString("locale", "")?.takeIf { it.isNotBlank() },
+            timeZone = props?.optString("timeZone", "")?.takeIf { it.isNotBlank() }
+        )
+    }
+
     suspend fun verifySpreadsheetReachable(
         accessToken: String,
         spreadsheetId: String
@@ -583,6 +619,24 @@ class GoogleSheetsApiClient(
                 ?.optString("reason", "")
                 ?.takeIf { it.isNotBlank() }
                 ?: errObj?.optString("status", "")?.takeIf { it.isNotBlank() }
+            val fieldViolation = errObj?.optJSONArray("details")?.let { detailsArr ->
+                var found: String? = null
+                for (i in 0 until detailsArr.length()) {
+                    val violations = detailsArr.optJSONObject(i)?.optJSONArray("fieldViolations") ?: continue
+                    val firstV = violations.optJSONObject(0) ?: continue
+                    val field = firstV.optString("field", "").trim()
+                    val desc = firstV.optString("description", "").trim()
+                    if (field.isNotBlank() || desc.isNotBlank()) {
+                        found = listOfNotNull(field.takeIf { it.isNotBlank() }, desc.takeIf { it.isNotBlank() }).joinToString(": ")
+                        break
+                    }
+                }
+                found?.let { GoogleSheetsOAuthHelper.redactSensitiveText(it) }
+            }
+            val combinedMsg = listOfNotNull(
+                safeMsg.takeIf { it.isNotBlank() },
+                fieldViolation?.takeIf { it.isNotBlank() && !safeMsg.contains(it, ignoreCase = true) }
+            ).joinToString(" | ")
             val formatted = when {
                 reason.equals("accessNotConfigured", ignoreCase = true) ->
                     "Sheets API (${resp.statusCode}, $reason): Google Sheets API is not enabled for this Google Cloud project."
@@ -591,11 +645,11 @@ class GoogleSheetsApiClient(
                 resp.statusCode == 403 && reason.equals("insufficientPermissions", ignoreCase = true) ->
                     "Sheets API (403, insufficientPermissions): Missing required spreadsheets permission."
                 resp.statusCode == 403 ->
-                    "Sheets API (403${reason?.let { ", $it" } ?: ""}): Access restricted. ${safeMsg.ifBlank { "Verify Sheets API & account permissions." }}"
-                safeMsg.isNotBlank() && reason != null ->
-                    "Sheets API (${resp.statusCode}, $reason): $safeMsg"
-                safeMsg.isNotBlank() ->
-                    "Sheets API (${resp.statusCode}): $safeMsg"
+                    "Sheets API (403${reason?.let { ", $it" } ?: ""}): Access restricted. ${combinedMsg.ifBlank { "Verify Sheets API & account permissions." }}"
+                combinedMsg.isNotBlank() && reason != null ->
+                    "Sheets API (${resp.statusCode}, $reason): $combinedMsg"
+                combinedMsg.isNotBlank() ->
+                    "Sheets API (${resp.statusCode}): $combinedMsg"
                 reason != null ->
                     "Sheets API HTTP ${resp.statusCode} ($reason)"
                 else ->

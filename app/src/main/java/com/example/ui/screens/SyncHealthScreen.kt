@@ -1551,6 +1551,88 @@ fun SyncHealthScreen(
             }
         }
 
+        // 5B. Diagnostic Health State Transitions (LIVE <-> DEGRADED <-> OFFLINE)
+        item {
+            val transitions by com.example.data.service.CloudSyncTelemetryStore.healthTransitions.collectAsStateWithLifecycle()
+            if (transitions.isNotEmpty()) {
+                AppleCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("card_health_transitions"),
+                    contentPadding = 14.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Health State Transitions",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrimaryInk
+                        )
+                        Text(
+                            text = "${transitions.size} logged",
+                            fontSize = 11.sp,
+                            color = SecondaryMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    transitions.take(8).forEachIndexed { idx, ev ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = HairlineBorder,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                        val tsText = remember(ev.timestampMs) { timeFormatter.format(Date(ev.timestampMs)) }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${ev.previousState} → ${ev.newState}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when (ev.newState) {
+                                        "LIVE" -> ForestGreen
+                                        "OFFLINE" -> AlertAmber
+                                        else -> CrimsonError
+                                    }
+                                )
+                                Text(
+                                    text = tsText,
+                                    fontSize = 10.5.sp,
+                                    color = SecondaryMuted
+                                )
+                            }
+                            Text(
+                                text = ev.reason,
+                                fontSize = 11.5.sp,
+                                color = SecondaryMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val meta = listOfNotNull(
+                                ev.errorCode?.let { "Code: $it" },
+                                ev.recoveryResult?.let { "Result: $it" }
+                            ).joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    fontSize = 10.5.sp,
+                                    color = PrimaryInk.copy(alpha = 0.72f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 6. Header for Recent Latency & Sync Event Logs
         item {
             Row(

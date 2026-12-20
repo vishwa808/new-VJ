@@ -102,7 +102,7 @@ class NetworkMonitor(
                 handleCapabilityChange(
                     networkHandle = handle,
                     caps = caps,
-                    forceFlushAndRebind = true,
+                    forceFlushAndRebind = false,
                     reason = "onAvailable"
                 )
             }
