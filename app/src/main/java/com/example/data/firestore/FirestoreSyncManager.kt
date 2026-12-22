@@ -1956,6 +1956,71 @@ class FirestoreSyncManager(private val context: Context) {
         }
     }
 
+    suspend fun authorizeAdminEmailInFirestore(
+        email: String,
+        name: String,
+        route: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val cleanEmail = email.trim().lowercase()
+        val now = System.currentTimeMillis()
+        try {
+            val batch = db.batch()
+            val staffId = "ADMIN-" + cleanEmail.substringBefore("@").uppercase().take(16)
+            val staffPayload = mapOf(
+                "staffId" to staffId.take(128),
+                "name" to name.trim().ifBlank { cleanEmail }.take(120),
+                "phone" to "9876543210",
+                "route" to route.trim().ifBlank { "HQ" }.take(160),
+                "role" to "ADMIN",
+                "deviceId" to "ADMIN-CONSOLE",
+                "googleEmail" to cleanEmail.take(128),
+                "isActive" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("staff_directory").document(staffId), staffPayload)
+
+            val authEmailPayload = mapOf(
+                "email" to cleanEmail.take(128),
+                "staffId" to staffId.take(128),
+                "displayName" to name.trim().ifBlank { cleanEmail }.take(120),
+                "role" to "ADMIN",
+                "route" to route.trim().ifBlank { "HQ" }.take(160),
+                "isActive" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("authorized_emails").document(cleanEmail), authEmailPayload)
+
+            val userProfilePayload = mapOf(
+                "userId" to cleanEmail.take(128),
+                "staffId" to staffId.take(128),
+                "name" to name.trim().ifBlank { cleanEmail }.take(120),
+                "email" to cleanEmail.take(128),
+                "phone" to "9876543210",
+                "role" to "admin",
+                "active" to true,
+                "route" to route.trim().ifBlank { "HQ" }.take(160),
+                "deviceId" to "ADMIN-CONSOLE",
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("users").document(cleanEmail), userProfilePayload)
+
+            batch.commit().await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "authorized_emails/$email")
+            Result.failure(e)
+        }
+    }
+
     /**
      * Initializes `agency_config/admin_registry` and registers the signed-in Admin's Gmail in
      * `authorized_emails/{adminEmailLower}` and `users/{adminEmailLower}` so day-1 bootstrap locks cleanly.
@@ -2107,6 +2172,20 @@ class FirestoreSyncManager(private val context: Context) {
                 order.cashReceived > 0.0 -> "PARTIAL"
                 else -> "PENDING"
             }
+            val orderRef = db.collection("orders").document(order.id)
+            val docSnap = orderRef.get().await()
+            val exists = docSnap.exists()
+
+            if (!order.id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) {
+                Log.e(tag, "Order validation failed: orderId '${order.id}' violates naming rules (must match ^[a-zA-Z0-9_\\-]+$)")
+            }
+            if (paidStatusLabel !in listOf("PAID", "PARTIAL", "PENDING")) {
+                Log.e(tag, "Order validation failed: paidStatus '$paidStatusLabel' must be PAID, PARTIAL, or PENDING")
+            }
+            if (items.size > 150) {
+                Log.e(tag, "Order validation failed: items size ${items.size} exceeds maximum limit of 150")
+            }
+
             val orderData = mutableMapOf<String, Any>(
                 "orderId" to order.id,
                 "shopId" to order.shopId,
@@ -2128,18 +2207,25 @@ class FirestoreSyncManager(private val context: Context) {
                 "customerType" to order.customerType,
                 "totalPurchaseCost" to order.totalPurchaseCost,
                 "netProfit" to order.netProfit,
-                "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "createdAtLong" to order.createdAt,
-                "ownerUid" to uid,
+                "updatedAtLong" to System.currentTimeMillis(),
                 "items" to itemsData
             )
+            if (!exists) {
+                orderData["createdAt"] = FieldValue.serverTimestamp()
+                orderData["createdAtLong"] = order.createdAt
+                orderData["ownerUid"] = uid
+            } else {
+                val existingOwner = docSnap.getString("ownerUid")
+                if (existingOwner.isNullOrBlank()) {
+                    orderData["ownerUid"] = uid
+                }
+            }
             if (route.trim().isNotBlank()) {
                 orderData["route"] = route.trim().take(160)
             }
 
-            db.collection("orders").document(order.id)
-                .set(orderData, SetOptions.merge())
+            orderRef.set(orderData, SetOptions.merge())
                 .await()
             markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
@@ -2238,9 +2324,8 @@ class FirestoreSyncManager(private val context: Context) {
                 "customerType" to order.customerType,
                 "totalPurchaseCost" to order.totalPurchaseCost,
                 "netProfit" to order.netProfit,
-                "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "createdAtLong" to order.createdAt,
+                "updatedAtLong" to System.currentTimeMillis(),
                 "ownerUid" to uid,
                 "items" to itemsData
             )
@@ -2251,6 +2336,17 @@ class FirestoreSyncManager(private val context: Context) {
             val resultingStocks = db.runTransaction { transaction ->
                 // 1. ALL reads must happen before ANY writes in Firestore transactions
                 val existingOrderSnap = transaction.get(orderRef)
+                if (!existingOrderSnap.exists()) {
+                    orderData["createdAt"] = FieldValue.serverTimestamp()
+                    orderData["createdAtLong"] = order.createdAt
+                } else {
+                    orderData.remove("createdAt")
+                    orderData.remove("createdAtLong")
+                    val existingOwner = existingOrderSnap.getString("ownerUid")
+                    if (!existingOwner.isNullOrBlank()) {
+                        orderData["ownerUid"] = existingOwner
+                    }
+                }
                 val productSnapshots = traysByProductId.keys.associateWith { prodId ->
                     transaction.get(db.collection("products").document(prodId))
                 }

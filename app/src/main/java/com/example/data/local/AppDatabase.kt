@@ -622,7 +622,8 @@ suspend fun reconcileProductionUsers(database: AppDatabase) {
                     name = canonical.name,
                     role = canonical.role,
                     pin = if (existing.pin.isBlank()) canonical.pin else existing.pin,
-                    isActive = if (canonical.role == UserRole.ADMIN) true else existing.isActive
+                    isActive = if (canonical.role == UserRole.ADMIN) true else existing.isActive,
+                    email = if (existing.email.isNotBlank()) existing.email else canonical.email
                 )
             )
         }

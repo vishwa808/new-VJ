@@ -5418,6 +5418,33 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             try {
+                val target = repository.getUserById(userId)
+                if (target == null) {
+                    val err = "Employee profile '$userId' not found."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+                if (target.role == UserRole.ADMIN) {
+                    val err = "Cannot deactivate an Admin account."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+
+                val updatedTarget = target.copy(isActive = active)
+
+                if (isFirebaseCloudSyncAllowed()) {
+                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(updatedTarget)
+                    if (cloudRes.isFailure) {
+                        val rawErr = cloudRes.exceptionOrNull()?.message ?: "Cloud sync error"
+                        val err = "Firestore update failed ($rawErr). Switch reverted."
+                        _uiMessage.value = UiMessage.Error(err)
+                        onError(err)
+                        return@launch
+                    }
+                }
+
                 val result = repository.toggleEmployeeActiveStatus(userId, active, admin)
                 if (result.isFailure) {
                     val err = result.exceptionOrNull()?.message ?: "Failed to update employee status."
@@ -5425,24 +5452,62 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     onError(err)
                     return@launch
                 }
-                val updatedUser = result.getOrThrow()
+
                 if (!active && _activeStaffSession.value?.id == userId) {
                     _activeStaffSession.value = null
+                    _isLoggedIn.value = false
                 }
-                var cloudSuffix = ""
-                if (isFirebaseCloudSyncAllowed()) {
-                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(updatedUser)
-                    cloudSuffix = if (cloudRes.isSuccess) " • Synced live to Cloud" else " (saved locally)"
-                }
-                val statusMsg = if (active) {
-                    "Restored active access for ${updatedUser.name}$cloudSuffix"
+
+                val emailWarning = if (updatedTarget.email.isBlank()) {
+                    " (Warning: Employee has no linked Gmail; cloud blocking takes effect once Gmail is linked)."
                 } else {
-                    "Blocked access immediately for ${updatedUser.name}$cloudSuffix"
+                    " • Synced live to Cloud"
+                }
+
+                val statusMsg = if (active) {
+                    "Restored active access for ${updatedTarget.name}$emailWarning"
+                } else {
+                    "Blocked access immediately for ${updatedTarget.name}$emailWarning"
                 }
                 _uiMessage.value = UiMessage.Success(statusMsg)
                 onSuccess()
             } catch (e: Exception) {
                 val err = "Failed to toggle employee status: ${e.message}"
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    fun authorizeAdminEmail(
+        adminEmail: String,
+        adminName: String,
+        route: String = "HQ",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val currentUserEmail = _firebaseUserEmail.value.trim().lowercase()
+        val isPrimaryAdmin = currentUserEmail == "capvishwavs360d@gmail.com" || (_activeAdminSession.value?.role == UserRole.ADMIN)
+        if (!isPrimaryAdmin) {
+            val err = "Only primary Admin (capvishwavs360d@gmail.com) can authorize additional Admin accounts."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        val cleanEmail = adminEmail.trim().lowercase()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            val err = "Please enter a valid Admin Gmail address."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val res = firestoreSyncManager.authorizeAdminEmailInFirestore(cleanEmail, adminName, route)
+            if (res.isSuccess) {
+                _uiMessage.value = UiMessage.Success("Authorized new Admin Gmail: $cleanEmail")
+                onSuccess()
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "Failed to authorize Admin email."
                 _uiMessage.value = UiMessage.Error(err)
                 onError(err)
             }

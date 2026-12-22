@@ -331,44 +331,42 @@ fun SecureRoleLoginScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Role Context Pill Banner
-            Surface(
-                color = if (selectedRoleIndex == 0) SoftSage else AlertAmberBg,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(12.dp)
+            // Role Context Pill Banner (Employee Portal only; removed on Admin tab)
+            if (selectedRoleIndex == 0) {
+                Surface(
+                    color = SoftSage,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = if (selectedRoleIndex == 0) Icons.Outlined.Lock else Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = if (selectedRoleIndex == 0) ForestGreen else AlertAmber,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = if (selectedRoleIndex == 0) "Route-Locked Employee Portal" else "Admin Executive Console",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.5.sp,
-                            color = if (selectedRoleIndex == 0) ForestGreen else AlertAmber
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = ForestGreen,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = if (selectedRoleIndex == 0) {
-                                "Access is scoped to your assigned delivery beat."
-                            } else {
-                                "Full oversight across cold storage, delivery routes, and cash closings."
-                            },
-                            fontSize = 11.5.sp,
-                            color = SecondaryMuted
-                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Route-Locked Employee Portal",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                color = ForestGreen
+                            )
+                            Text(
+                                text = "Access is scoped to your assigned delivery beat.",
+                                fontSize = 11.5.sp,
+                                color = SecondaryMuted
+                            )
+                        }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+            }
 
             // Error Message Banner
             if (errorMessage != null) {

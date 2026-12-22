@@ -1094,6 +1094,12 @@ class AgencyRepository(private val database: AppDatabase) {
         val cleanId = staffId.trim()
         if (cleanId.isBlank()) return
         val existing = userDao.getUserById(cleanId)
+        val cleanCloudEmail = googleEmail.trim().lowercase()
+        val finalEmail = if (cleanCloudEmail.isBlank()) {
+            existing?.email?.takeIf { it.isNotBlank() }.orEmpty()
+        } else {
+            cleanCloudEmail
+        }
         val merged = UserEntity(
             id = cleanId,
             name = name.trim().ifBlank { existing?.name ?: cleanId },
@@ -1103,7 +1109,7 @@ class AgencyRepository(private val database: AppDatabase) {
             route = route.trim().ifBlank { existing?.route ?: "Line 1: Central Bazaar & Station Beat" },
             isActive = isActive,
             deviceId = deviceId.trim().ifBlank { existing?.deviceId ?: "VJ-LINE-01" },
-            email = googleEmail.trim().lowercase()
+            email = finalEmail
         )
         userDao.insertUser(merged)
     }

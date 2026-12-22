@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -110,6 +111,9 @@ fun AdminStaffManagementScreen(
     var showAddEmployeeDialog by remember { mutableStateOf(false) }
     var employeeToDelete by remember { mutableStateOf<UserEntity?>(null) }
     var employeeToEditEmail by remember { mutableStateOf<UserEntity?>(null) }
+    var showAuthorizeAdminDialog by remember { mutableStateOf(false) }
+    var newAdminEmailInput by remember { mutableStateOf("") }
+    var newAdminNameInput by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier
@@ -231,6 +235,24 @@ fun AdminStaffManagementScreen(
                                 Text("Add", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showAuthorizeAdminDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = PureWhite.copy(alpha = 0.15f),
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_authorize_admin_dialog")
+                    ) {
+                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Authorize Another Admin Gmail", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -404,8 +426,8 @@ fun AdminStaffManagementScreen(
                             shape = RoundedCornerShape(10.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = CardSurface,
-                                contentColor = ForestGreen
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.primary
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
@@ -872,6 +894,67 @@ fun AdminStaffManagementScreen(
             dismissButton = {
                 TextButton(
                     onClick = { employeeToDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = SecondaryMuted)
+                }
+            }
+        )
+    }
+
+    if (showAuthorizeAdminDialog) {
+        AlertDialog(
+            onDismissRequest = { showAuthorizeAdminDialog = false },
+            containerColor = CardSurface,
+            title = { Text("Authorize New Admin Gmail", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PrimaryInk) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Grant full multi-admin access to another device signed into Google Cloud.", fontSize = 12.sp, color = SecondaryMuted)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = newAdminEmailInput,
+                        onValueChange = { newAdminEmailInput = it },
+                        label = { Text("Admin Gmail Address") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newAdminNameInput,
+                        onValueChange = { newAdminNameInput = it },
+                        label = { Text("Admin Name / Title") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        viewModel.authorizeAdminEmail(
+                            adminEmail = newAdminEmailInput,
+                            adminName = newAdminNameInput,
+                            onSuccess = {
+                                newAdminEmailInput = ""
+                                newAdminNameInput = ""
+                                showAuthorizeAdminDialog = false
+                            }
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Authorize Admin")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAuthorizeAdminDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Cancel", color = SecondaryMuted)
