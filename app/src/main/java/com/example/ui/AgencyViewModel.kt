@@ -387,6 +387,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _isCloudEmailVerifiedForSync = MutableStateFlow(false)
     val isCloudEmailVerifiedForSync: StateFlow<Boolean> = _isCloudEmailVerifiedForSync.asStateFlow()
 
+    private val _selfAccessRequest = MutableStateFlow<com.example.data.firestore.AccessRequestRecord?>(null)
+    val selfAccessRequest: StateFlow<com.example.data.firestore.AccessRequestRecord?> = _selfAccessRequest.asStateFlow()
+
+    private val _pendingAccessRequests = MutableStateFlow<List<com.example.data.firestore.AccessRequestRecord>>(emptyList())
+    val pendingAccessRequests: StateFlow<List<com.example.data.firestore.AccessRequestRecord>> = _pendingAccessRequests.asStateFlow()
+
     private val _adminLiveOrderAlertState = MutableStateFlow(AdminLiveOrderAlertState())
     val adminLiveOrderAlertState: StateFlow<AdminLiveOrderAlertState> = _adminLiveOrderAlertState.asStateFlow()
 
@@ -2137,13 +2143,13 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         }
         firestoreSyncManager.observeAdminStaffDirectory(applyRemoteStaffList)
         firestoreSyncManager.observeAdminUsersCollection(applyRemoteStaffList)
+        firestoreSyncManager.observePendingAccessRequests { requests ->
+            _pendingAccessRequests.value = requests
+        }
         viewModelScope.launch {
             val adminEmail = fbUser.email.orEmpty().trim().lowercase()
             if (adminEmail.isNotBlank()) {
                 firestoreSyncManager.bootstrapAdminRegistryAndEmail(adminEmail, admin)
-            }
-            allUsers.value.filter { it.role == UserRole.STAFF }.forEach { staffUser ->
-                firestoreSyncManager.syncStaffProfileAndEmailToFirestore(staffUser)
             }
         }
     }
@@ -2422,6 +2428,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                             "ACCESS BLOCKED: Your employee account has been deactivated by Admin."
                         )
                     }
+                    val emailKey = user.email.orEmpty().trim().lowercase()
+                    if (emailKey.isNotBlank() && !resolved.isDeactivated) {
+                        firestoreSyncManager.observeSelfAccessRequest(emailKey) { req ->
+                            _selfAccessRequest.value = req
+                            if (req?.status == "APPROVED") {
+                                firestoreSyncManager.stopSelfAccessRequestListener()
+                                refreshCloudAuthorizationStatus()
+                            }
+                        }
+                    }
                     stopRepositorySnapshotCollectors()
                     firestoreSyncManager.stopOperationalListeners()
                     firestoreCashClosingRepository.stopObserving()
@@ -2455,6 +2471,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             resolveAndApplyFirebaseUserRole(user)
         } else {
             resetSelfDirectoryObservations()
+            firestoreSyncManager.stopSelfAccessRequestListener()
+            _selfAccessRequest.value = null
+            _pendingAccessRequests.value = emptyList()
             _matchedEmployeeForCloudEmail.value = null
             _isCloudEmailVerifiedForSync.value = false
             stopRepositorySnapshotCollectors()
@@ -2938,6 +2957,25 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
      * Unified strict credential login supporting separate roles ('Admin' and 'Delivery Employee').
      * Enforces case-insensitive trimmed Username, salted PIN verification, and strict role isolation.
      */
+    fun signOutFirebaseAuthSession() {
+        if (isFirebaseConfigured()) {
+            runCatching { Firebase.auth.signOut() }
+        }
+        viewModelScope.launch {
+            runCatching {
+                androidx.credentials.CredentialManager.create(getApplication())
+                    .clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
+            }
+        }
+        refreshFirebaseCloudAuthState()
+    }
+
+    fun verifyCurrentStaffPin(pin: String): Boolean {
+        val current = _activeStaffSession.value ?: _currentUser.value
+        if (current.role != UserRole.STAFF) return false
+        return current.pin.isNotBlank() && current.pin == pin.trim()
+    }
+
     fun loginWithRoleAuth(
         identifier: String,
         pinOrPassword: String,
@@ -2951,27 +2989,40 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 if (role == UserRole.ADMIN) {
                     val result = repository.authenticateAdmin(identifier, pinOrPassword)
                     result.onSuccess { admin ->
+                        val adminEmail = admin.email.trim().lowercase()
+                        val fbUser = if (isFirebaseCloudSyncAllowed()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else null
+                        val fbEmail = fbUser?.email.orEmpty().trim().lowercase()
+
+                        // Prevent cross-user session leakage on shared phones
+                        if (fbUser != null && adminEmail.isNotBlank() && fbEmail != adminEmail) {
+                            signOutFirebaseAuthSession()
+                        }
+
                         _activeAdminSession.value = admin
                         _activeStaffSession.value = null
                         _currentUser.value = admin
                         _isLoggedIn.value = true
                         persistAuthenticatedSession(admin)
-                        if (isFirebaseCloudSyncAllowed()) {
-                            runCatching { Firebase.auth.currentUser }.getOrNull()?.let { fbUser ->
-                                firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
-                                _isCloudEmailVerifiedForSync.value = true
-                                _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
-                                    isAuthenticated = true,
-                                    uid = fbUser.uid,
-                                    email = fbUser.email.orEmpty(),
-                                    role = FirebaseAuthenticatedRole.ADMIN,
-                                    matchedUserId = admin.id,
-                                    matchedUserName = admin.name,
-                                    matchedRoute = admin.route,
-                                    resolutionSource = "CREDENTIAL_VERIFIED_ADMIN_BINDING"
-                                )
-                                startAdminDirectorySyncChannel(admin)
-                            }
+
+                        val validFbUser = if (isFirebaseCloudSyncAllowed()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else null
+                        if (validFbUser != null) {
+                            firebaseRoleStore.saveRoleBinding(validFbUser.uid, validFbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
+                            _isCloudEmailVerifiedForSync.value = true
+                            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
+                                isAuthenticated = true,
+                                uid = validFbUser.uid,
+                                email = validFbUser.email.orEmpty(),
+                                role = FirebaseAuthenticatedRole.ADMIN,
+                                matchedUserId = admin.id,
+                                matchedUserName = admin.name,
+                                matchedRoute = admin.route,
+                                resolutionSource = "CREDENTIAL_VERIFIED_ADMIN_BINDING"
+                            )
+                            startAdminDirectorySyncChannel(admin)
                             startCloudRealtimeSyncChannels()
                             ensureAdminOrdersSnapshotListenerActive()
                             launch {
@@ -2991,29 +3042,91 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     val result = repository.authenticateStaff(identifier, pinOrPassword)
                     result.onSuccess { staff ->
+                        val staffEmail = staff.email.trim().lowercase()
+                        val fbUser = if (isFirebaseCloudSyncAllowed()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else null
+                        val fbEmail = fbUser?.email.orEmpty().trim().lowercase()
+
+                        // Never reuse a previous user's FirebaseAuth token on shared phones
+                        if (fbUser != null && (staffEmail.isBlank() || fbEmail != staffEmail)) {
+                            signOutFirebaseAuthSession()
+                        }
+
+                        val prefs = getApplication<Application>().getSharedPreferences("vj_auth_security_prefs", Context.MODE_PRIVATE)
+                        val verifiedAtKey = "last_server_verified_at_${staff.id}"
+                        val isOnline = networkMonitor.isNetworkOnline.value
+                        val matchedFbUser = if (isFirebaseCloudSyncAllowed()) {
+                            runCatching { Firebase.auth.currentUser }.getOrNull()
+                        } else null
+
+                        // Server verification when online with matching Google account
+                        if (isOnline && matchedFbUser != null && staffEmail.isNotBlank()) {
+                            val dual = firestoreSyncManager.fetchSelfDirectoryRecordsFromServer(staffEmail)
+                            val mergedRecord = FirebaseAuthRoleResolver.mergeDirectoryRecords(
+                                dual.authorizedEmail.record,
+                                dual.userProfile.record
+                            )
+                            if (mergedRecord != null) {
+                                if (!mergedRecord.isActive) {
+                                    repository.toggleEmployeeActiveStatus(staff.id, false, staff.copy(role = UserRole.ADMIN))
+                                    signOutFirebaseAuthSession()
+                                    val blockedErr = "ACCESS BLOCKED: Your employee account has been deactivated by Admin."
+                                    _uiMessage.value = UiMessage.Error(blockedErr)
+                                    onError(blockedErr)
+                                    return@onSuccess
+                                }
+                                prefs.edit().putLong(verifiedAtKey, System.currentTimeMillis()).apply()
+                            }
+                        } else if (!isOnline && staffEmail.isNotBlank()) {
+                            val lastVerified = prefs.getLong(verifiedAtKey, 0L)
+                            val twelveHoursMs = 12L * 60L * 60L * 1000L
+                            if (lastVerified > 0L && (System.currentTimeMillis() - lastVerified) > twelveHoursMs) {
+                                val expiredErr = "Offline login expired (12h limit). Please connect to the internet to verify your account."
+                                _uiMessage.value = UiMessage.Error(expiredErr)
+                                onError(expiredErr)
+                                return@onSuccess
+                            }
+                        }
+
+                        // Device ID binding check (Settings.Secure.ANDROID_ID)
+                        val androidId = runCatching {
+                            android.provider.Settings.Secure.getString(
+                                getApplication<Application>().contentResolver,
+                                android.provider.Settings.Secure.ANDROID_ID
+                            ).orEmpty().trim()
+                        }.getOrDefault("")
+                        val defaultPlaceholders = setOf("", "UNBOUND", "DEV-TEST-01", "VJ-LINE-01", "VJ-LINE-02", "VJ-LINE-03", "VJ-LINE-04")
+                        if (androidId.isNotBlank()) {
+                            if (staff.deviceId.trim() !in defaultPlaceholders && staff.deviceId.trim() != androidId) {
+                                val deviceErr = "This account is bound to another device. Ask Admin to Reset Bound Device."
+                                _uiMessage.value = UiMessage.Error(deviceErr)
+                                onError(deviceErr)
+                                return@onSuccess
+                            }
+                        }
+
                         _activeStaffSession.value = staff
                         _activeAdminSession.value = null
                         _currentUser.value = staff
                         _isLoggedIn.value = true
                         persistAuthenticatedSession(staff)
-                        val fbUser = if (isFirebaseCloudSyncAllowed()) {
-                            runCatching { Firebase.auth.currentUser }.getOrNull()
-                        } else null
-                        if (fbUser != null) {
-                            firebaseRoleStore.saveRoleBinding(fbUser.uid, fbUser.email.orEmpty(), UserRole.STAFF, staff.id)
+
+                        if (matchedFbUser != null && staffEmail.isNotBlank() && matchedFbUser.email.orEmpty().trim().lowercase() == staffEmail) {
+                            firebaseRoleStore.saveRoleBinding(matchedFbUser.uid, matchedFbUser.email.orEmpty(), UserRole.STAFF, staff.id)
                             _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
                                 isAuthenticated = true,
-                                uid = fbUser.uid,
-                                email = fbUser.email.orEmpty(),
+                                uid = matchedFbUser.uid,
+                                email = matchedFbUser.email.orEmpty(),
                                 role = FirebaseAuthenticatedRole.EMPLOYEE,
                                 matchedUserId = staff.id,
                                 matchedUserName = staff.name,
                                 matchedRoute = staff.route,
                                 resolutionSource = "CREDENTIAL_VERIFIED_EMPLOYEE_BINDING"
                             )
-                        }
-                        if (isFirebaseCloudSyncAllowed()) {
-                            startCloudRealtimeSyncChannels()
+                            if (isFirebaseCloudSyncAllowed()) {
+                                startCloudRealtimeSyncChannels()
+                            }
                         }
                         _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}")
                         onSuccess(staff)
@@ -3194,34 +3307,18 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _currentUser.value = unauthenticatedUserPlaceholder
             _isLoggedIn.value = false
             clearPersistedSession()
+            signOutFirebaseAuthSession()
         } else {
-            _activeStaffSession.value?.let {
-                _currentUser.value = it
-                persistAuthenticatedSession(it)
+            _activeStaffSession.value?.let { staff ->
+                _currentUser.value = staff
+                persistAuthenticatedSession(staff)
+                val fbEmail = runCatching { Firebase.auth.currentUser?.email }.getOrNull().orEmpty().trim().lowercase()
+                if (staff.email.isBlank() || fbEmail != staff.email.trim().lowercase()) {
+                    signOutFirebaseAuthSession()
+                }
             }
         }
         clearNewInboundOrderAlert()
-        val currentFbUser = if (isFirebaseConfigured()) {
-            runCatching { Firebase.auth.currentUser }.getOrNull()
-        } else null
-        if (currentFbUser != null && _firebaseAuthRoleState.value.role == FirebaseAuthenticatedRole.ADMIN) {
-            firebaseRoleStore.saveRoleBinding(
-                currentFbUser.uid,
-                currentFbUser.email.orEmpty(),
-                UserRole.STAFF,
-                _activeStaffSession.value?.id
-            )
-            _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
-                role = FirebaseAuthenticatedRole.EMPLOYEE,
-                matchedUserId = _activeStaffSession.value?.id,
-                matchedUserName = _activeStaffSession.value?.name,
-                matchedRoute = _activeStaffSession.value?.route,
-                resolutionSource = "ADMIN_SESSION_LOCKED"
-            )
-        }
-        if (isFirebaseCloudSyncAllowed()) {
-            startCloudRealtimeSyncChannels()
-        }
         _uiMessage.value = UiMessage.Info("Admin session closed securely.")
     }
 
@@ -3234,10 +3331,15 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _currentUser.value = unauthenticatedUserPlaceholder
             _isLoggedIn.value = false
             clearPersistedSession()
+            signOutFirebaseAuthSession()
         } else {
-            _activeAdminSession.value?.let {
-                _currentUser.value = it
-                persistAuthenticatedSession(it)
+            _activeAdminSession.value?.let { admin ->
+                _currentUser.value = admin
+                persistAuthenticatedSession(admin)
+                val fbEmail = runCatching { Firebase.auth.currentUser?.email }.getOrNull().orEmpty().trim().lowercase()
+                if (admin.email.isBlank() || fbEmail != admin.email.trim().lowercase()) {
+                    signOutFirebaseAuthSession()
+                }
             }
         }
         _uiMessage.value = UiMessage.Info("Staff session logged out safely.")
@@ -3255,6 +3357,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         clearPersistedSession()
         _cartItems.value = emptyList()
         clearNewInboundOrderAlert()
+        signOutFirebaseAuthSession()
         _uiMessage.value = UiMessage.Info("Logged out safely from VJ Agency session.")
     }
 
@@ -5482,12 +5585,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun authorizeAdminEmail(
         adminEmail: String,
         adminName: String,
-        route: String = "HQ",
+        route: String = "ALL",
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
         val currentUserEmail = _firebaseUserEmail.value.trim().lowercase()
-        val isPrimaryAdmin = currentUserEmail == "capvishwavs360d@gmail.com" || (_activeAdminSession.value?.role == UserRole.ADMIN)
+        val isPrimaryAdmin = currentUserEmail == "capvishwavs360d@gmail.com"
         if (!isPrimaryAdmin) {
             val err = "Only primary Admin (capvishwavs360d@gmail.com) can authorize additional Admin accounts."
             _uiMessage.value = UiMessage.Error(err)
@@ -5511,6 +5614,157 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 _uiMessage.value = UiMessage.Error(err)
                 onError(err)
             }
+        }
+    }
+
+    fun submitAccessRequest(
+        requestedRole: String,
+        note: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val email = _firebaseUserEmail.value.trim().lowercase()
+        val displayName = runCatching { Firebase.auth.currentUser?.displayName }.getOrNull().orEmpty()
+        if (email.isBlank()) {
+            val err = "Sign in with Google first to request access."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val res = firestoreSyncManager.submitAccessRequest(email, displayName, requestedRole, note)
+            if (res.isSuccess) {
+                _uiMessage.value = UiMessage.Success("Access request submitted to Admin.")
+                onSuccess()
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "Failed to submit access request."
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    fun approveAccessRequest(
+        request: com.example.data.firestore.AccessRequestRecord,
+        asAdmin: Boolean,
+        route: String,
+        pin: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val reviewerEmail = _firebaseUserEmail.value.trim().lowercase()
+        if (asAdmin && reviewerEmail != "capvishwavs360d@gmail.com") {
+            val err = "Only primary Admin (capvishwavs360d@gmail.com) can approve Admin access."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        val cleanPin = pin.trim().ifBlank { "1111" }
+        val cleanRoute = if (asAdmin) "ALL" else route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }
+        val staffId = if (asAdmin) {
+            "ADMIN-" + request.email.substringBefore("@").uppercase().take(16)
+        } else {
+            "USR-STAFF-" + System.currentTimeMillis().toString().takeLast(5)
+        }
+        val newUser = UserEntity(
+            id = staffId,
+            name = request.displayName.ifBlank { request.email.substringBefore("@") },
+            phone = "0000000000",
+            pin = cleanPin,
+            role = if (asAdmin) UserRole.ADMIN else UserRole.STAFF,
+            route = cleanRoute,
+            isActive = true,
+            deviceId = "UNBOUND",
+            email = request.email.trim().lowercase()
+        )
+        viewModelScope.launch {
+            val res = firestoreSyncManager.approveAccessRequest(request, newUser, reviewerEmail)
+            if (res.isSuccess) {
+                repository.upsertStaffFromCloud(
+                    staffId = newUser.id,
+                    name = newUser.name,
+                    phone = newUser.phone,
+                    route = newUser.route,
+                    role = newUser.role,
+                    deviceId = newUser.deviceId,
+                    googleEmail = newUser.email,
+                    isActive = true
+                )
+                _uiMessage.value = UiMessage.Success("Approved ${request.email} as ${if (asAdmin) "Admin" else "Employee"}.")
+                onSuccess()
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "Failed to approve request."
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+            }
+        }
+    }
+
+    fun rejectAccessRequest(email: String) {
+        val reviewerEmail = _firebaseUserEmail.value.trim().lowercase()
+        viewModelScope.launch {
+            val res = firestoreSyncManager.rejectAccessRequest(email, reviewerEmail)
+            if (res.isSuccess) {
+                _uiMessage.value = UiMessage.Info("Rejected access request for $email.")
+            } else {
+                _uiMessage.value = UiMessage.Error(res.exceptionOrNull()?.message ?: "Failed to reject request.")
+            }
+        }
+    }
+
+    fun deleteAccessRequest(email: String) {
+        viewModelScope.launch {
+            val res = firestoreSyncManager.deleteAccessRequest(email)
+            if (res.isSuccess) {
+                _uiMessage.value = UiMessage.Info("Removed access request for $email.")
+            } else {
+                _uiMessage.value = UiMessage.Error(res.exceptionOrNull()?.message ?: "Failed to delete request.")
+            }
+        }
+    }
+
+    fun resetEmployeeBoundDevice(
+        userId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val admin = _activeAdminSession.value ?: _currentUser.value
+        if (admin.role != UserRole.ADMIN) {
+            val err = "Only Admin can reset bound devices."
+            _uiMessage.value = UiMessage.Error(err)
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val target = repository.getUserById(userId)
+            if (target == null) {
+                val err = "Staff member '$userId' not found."
+                _uiMessage.value = UiMessage.Error(err)
+                onError(err)
+                return@launch
+            }
+            val updated = target.copy(deviceId = "UNBOUND")
+            if (isFirebaseCloudSyncAllowed()) {
+                val cloudRes = firestoreSyncManager.resetBoundDeviceInFirestore(updated)
+                if (cloudRes.isFailure) {
+                    val err = cloudRes.exceptionOrNull()?.message ?: "Cloud reset failed."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
+            }
+            repository.upsertStaffFromCloud(
+                staffId = updated.id,
+                name = updated.name,
+                phone = updated.phone,
+                route = updated.route,
+                role = updated.role,
+                deviceId = "UNBOUND",
+                googleEmail = updated.email,
+                isActive = updated.isActive
+            )
+            _uiMessage.value = UiMessage.Success("Device binding reset for ${updated.name}.")
+            onSuccess()
         }
     }
 

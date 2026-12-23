@@ -1097,5 +1097,38 @@ service cloud.firestore {
                                request.resource.data.checkedAtMs >= 0;
       allow delete: if false;
     }
+
+    match /access_requests/{emailKey} {
+      allow get: if hasVerifiedEmail() && isValidEmailDocId(emailKey) && (
+        isAgencyAdmin() || emailKey == requesterEmailLower()
+      );
+      allow list: if isAgencyAdmin();
+      allow create, update: if hasVerifiedEmail() && isValidEmailDocId(emailKey) && (
+        (
+          emailKey == requesterEmailLower() &&
+          request.resource.data.keys().hasAll(['email', 'uid', 'displayName', 'requestedRole', 'status', 'requestedAt']) &&
+          request.resource.data.keys().hasOnly(['email', 'uid', 'displayName', 'requestedRole', 'note', 'status', 'requestedAt', 'requestedAtLong']) &&
+          request.resource.data.email == requesterEmailLower() &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.displayName is string && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 120 &&
+          request.resource.data.requestedRole in ['ADMIN', 'STAFF'] &&
+          (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 240)) &&
+          request.resource.data.status == 'PENDING' &&
+          request.resource.data.requestedAt is timestamp && request.resource.data.requestedAt <= request.time &&
+          (!('requestedAtLong' in request.resource.data) || request.resource.data.requestedAtLong is number)
+        ) || (
+          isAgencyAdmin() &&
+          request.resource.data.keys().hasOnly([
+            'email', 'uid', 'displayName', 'requestedRole', 'note', 'status',
+            'requestedAt', 'requestedAtLong', 'reviewedBy', 'reviewedAt', 'reviewedAtLong'
+          ]) &&
+          request.resource.data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+          (!('reviewedBy' in request.resource.data) || (request.resource.data.reviewedBy is string && request.resource.data.reviewedBy.size() <= 128)) &&
+          (!('reviewedAt' in request.resource.data) || (request.resource.data.reviewedAt is timestamp && request.resource.data.reviewedAt <= request.time)) &&
+          (!('reviewedAtLong' in request.resource.data) || request.resource.data.reviewedAtLong is number)
+        )
+      );
+      allow delete: if isAgencyAdmin() && isValidEmailDocId(emailKey);
+    }
   }
 }

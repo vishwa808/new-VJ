@@ -235,7 +235,7 @@ fun SecureRoleLoginScreen(
                         text = when {
                             isPlaceholderGoogleServices -> "Offline Config"
                             isFirebaseCloudSignedIn -> "Cloud Live"
-                            else -> "Offline · Sign-In Paused"
+                            else -> "PIN Login Ready"
                         },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -534,133 +534,7 @@ fun SecureRoleLoginScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Cloud Sync & Account Card
-        val isAccountDeactivated = isFirebaseCloudSignedIn && firebaseAuthRoleState.isDeactivated
-        val isUnregisteredStaffEmail = isFirebaseCloudSignedIn &&
-            !isAccountDeactivated &&
-            firebaseAuthRoleState.role == FirebaseAuthenticatedRole.UNREGISTERED_EMAIL &&
-            selectedRoleIndex == 0
-
-        val syncCardBg = when {
-            isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonErrorBg
-            isPlaceholderGoogleServices -> AlertAmberBg
-            isFirebaseCloudSignedIn -> SoftSage
-            else -> PureWhite
-        }
-        val syncCardBorder = when {
-            isAccountDeactivated || isUnregisteredStaffEmail -> CrimsonError.copy(alpha = 0.35f)
-            isPlaceholderGoogleServices -> AlertAmber.copy(alpha = 0.4f)
-            isFirebaseCloudSignedIn -> ForestGreen.copy(alpha = 0.25f)
-            else -> HairlineBorder
-        }
-
-        AppleCard(
-            containerColor = syncCardBg,
-            borderColor = syncCardBorder,
-            contentPadding = 16.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-                .testTag(if (isAccountDeactivated) "login_account_deactivated_banner" else "login_cloud_sync_card")
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = when {
-                        isAccountDeactivated || isPlaceholderGoogleServices -> Icons.Outlined.WarningAmber
-                        isFirebaseCloudSignedIn -> Icons.Outlined.CloudDone
-                        else -> Icons.Outlined.CloudSync
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        isAccountDeactivated -> CrimsonError
-                        isPlaceholderGoogleServices -> AlertAmber
-                        isFirebaseCloudSignedIn -> ForestGreen
-                        else -> PrimaryInk
-                    },
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            isAccountDeactivated -> "Account Deactivated by Admin"
-                            isPlaceholderGoogleServices -> "Placeholder google-services detected"
-                            isFirebaseCloudSignedIn -> "Cloud Sync Active (${firebaseUserEmail.ifBlank { "Google Account" }})"
-                            else -> "PIN-Only Cloud & Local Mode Ready"
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            isAccountDeactivated -> CrimsonError
-                            isPlaceholderGoogleServices -> AlertAmber
-                            isFirebaseCloudSignedIn -> ForestGreen
-                            else -> PrimaryInk
-                        }
-                    )
-                    Text(
-                        text = when {
-                            isAccountDeactivated -> "Employee profile (${firebaseUserEmail.ifBlank { "this account" }}) is marked inactive by Admin."
-                            isPlaceholderGoogleServices -> "Offline build detected (vj-agency-offline). PIN login and local Room storage work fully offline."
-                            isFirebaseCloudSignedIn -> "Signed in for real-time Cloud Firestore sync across Admin and Employee devices."
-                            else -> "Log in directly with your username and PIN. Cloud Firestore (default) & Google Sheets Webhook sync automatically."
-                        },
-                        fontSize = 11.5.sp,
-                        color = SecondaryMuted
-                    )
-                }
-            }
-
-            if (!isPlaceholderGoogleServices) {
-                Spacer(modifier = Modifier.height(10.dp))
-                if (isFirebaseCloudSignedIn) {
-                    OutlinedButton(
-                        onClick = {
-                            AppSoundEffectManager.playClick()
-                            onSwitchGoogleAccount()
-                        },
-                        enabled = !isCloudSignInInProgress,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_login_switch_google_account")
-                    ) {
-                        Icon(Icons.Outlined.SwitchAccount, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Switch Google Account", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = {
-                            AppSoundEffectManager.playClick()
-                            onActivateCloudSignIn()
-                        },
-                        enabled = !isCloudSignInInProgress,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_login_google_signin")
-                    ) {
-                        if (isCloudSignInInProgress) {
-                            CircularProgressIndicator(color = ForestGreen, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Signing in...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                        } else {
-                            Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign in with Google for Cloud Sync", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Help & Legal Card (no quick-access or demo login shortcuts)
+        // Help & Legal Card (no quick-access or demo login shortcuts; Google Sign-In lives inside Profile)
         AppleCard(
             modifier = Modifier
                 .fillMaxWidth()

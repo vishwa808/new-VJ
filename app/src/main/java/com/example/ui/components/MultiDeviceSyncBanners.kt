@@ -93,11 +93,11 @@ fun CloudLiveSyncPromptBanner(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Activate Live Multi-Device Sync",
-                            fontSize = 12.5.sp,
+                            text = "Live sync paused — connect your Google account in Profile",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = PrimaryInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(

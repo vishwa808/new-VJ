@@ -107,10 +107,14 @@ fun AdminStaffManagementScreen(
 
     val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
     val deliveryStaff = remember(allUsers) { allUsers.filter { it.role == UserRole.STAFF } }
+    val pendingAccessRequests by viewModel.pendingAccessRequests.collectAsStateWithLifecycle()
+    val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
+    val isPrimaryAdmin = firebaseUserEmail.trim().lowercase() == "capvishwavs360d@gmail.com"
 
     var showAddEmployeeDialog by remember { mutableStateOf(false) }
     var employeeToDelete by remember { mutableStateOf<UserEntity?>(null) }
     var employeeToEditEmail by remember { mutableStateOf<UserEntity?>(null) }
+    var requestToApprove by remember { mutableStateOf<com.example.data.firestore.AccessRequestRecord?>(null) }
     var showAuthorizeAdminDialog by remember { mutableStateOf(false) }
     var newAdminEmailInput by remember { mutableStateOf("") }
     var newAdminNameInput by remember { mutableStateOf("") }
@@ -237,22 +241,107 @@ fun AdminStaffManagementScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = { showAuthorizeAdminDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = PureWhite.copy(alpha = 0.15f),
-                            contentColor = PureWhite
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_authorize_admin_dialog")
-                    ) {
-                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Authorize Another Admin Gmail", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    if (isPrimaryAdmin) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { showAuthorizeAdminDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PureWhite.copy(alpha = 0.15f),
+                                contentColor = PureWhite
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_authorize_admin_dialog")
+                        ) {
+                            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Authorize Another Admin Gmail", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pendingAccessRequests.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(12.dp))
+                AppleCard(
+                    containerColor = AlertAmberBg,
+                    borderColor = AlertAmber.copy(alpha = 0.45f),
+                    contentPadding = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("pending_access_requests_card")
+                ) {
+                    Text(
+                        text = "Pending Access Requests (${pendingAccessRequests.size})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp,
+                        color = PrimaryInk
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    pendingAccessRequests.forEach { req ->
+                        Surface(
+                            color = PureWhite,
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "${req.displayName.ifBlank { req.email }} (${req.requestedRole})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = PrimaryInk
+                                )
+                                Text(
+                                    text = req.email,
+                                    fontSize = 11.5.sp,
+                                    color = SecondaryMuted
+                                )
+                                if (req.note.isNotBlank()) {
+                                    Text(
+                                        text = "Note: ${req.note}",
+                                        fontSize = 11.5.sp,
+                                        color = PrimaryInk
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = { requestToApprove = req },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                    ) {
+                                        Text("Approve", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.rejectAccessRequest(req.email) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Text("Reject", fontSize = 11.5.sp, color = CrimsonError)
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteAccessRequest(req.email) },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete Request", tint = SecondaryMuted, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -509,6 +598,27 @@ fun AdminStaffManagementScreen(
                             modifier = Modifier.testTag("toggle_active_${staff.id}")
                         )
                     }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        viewModel.resetEmployeeBoundDevice(staff.id)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                        .testTag("btn_reset_device_${staff.id}")
+                ) {
+                    Text(
+                        text = "Reset Bound Device (${staff.deviceId.ifBlank { "UNBOUND" }})",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SecondaryMuted
+                    )
                 }
             }
         }
@@ -957,6 +1067,89 @@ fun AdminStaffManagementScreen(
                     onClick = { showAuthorizeAdminDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
+                    Text("Cancel", color = SecondaryMuted)
+                }
+            }
+        )
+    }
+
+    requestToApprove?.let { req ->
+        var approveAsAdmin by remember(req) { mutableStateOf(req.requestedRole == "ADMIN" && isPrimaryAdmin) }
+        var assignedRoute by remember(req) { mutableStateOf("Line 1: Central Bazaar & Station Beat") }
+        var assignedPin by remember(req) { mutableStateOf("1111") }
+        val routeOptions = listOf(
+            "Line 1: Central Bazaar & Station Beat",
+            "Line 2: North Main Road & High School Beat",
+            "Line 3: South Bypass & Industrial Area Beat",
+            "Line 4: West Ring Road & Suburbs Beat"
+        )
+        AlertDialog(
+            onDismissRequest = { requestToApprove = null },
+            containerColor = CardSurface,
+            title = { Text("Approve Access Request", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PrimaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${req.displayName.ifBlank { req.email }} (${req.email})", fontSize = 12.5.sp, color = PrimaryInk)
+                    if (isPrimaryAdmin) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !approveAsAdmin,
+                                onClick = { approveAsAdmin = false },
+                                label = { Text("Approve as Employee", fontSize = 11.5.sp) }
+                            )
+                            FilterChip(
+                                selected = approveAsAdmin,
+                                onClick = { approveAsAdmin = true },
+                                label = { Text("Approve as Admin", fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                    if (!approveAsAdmin) {
+                        OutlinedTextField(
+                            value = assignedRoute,
+                            onValueChange = { assignedRoute = it },
+                            label = { Text("Assigned Route") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            routeOptions.forEach { r ->
+                                FilterChip(
+                                    selected = assignedRoute == r,
+                                    onClick = { assignedRoute = r },
+                                    label = { Text(r.substringBefore(":"), fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = assignedPin,
+                        onValueChange = { assignedPin = it },
+                        label = { Text("Initial PIN") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.approveAccessRequest(
+                            request = req,
+                            asAdmin = approveAsAdmin,
+                            route = assignedRoute,
+                            pin = assignedPin,
+                            onSuccess = { requestToApprove = null }
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite)
+                ) {
+                    Text("Confirm Approval", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { requestToApprove = null }) {
                     Text("Cancel", color = SecondaryMuted)
                 }
             }

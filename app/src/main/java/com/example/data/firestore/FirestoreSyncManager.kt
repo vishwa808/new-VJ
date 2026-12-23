@@ -95,7 +95,20 @@ data class StaffDirectoryRecord(
     val role: UserRole,
     val deviceId: String,
     val googleEmail: String,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val updatedAtLong: Long = 0L
+)
+
+data class AccessRequestRecord(
+    val email: String,
+    val uid: String = "",
+    val displayName: String = "",
+    val requestedRole: String = "STAFF",
+    val note: String = "",
+    val status: String = "PENDING",
+    val requestedAtLong: Long = 0L,
+    val reviewedBy: String = "",
+    val reviewedAtLong: Long = 0L
 )
 
 data class CloudServerProbeResult(
@@ -202,6 +215,8 @@ class FirestoreSyncManager(private val context: Context) {
     private var selfAuthorizedEmailListenerReg: ListenerRegistration? = null
     private var selfUserProfileListenerReg: ListenerRegistration? = null
     private var adminUsersListenerReg: ListenerRegistration? = null
+    private var selfAccessRequestListenerReg: ListenerRegistration? = null
+    private var adminPendingAccessRequestsListenerReg: ListenerRegistration? = null
 
     @Volatile var repoOrdersSnapshotActive: Boolean = false
     @Volatile var repoProductsSnapshotActive: Boolean = false
@@ -1529,6 +1544,13 @@ class FirestoreSyncManager(private val context: Context) {
         staffDirectoryListenerReg = null
         adminUsersListenerReg?.remove()
         adminUsersListenerReg = null
+        adminPendingAccessRequestsListenerReg?.remove()
+        adminPendingAccessRequestsListenerReg = null
+    }
+
+    fun stopSelfAccessRequestListener() {
+        selfAccessRequestListenerReg?.remove()
+        selfAccessRequestListenerReg = null
     }
 
     fun stopSelfAuthorizedEmailListener() {
@@ -1815,7 +1837,8 @@ class FirestoreSyncManager(private val context: Context) {
                             role = if (roleStr == "ADMIN") UserRole.ADMIN else UserRole.STAFF,
                             deviceId = doc.getString("deviceId").orEmpty(),
                             googleEmail = doc.getString("googleEmail").orEmpty().trim().lowercase(),
-                            isActive = doc.getBoolean("isActive") ?: true
+                            isActive = doc.getBoolean("isActive") ?: true,
+                            updatedAtLong = doc.getLong("updatedAtLong") ?: 0L
                         )
                     }
                     onStaffList(parsed)
@@ -1837,13 +1860,14 @@ class FirestoreSyncManager(private val context: Context) {
             ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         val cleanNewEmail = user.email.trim().lowercase()
         val cleanOldEmail = previousEmail.orEmpty().trim().lowercase()
+        val safePhone = user.phone.trim().ifBlank { "0000000000" }.take(32)
         val now = System.currentTimeMillis()
         try {
             val batch = db.batch()
             val staffPayload = mapOf(
                 "staffId" to user.id.take(128),
                 "name" to user.name.trim().ifBlank { user.id }.take(120),
-                "phone" to user.phone.trim().ifBlank { "N/A" }.take(32),
+                "phone" to safePhone,
                 "route" to user.route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }.take(160),
                 "role" to user.role.name,
                 "deviceId" to user.deviceId.trim().ifBlank { "VJ-LINE-01" }.take(64),
@@ -1866,7 +1890,7 @@ class FirestoreSyncManager(private val context: Context) {
                 "staffId" to user.id.take(128),
                 "name" to user.name.trim().ifBlank { user.id }.take(120),
                 "email" to cleanNewEmail.take(128),
-                "phone" to user.phone.trim().take(32),
+                "phone" to safePhone,
                 "role" to userRoleLabel,
                 "active" to user.isActive,
                 "route" to user.route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }.take(160),
@@ -2021,6 +2045,244 @@ class FirestoreSyncManager(private val context: Context) {
         }
     }
 
+    suspend fun submitAccessRequest(
+        email: String,
+        displayName: String,
+        requestedRole: String,
+        note: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Google Sign-In required."))
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Google email."))
+        }
+        val cleanRole = if (requestedRole.trim().uppercase() == "ADMIN") "ADMIN" else "STAFF"
+        val now = System.currentTimeMillis()
+        try {
+            val payload = mapOf(
+                "email" to cleanEmail.take(128),
+                "uid" to uid,
+                "displayName" to displayName.trim().ifBlank { cleanEmail.substringBefore("@") }.take(120),
+                "requestedRole" to cleanRole,
+                "note" to note.trim().take(240),
+                "status" to "PENDING",
+                "requestedAt" to FieldValue.serverTimestamp(),
+                "requestedAtLong" to now
+            )
+            db.collection("access_requests").document(cleanEmail).set(payload).await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "access_requests/$cleanEmail")
+            Result.failure(e)
+        }
+    }
+
+    fun observeSelfAccessRequest(
+        email: String,
+        onUpdate: (AccessRequestRecord?) -> Unit
+    ) {
+        stopSelfAccessRequestListener()
+        val cleanEmail = email.trim().lowercase()
+        if (!hasVerifiedAuth() || cleanEmail.isBlank()) return
+        try {
+            selfAccessRequestListenerReg = db.collection("access_requests")
+                .document(cleanEmail)
+                .addSnapshotListener { doc, error ->
+                    if (error != null) {
+                        Log.w(tag, "Self access_requests listener error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (doc == null || !doc.exists()) {
+                        onUpdate(null)
+                        return@addSnapshotListener
+                    }
+                    onUpdate(
+                        AccessRequestRecord(
+                            email = doc.getString("email").orEmpty().ifBlank { doc.id }.trim().lowercase(),
+                            uid = doc.getString("uid").orEmpty(),
+                            displayName = doc.getString("displayName").orEmpty(),
+                            requestedRole = doc.getString("requestedRole").orEmpty().ifBlank { "STAFF" },
+                            note = doc.getString("note").orEmpty(),
+                            status = doc.getString("status").orEmpty().ifBlank { "PENDING" },
+                            requestedAtLong = doc.getLong("requestedAtLong") ?: 0L,
+                            reviewedBy = doc.getString("reviewedBy").orEmpty(),
+                            reviewedAtLong = doc.getLong("reviewedAtLong") ?: 0L
+                        )
+                    )
+                }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed observing access_requests/$cleanEmail: ${e.message}")
+        }
+    }
+
+    fun observePendingAccessRequests(
+        onRequests: (List<AccessRequestRecord>) -> Unit
+    ) {
+        adminPendingAccessRequestsListenerReg?.remove()
+        adminPendingAccessRequestsListenerReg = null
+        if (!hasVerifiedAuth()) return
+        try {
+            adminPendingAccessRequestsListenerReg = db.collection("access_requests")
+                .whereEqualTo("status", "PENDING")
+                .addSnapshotListener { snapshots, error ->
+                    if (error != null) {
+                        Log.w(tag, "Pending access_requests listener error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshots == null) return@addSnapshotListener
+                    val items = snapshots.documents.mapNotNull { doc ->
+                        val emailKey = doc.getString("email").orEmpty().ifBlank { doc.id }.trim().lowercase()
+                        if (emailKey.isBlank()) return@mapNotNull null
+                        AccessRequestRecord(
+                            email = emailKey,
+                            uid = doc.getString("uid").orEmpty(),
+                            displayName = doc.getString("displayName").orEmpty(),
+                            requestedRole = doc.getString("requestedRole").orEmpty().ifBlank { "STAFF" },
+                            note = doc.getString("note").orEmpty(),
+                            status = doc.getString("status").orEmpty().ifBlank { "PENDING" },
+                            requestedAtLong = doc.getLong("requestedAtLong") ?: 0L,
+                            reviewedBy = doc.getString("reviewedBy").orEmpty(),
+                            reviewedAtLong = doc.getLong("reviewedAtLong") ?: 0L
+                        )
+                    }.sortedByDescending { it.requestedAtLong }
+                    onRequests(items)
+                }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed observing pending access_requests: ${e.message}")
+        }
+    }
+
+    suspend fun approveAccessRequest(
+        request: AccessRequestRecord,
+        assignedUser: UserEntity,
+        reviewerEmail: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val cleanEmail = request.email.trim().lowercase()
+        val safePhone = assignedUser.phone.trim().ifBlank { "0000000000" }.take(32)
+        val now = System.currentTimeMillis()
+        try {
+            val batch = db.batch()
+            val reqUpdates = mapOf(
+                "status" to "APPROVED",
+                "reviewedBy" to reviewerEmail.trim().lowercase().take(128),
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                "reviewedAtLong" to now
+            )
+            batch.set(db.collection("access_requests").document(cleanEmail), reqUpdates, SetOptions.merge())
+
+            val staffPayload = mapOf(
+                "staffId" to assignedUser.id.take(128),
+                "name" to assignedUser.name.trim().ifBlank { assignedUser.id }.take(120),
+                "phone" to safePhone,
+                "route" to assignedUser.route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }.take(160),
+                "role" to assignedUser.role.name,
+                "deviceId" to assignedUser.deviceId.trim().ifBlank { "UNBOUND" }.take(64),
+                "googleEmail" to cleanEmail.take(128),
+                "isActive" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("staff_directory").document(assignedUser.id), staffPayload)
+
+            val authEmailPayload = mapOf(
+                "email" to cleanEmail.take(128),
+                "staffId" to assignedUser.id.take(128),
+                "displayName" to assignedUser.name.trim().ifBlank { assignedUser.id }.take(120),
+                "role" to assignedUser.role.name,
+                "route" to assignedUser.route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }.take(160),
+                "isActive" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("authorized_emails").document(cleanEmail), authEmailPayload)
+
+            val userProfilePayload = mapOf(
+                "userId" to cleanEmail.take(128),
+                "staffId" to assignedUser.id.take(128),
+                "name" to assignedUser.name.trim().ifBlank { assignedUser.id }.take(120),
+                "email" to cleanEmail.take(128),
+                "phone" to safePhone,
+                "role" to if (assignedUser.role == UserRole.ADMIN) "admin" else "employee",
+                "active" to true,
+                "route" to assignedUser.route.trim().ifBlank { "Line 1: Central Bazaar & Station Beat" }.take(160),
+                "deviceId" to assignedUser.deviceId.trim().ifBlank { "UNBOUND" }.take(64),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            batch.set(db.collection("users").document(cleanEmail), userProfilePayload)
+
+            batch.commit().await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "access_requests/$cleanEmail")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectAccessRequest(
+        email: String,
+        reviewerEmail: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        val cleanEmail = email.trim().lowercase()
+        val now = System.currentTimeMillis()
+        try {
+            val updates = mapOf(
+                "status" to "REJECTED",
+                "reviewedBy" to reviewerEmail.trim().lowercase().take(128),
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                "reviewedAtLong" to now
+            )
+            db.collection("access_requests").document(cleanEmail)
+                .set(updates, SetOptions.merge())
+                .await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "access_requests/$cleanEmail")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAccessRequest(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        val cleanEmail = email.trim().lowercase()
+        try {
+            db.collection("access_requests").document(cleanEmail).delete().await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "access_requests/$cleanEmail")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetBoundDeviceInFirestore(user: UserEntity): Result<Unit> {
+        return syncStaffProfileAndEmailToFirestore(
+            user.copy(deviceId = "UNBOUND")
+        )
+    }
+
     /**
      * Initializes `agency_config/admin_registry` and registers the signed-in Admin's Gmail in
      * `authorized_emails/{adminEmailLower}` and `users/{adminEmailLower}` so day-1 bootstrap locks cleanly.
@@ -2166,10 +2428,12 @@ class FirestoreSyncManager(private val context: Context) {
                 )
             }
 
-            val balanceAmt = (order.totalAmount - order.cashReceived).coerceAtLeast(0.0)
+            val safeTotalAmount = order.totalAmount.coerceAtLeast(0.0).coerceAtMost(50_000_000.0)
+            val safeCashReceived = order.cashReceived.coerceAtLeast(0.0)
+            val balanceAmt = (safeTotalAmount - safeCashReceived).coerceAtLeast(0.0)
             val paidStatusLabel = when {
-                balanceAmt <= 0.01 && order.totalAmount > 0.0 -> "PAID"
-                order.cashReceived > 0.0 -> "PARTIAL"
+                balanceAmt <= 0.01 && safeTotalAmount > 0.0 -> "PAID"
+                safeCashReceived > 0.0 -> "PARTIAL"
                 else -> "PENDING"
             }
             val orderRef = db.collection("orders").document(order.id)
@@ -2178,58 +2442,59 @@ class FirestoreSyncManager(private val context: Context) {
 
             if (!order.id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) {
                 Log.e(tag, "Order validation failed: orderId '${order.id}' violates naming rules (must match ^[a-zA-Z0-9_\\-]+$)")
-            }
-            if (paidStatusLabel !in listOf("PAID", "PARTIAL", "PENDING")) {
-                Log.e(tag, "Order validation failed: paidStatus '$paidStatusLabel' must be PAID, PARTIAL, or PENDING")
+                return@withContext false
             }
             if (items.size > 150) {
-                Log.e(tag, "Order validation failed: items size ${items.size} exceeds maximum limit of 150")
+                Log.w(tag, "Order ${order.id} has ${items.size} items; capping to 150 per Firestore rules.")
             }
 
             val orderData = mutableMapOf<String, Any>(
-                "orderId" to order.id,
-                "shopId" to order.shopId,
-                "shopName" to order.shopName,
-                "staffId" to order.staffId,
-                "staffName" to order.staffName,
-                "employeeId" to order.staffId,
-                "employeeName" to order.staffName,
-                "status" to order.status,
-                "totalAmount" to order.totalAmount,
-                "totalRetailerMargin" to order.totalRetailerMargin,
-                "paymentMode" to order.paymentMode,
-                "cashReceived" to order.cashReceived,
+                "orderId" to order.id.take(128),
+                "shopId" to order.shopId.trim().ifBlank { "SHOP-LEGACY" }.take(128),
+                "shopName" to order.shopName.trim().take(200),
+                "staffId" to order.staffId.trim().take(128),
+                "staffName" to order.staffName.trim().take(120),
+                "employeeId" to order.staffId.trim().take(128),
+                "employeeName" to order.staffName.trim().take(120),
+                "status" to order.status.trim().ifBlank { "CONFIRMED" }.take(60),
+                "totalAmount" to safeTotalAmount,
+                "totalRetailerMargin" to order.totalRetailerMargin.coerceAtLeast(0.0),
+                "paymentMode" to order.paymentMode.trim().ifBlank { "CASH" }.take(40),
+                "cashReceived" to safeCashReceived,
                 "balanceAmount" to balanceAmt,
                 "paidStatus" to paidStatusLabel,
-                "deliveryStatus" to order.deliveryStatus,
+                "deliveryStatus" to order.deliveryStatus.trim().ifBlank { "PENDING" }.take(60),
                 "isLocked" to order.isLocked,
-                "idempotencyKey" to order.idempotencyKey,
-                "customerType" to order.customerType,
-                "totalPurchaseCost" to order.totalPurchaseCost,
+                "idempotencyKey" to order.idempotencyKey.trim().ifBlank { order.id }.take(160),
+                "customerType" to order.customerType.trim().ifBlank { "RETAILER" }.take(40),
+                "totalPurchaseCost" to order.totalPurchaseCost.coerceAtLeast(0.0),
                 "netProfit" to order.netProfit,
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedAtLong" to System.currentTimeMillis(),
-                "items" to itemsData
+                "items" to itemsData.take(150)
             )
             if (!exists) {
                 orderData["createdAt"] = FieldValue.serverTimestamp()
                 orderData["createdAtLong"] = order.createdAt
                 orderData["ownerUid"] = uid
             } else {
-                val existingOwner = docSnap.getString("ownerUid")
-                if (existingOwner.isNullOrBlank()) {
-                    orderData["ownerUid"] = uid
+                docSnap.getTimestamp("createdAt")?.let { existingTs ->
+                    orderData["createdAt"] = existingTs
                 }
+                orderData["createdAtLong"] = docSnap.getLong("createdAtLong") ?: order.createdAt
+                val existingOwner = docSnap.getString("ownerUid")
+                orderData["ownerUid"] = if (existingOwner.isNullOrBlank()) uid else existingOwner
             }
             if (route.trim().isNotBlank()) {
                 orderData["route"] = route.trim().take(160)
             }
 
-            orderRef.set(orderData, SetOptions.merge())
+            // Use full canonical map write (not SetOptions.merge) so legacy extra fields don't fail hasOnly()
+            orderRef.set(orderData)
                 .await()
             markServerWrite()
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
-            logSyncEvent("OUTBOUND_ORDER", "FIRESTORE_LIVE", "Published Order #${order.id.takeLast(6)} for ${order.shopName} (₹${order.totalAmount.toInt()})", latency, true)
+            logSyncEvent("OUTBOUND_ORDER", "FIRESTORE_LIVE", "Published Order #${order.id.takeLast(6)} for ${order.shopName} (₹${safeTotalAmount.toInt()})", latency, true)
             Log.i(tag, "Successfully published order ${order.id} to Firestore")
             true
         } catch (e: CancellationException) {
@@ -2237,8 +2502,8 @@ class FirestoreSyncManager(private val context: Context) {
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "orders/${order.id}")
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(16L)
-            logSyncEvent("OUTBOUND_ORDER", "FIRESTORE_LIVE", "Failed publishing order ${order.id}: ${e.message}", latency, false)
-            Log.e(tag, "Failed to publish order ${order.id} to Firestore: ${e.message}")
+            logSyncEvent("OUTBOUND_ORDER", "FIRESTORE_LIVE", "Failed publishing order ${order.id} (shopId=${order.shopId}, amt=${order.totalAmount}, items=${items.size}): ${e.message}", latency, false)
+            Log.e(tag, "Failed to publish order ${order.id} to Firestore (shopId=${order.shopId}, amt=${order.totalAmount}, items=${items.size}): ${e.message}")
             false
         }
     }

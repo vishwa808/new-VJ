@@ -392,7 +392,14 @@ object AgencyBackupSerializer {
             if (products.isNotEmpty()) database.productDao().upsertProducts(products)
             if (variants.isNotEmpty()) database.productVariantDao().upsertVariants(variants)
 
-            orders.forEach { database.orderDao().upsertOrder(it) }
+            val existingOrdersById = database.orderDao().getAllOrdersList().associateBy { it.id }
+            orders.forEach { backupOrder ->
+                val existing = existingOrdersById[backupOrder.id]
+                val shouldUpsert = existing == null || backupOrder.createdAt > existing.createdAt
+                if (shouldUpsert) {
+                    database.orderDao().upsertOrder(backupOrder)
+                }
+            }
             val existingOrderIdsWithItems = database.orderDao().getAllOrderItemsList()
                 .map { it.orderId }
                 .toSet()

@@ -34,7 +34,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -751,6 +754,7 @@ fun AgencyApp(
                     onNavigate = { navigateTo(it) },
                     onLaunchGoogleSheetsConnect = { launchGoogleSheetsConnect() },
                     onSignInGoogle = { launchGoogleCloudSignIn() },
+                    onSwitchGoogleAccount = { switchGoogleCloudAccount() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onRequestReplacementForOrder = { activeReplacementOrder = it },
                     themeMode = currentThemeMode,
@@ -799,6 +803,12 @@ fun AgencyApp(
 
             if (showAdminProfileDialog) {
                 val adminUser = activeAdminSession
+                val fbEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
+                val fbSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
+                val fbSigningIn by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
+                val fbRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
+                val selfReq by viewModel.selfAccessRequest.collectAsStateWithLifecycle()
+                val isUnregisteredAdmin = fbSignedIn && fbRoleState.role == com.example.ui.auth.FirebaseAuthenticatedRole.UNREGISTERED_EMAIL
                 AlertDialog(
                     onDismissRequest = { showAdminProfileDialog = false },
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -814,7 +824,10 @@ fun AgencyApp(
                         )
                     },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
                             Text(
                                 text = "Role: Executive Administrator",
                                 fontSize = 13.sp,
@@ -836,6 +849,80 @@ fun AgencyApp(
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                text = "Cloud Sync Account",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = when {
+                                    !fbSignedIn -> "Not connected — sign in with Google for live sync"
+                                    isUnregisteredAdmin -> "Unregistered Gmail: $fbEmail"
+                                    fbRoleState.role == com.example.ui.auth.FirebaseAuthenticatedRole.ADMIN -> "Connected (Admin): $fbEmail"
+                                    else -> "Signed in as $fbEmail (not authorized as Admin)"
+                                },
+                                fontSize = 12.sp,
+                                color = if (fbSignedIn && !isUnregisteredAdmin) ForestGreen else SecondaryMuted
+                            )
+                            if (!fbSignedIn) {
+                                Button(
+                                    onClick = { launchGoogleCloudSignIn() },
+                                    enabled = !fbSigningIn,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_admin_profile_google_signin")
+                                ) {
+                                    Text(
+                                        text = if (fbSigningIn) "Signing in..." else "Sign in with Google",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { switchGoogleCloudAccount() },
+                                        enabled = !fbSigningIn,
+                                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.4f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    ) {
+                                        Text("Switch", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.signOutFirebaseAuthSession() },
+                                        border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.4f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    ) {
+                                        Text("Disconnect", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = CrimsonError)
+                                    }
+                                }
+                                if (isUnregisteredAdmin) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.submitAccessRequest("ADMIN", "Admin profile request")
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AlertAmber, contentColor = PureWhite),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                    ) {
+                                        Text(
+                                            text = if (selfReq?.status == "PENDING") "Access Request Pending" else "Request Admin Access",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                             Text(
                                 text = "Appearance",
@@ -945,6 +1032,7 @@ private fun EmployeeMainScaffold(
     onNavigate: (AppRoute) -> Unit,
     onLaunchGoogleSheetsConnect: () -> Unit,
     onSignInGoogle: () -> Unit = {},
+    onSwitchGoogleAccount: () -> Unit = {},
     onOpenSyncSheet: () -> Unit,
     onRequestReplacementForOrder: (OrderEntity) -> Unit,
     themeMode: ThemeMode,
@@ -1202,7 +1290,7 @@ private fun EmployeeMainScaffold(
                                 isCloudSignedIn = isCloudSyncAuthorized,
                                 isSigningIn = isCloudSignInInProgress,
                                 isAdminSession = false,
-                                onActivateGoogleSignIn = onSignInGoogle
+                                onActivateGoogleSignIn = { onNavigate(AppRoute.StaffProfile) }
                             )
 
                             Box(
@@ -1250,7 +1338,10 @@ private fun EmployeeMainScaffold(
                                     AppRoute.StaffProfile -> {
                                         StaffProfileScreen(
                                             viewModel = viewModel,
-                                            onLogout = onLogoutStaff
+                                            onLogout = onLogoutStaff,
+                                            onSignInGoogle = onSignInGoogle,
+                                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                                            onDisconnectGoogle = { viewModel.signOutFirebaseAuthSession() }
                                         )
                                     }
                                     AppRoute.StaffMapsTracker -> {
@@ -1613,7 +1704,7 @@ private fun AdminMainScaffold(
                                 isCloudSignedIn = isCloudSyncAuthorized,
                                 isSigningIn = isCloudSignInInProgress,
                                 isAdminSession = true,
-                                onActivateGoogleSignIn = onSignInGoogle
+                                onActivateGoogleSignIn = onOpenAdminProfile
                             )
 
                             LiveInboundEmployeeOrderBanner(

@@ -82,12 +82,26 @@ import java.util.Locale
 @Composable
 fun StaffProfileScreen(
     viewModel: AgencyViewModel,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onSignInGoogle: () -> Unit = {},
+    onSwitchGoogleAccount: () -> Unit = {},
+    onDisconnectGoogle: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
+    val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
+    val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
+    val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
+    val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
+    val selfAccessRequest by viewModel.selfAccessRequest.collectAsStateWithLifecycle()
+
+    var showSwitchPinDialog by remember { mutableStateOf(false) }
+    var switchPinInput by remember { mutableStateOf("") }
+    var switchPinError by remember { mutableStateOf<String?>(null) }
+    var requestRoleInput by remember { mutableStateOf("STAFF") }
+    var requestNoteInput by remember { mutableStateOf("") }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
     val todayStr = remember(dateFormatter) { dateFormatter.format(Date()) }
@@ -168,6 +182,148 @@ fun StaffProfileScreen(
                             fontSize = 13.sp,
                             color = PureWhite.copy(alpha = 0.9f)
                         )
+                    }
+                }
+            }
+        }
+
+        // Cloud Sync Account Card
+        item {
+            val expectedEmail = currentUser.email.trim().lowercase()
+            val signedEmail = firebaseUserEmail.trim().lowercase()
+            val isMatched = isFirebaseCloudSignedIn && expectedEmail.isNotBlank() && signedEmail == expectedEmail
+            val isUnregistered = isFirebaseCloudSignedIn &&
+                firebaseAuthRoleState.role == com.example.ui.auth.FirebaseAuthenticatedRole.UNREGISTERED_EMAIL
+
+            AppleCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("staff_cloud_sync_account_card")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppleIconBadge(icon = Icons.Outlined.Shield, badgeSize = 34.dp, iconSize = 18.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Cloud Sync Account",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = when {
+                                !isFirebaseCloudSignedIn -> "Not connected — sign in with Google for live sync"
+                                isUnregistered -> "Unregistered Gmail: $signedEmail"
+                                expectedEmail.isNotBlank() && !isMatched -> "Mismatch: signed in as $signedEmail (expected $expectedEmail)"
+                                else -> "Connected: ${firebaseUserEmail.ifBlank { expectedEmail }}"
+                            },
+                            fontSize = 12.sp,
+                            color = if (isMatched) ForestGreen else SecondaryMuted
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (!isFirebaseCloudSignedIn) {
+                    Button(
+                        onClick = onSignInGoogle,
+                        enabled = !isCloudSignInInProgress,
+                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_staff_profile_google_signin")
+                    ) {
+                        Text(
+                            text = if (isCloudSignInInProgress) "Signing in..." else "Sign in with Google",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                switchPinInput = ""
+                                switchPinError = null
+                                showSwitchPinDialog = true
+                            },
+                            enabled = !isCloudSignInInProgress,
+                            border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_staff_profile_switch_google")
+                        ) {
+                            Text("Switch Account", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                        }
+                        OutlinedButton(
+                            onClick = onDisconnectGoogle,
+                            border = BorderStroke(1.dp, LightCrimsonError.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_staff_profile_disconnect_google")
+                        ) {
+                            Text("Disconnect", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = LightCrimsonError)
+                        }
+                    }
+
+                    if (isUnregistered) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = HairlineBorder)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = when (selfAccessRequest?.status) {
+                                "PENDING" -> "Access Request Pending Admin Approval"
+                                "REJECTED" -> "Access Request Rejected — You may re-submit"
+                                else -> "Request Access from Admin"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = PrimaryInk
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("STAFF", "ADMIN").forEach { roleOpt ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = requestRoleInput == roleOpt,
+                                    onClick = { requestRoleInput = roleOpt },
+                                    label = { Text(roleOpt, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        androidx.compose.material3.OutlinedTextField(
+                            value = requestNoteInput,
+                            onValueChange = { requestNoteInput = it },
+                            label = { Text("Optional Note (Route / Phone)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                viewModel.submitAccessRequest(requestRoleInput, requestNoteInput)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (selfAccessRequest?.status == "PENDING") "Update Request" else "Request Access",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
@@ -466,6 +622,57 @@ fun StaffProfileScreen(
             initialScope = CashAndRouteReportScope.TODAY,
             initialRouteFilter = currentUser.route,
             onDismiss = { showCashRoutePdfDialog = false }
+        )
+    }
+
+    if (showSwitchPinDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSwitchPinDialog = false },
+            containerColor = PureWhite,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Confirm Employee PIN", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = PrimaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter your Employee PIN to switch your Google Cloud Sync account.",
+                        fontSize = 12.5.sp,
+                        color = SecondaryMuted
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = switchPinInput,
+                        onValueChange = {
+                            switchPinInput = it
+                            switchPinError = null
+                        },
+                        label = { Text("Employee PIN") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        isError = switchPinError != null,
+                        supportingText = switchPinError?.let { err -> { Text(err, color = LightCrimsonError) } },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (viewModel.verifyCurrentStaffPin(switchPinInput)) {
+                            showSwitchPinDialog = false
+                            onSwitchGoogleAccount()
+                        } else {
+                            switchPinError = "Incorrect PIN."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite)
+                ) {
+                    Text("Verify & Switch", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showSwitchPinDialog = false }) {
+                    Text("Cancel", color = SecondaryMuted)
+                }
+            }
         )
     }
 }

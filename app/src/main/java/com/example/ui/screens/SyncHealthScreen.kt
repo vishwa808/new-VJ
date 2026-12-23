@@ -48,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firestore.CloudDiagnosticState
+import com.example.data.firestore.OptionalIntegrationStatus
+import com.example.data.sheets.GoogleSheetsConnectionState
 import com.example.ui.AgencyViewModel
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
@@ -68,6 +70,61 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal data class SheetsCardPillUi(
+    val status: OptionalIntegrationStatus,
+    val label: String,
+    val isWorking: Boolean,
+    val isConnected: Boolean,
+    val isError: Boolean,
+    val errorMessage: String?
+)
+
+internal fun resolveSheetsWebhookCardState(
+    sheetsState: GoogleSheetsConnectionState,
+    hasWebhook: Boolean,
+    isSheetSyncing: Boolean
+): SheetsCardPillUi {
+    val isWorking = isSheetSyncing ||
+        sheetsState is GoogleSheetsConnectionState.Connecting ||
+        sheetsState is GoogleSheetsConnectionState.Syncing
+    val isError = sheetsState is GoogleSheetsConnectionState.Error
+    val isConnected = sheetsState is GoogleSheetsConnectionState.Connected && !isError
+    return when {
+        isWorking -> SheetsCardPillUi(
+            status = if (isConnected) OptionalIntegrationStatus.CONFIGURED_CONNECTED else OptionalIntegrationStatus.OPTIONAL_STANDBY,
+            label = "SYNCING",
+            isWorking = true,
+            isConnected = false,
+            isError = false,
+            errorMessage = null
+        )
+        isError -> SheetsCardPillUi(
+            status = OptionalIntegrationStatus.CONFIGURED_ERROR,
+            label = "CONFIGURED ERROR",
+            isWorking = false,
+            isConnected = false,
+            isError = true,
+            errorMessage = (sheetsState as GoogleSheetsConnectionState.Error).message
+        )
+        isConnected -> SheetsCardPillUi(
+            status = OptionalIntegrationStatus.CONFIGURED_CONNECTED,
+            label = if (hasWebhook) "WEBHOOK LIVE" else "CONNECTED",
+            isWorking = false,
+            isConnected = true,
+            isError = false,
+            errorMessage = null
+        )
+        else -> SheetsCardPillUi(
+            status = OptionalIntegrationStatus.OPTIONAL_STANDBY,
+            label = "OPTIONAL STANDBY",
+            isWorking = false,
+            isConnected = false,
+            isError = false,
+            errorMessage = null
+        )
+    }
+}
+
 @Composable
 fun SyncHealthScreen(
     viewModel: AgencyViewModel,
@@ -85,8 +142,14 @@ fun SyncHealthScreen(
     val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsStateWithLifecycle()
 
     val isFirestoreConnected = cloudSyncHealth.diagnosticState == CloudDiagnosticState.LIVE
+    val statusBadgeText = when (cloudSyncHealth.diagnosticState) {
+        CloudDiagnosticState.LIVE -> "Live Connected"
+        CloudDiagnosticState.OFFLINE -> "Offline"
+        else -> "Reconnecting"
+    }
 
     var webhookInputOpen by remember { mutableStateOf(false) }
+    var backupsListOpen by remember { mutableStateOf(false) }
     var webhookDraft by remember(sheetWebhookUrl) { mutableStateOf(sheetWebhookUrl) }
 
     LazyColumn(
@@ -161,7 +224,7 @@ fun SyncHealthScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isFirestoreConnected) "Live Connected" else "Reconnecting",
+                                text = statusBadgeText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isFirestoreConnected) PureWhite else AlertAmber
@@ -334,15 +397,47 @@ fun SyncHealthScreen(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-                TextButton(
-                    onClick = { webhookInputOpen = !webhookInputOpen },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = if (webhookInputOpen) "Hide Sheets Webhook URL" else "Configure Sheets Webhook URL",
-                        fontSize = 12.sp,
-                        color = ForestGreen
-                    )
+                    TextButton(
+                        onClick = { webhookInputOpen = !webhookInputOpen },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = if (webhookInputOpen) "Hide Webhook URL" else "Sheets Webhook URL",
+                            fontSize = 12.sp,
+                            color = ForestGreen
+                        )
+                    }
+                    if (driveBackupRevisions.isNotEmpty()) {
+                        TextButton(
+                            onClick = { backupsListOpen = !backupsListOpen },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (backupsListOpen) "Hide Backups" else "View Backups (${driveBackupRevisions.size})",
+                                fontSize = 12.sp,
+                                color = ForestGreen
+                            )
+                        }
+                    }
+                }
+
+                if (backupsListOpen && driveBackupRevisions.isNotEmpty()) {
+                    val latest = driveBackupRevisions.first()
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            AppSoundEffectManager.playClick()
+                            viewModel.restoreBackupFromGoogleDrive(latest)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    ) {
+                        Text("Restore Latest Backup", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                    }
                 }
 
                 if (webhookInputOpen) {

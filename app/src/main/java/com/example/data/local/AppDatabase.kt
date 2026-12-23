@@ -616,11 +616,18 @@ suspend fun reconcileProductionUsers(database: AppDatabase) {
         val existing = existingUsers.firstOrNull { it.id == canonical.id }
         if (existing == null) {
             userDao.insertUser(canonical)
-        } else if (existing.name != canonical.name || existing.role != canonical.role || existing.pin.isBlank()) {
+        } else if (
+            existing.name != canonical.name ||
+            existing.role != canonical.role ||
+            existing.pin.isBlank() ||
+            (existing.email.isBlank() && canonical.email.isNotBlank()) ||
+            (existing.phone.isBlank() && canonical.phone.isNotBlank())
+        ) {
             userDao.insertUser(
                 existing.copy(
                     name = canonical.name,
                     role = canonical.role,
+                    phone = if (existing.phone.isNotBlank()) existing.phone else canonical.phone,
                     pin = if (existing.pin.isBlank()) canonical.pin else existing.pin,
                     isActive = if (canonical.role == UserRole.ADMIN) true else existing.isActive,
                     email = if (existing.email.isNotBlank()) existing.email else canonical.email
@@ -697,30 +704,33 @@ fun getFranchiseUsers(): List<UserEntity> {
     return listOf(
         UserEntity(
             id = "USR-ADMIN-01",
-            name = "Vijay Antony07",
-            phone = "",
-            pin = "7707",
+            name = "Vishwa Muthulingam",
+            phone = "7708259562",
+            pin = "7777",
             role = UserRole.ADMIN,
-            route = "HQ Admin Console 1",
-            deviceId = "VJ-ADMIN-01"
+            route = "ALL",
+            deviceId = "VJ-ADMIN-01",
+            email = "capvishwavs360d@gmail.com"
         ),
         UserEntity(
             id = "USR-ADMIN-02",
-            name = "Vishwa Muthulingam",
-            phone = "",
-            pin = "7777",
+            name = "Vijay Antony07",
+            phone = "7708701466",
+            pin = "7707",
             role = UserRole.ADMIN,
-            route = "HQ Admin Console 2",
-            deviceId = "VJ-ADMIN-02"
+            route = "ALL",
+            deviceId = "VJ-ADMIN-02",
+            email = "mlsrivijay65@gmail.com"
         ),
         UserEntity(
             id = "USR-STAFF-01",
             name = "Vijay",
-            phone = "",
+            phone = "9000000001",
             pin = "1111",
             role = UserRole.STAFF,
             route = "Line 1: Central Bazaar & Station Beat",
-            deviceId = "VJ-LINE-01"
+            deviceId = "VJ-LINE-01",
+            email = "vjagencywork@gmail.com"
         )
     )
 }
