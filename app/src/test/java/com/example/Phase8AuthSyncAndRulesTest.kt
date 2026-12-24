@@ -140,4 +140,441 @@ class Phase8AuthSyncAndRulesTest {
         assertTrue(error.isError)
         assertEquals("Timeout", error.errorMessage)
     }
+
+    @Test
+    fun `AdminInactivityLockEvaluator enforces 2m background and 5m idle locks with Google picker exemption`() {
+        assertFalse(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForBackground(
+                isPinOnlyAdmin = true,
+                isGooglePickerActive = false,
+                backgroundDurationMs = 90_000L
+            )
+        )
+        assertTrue(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForBackground(
+                isPinOnlyAdmin = true,
+                isGooglePickerActive = false,
+                backgroundDurationMs = 125_000L
+            )
+        )
+        // Exempt while Google Sign-In picker is active
+        assertFalse(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForBackground(
+                isPinOnlyAdmin = true,
+                isGooglePickerActive = true,
+                backgroundDurationMs = 180_000L
+            )
+        )
+        // Idle 5-minute check
+        assertFalse(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForIdle(
+                isPinOnlyAdmin = true,
+                isGooglePickerActive = false,
+                idleDurationMs = 290_000L
+            )
+        )
+        assertTrue(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForIdle(
+                isPinOnlyAdmin = true,
+                isGooglePickerActive = false,
+                idleDurationMs = 310_000L
+            )
+        )
+        // Google-connected Admin sessions are NOT auto-locked by PIN-only evaluator
+        assertFalse(
+            com.example.ui.AdminInactivityLockEvaluator.shouldLockForIdle(
+                isPinOnlyAdmin = false,
+                isGooglePickerActive = false,
+                idleDurationMs = 600_000L
+            )
+        )
+    }
+
+    @Test
+    fun `AppRoute AdminProfile requires ADMIN role and blocks unauthenticated or STAFF`() {
+        val unauthResult = com.example.ui.navigation.AppRoute.evaluateRouteAccess(
+            targetRoute = com.example.ui.navigation.AppRoute.AdminProfile,
+            activeAdminSession = null,
+            activeStaffSession = null
+        )
+        assertTrue(unauthResult is com.example.ui.navigation.RouteAccessResult.Redirect)
+
+        val admin = getFranchiseUsers().first { it.role == UserRole.ADMIN }
+        val adminResult = com.example.ui.navigation.AppRoute.evaluateRouteAccess(
+            targetRoute = com.example.ui.navigation.AppRoute.AdminProfile,
+            activeAdminSession = admin,
+            activeStaffSession = null
+        )
+        assertTrue(adminResult is com.example.ui.navigation.RouteAccessResult.Allowed)
+    }
+
+    @Test
+    fun `RoleScopedRestorePlanner mergeOrdersSafely and mergeShopsSafely are idempotent and preserve newer local rows`() {
+        val localOrder = com.example.data.model.OrderEntity(
+            id = "VJ-ORD-20261223-0001",
+            shopId = "SHOP-1",
+            shopName = "Sri Murugan Store",
+            staffId = "USR-STAFF-01",
+            staffName = "Vijay",
+            status = "CONFIRMED",
+            totalAmount = 1500.0,
+            totalRetailerMargin = 100.0,
+            paymentMode = "CASH",
+            cashReceived = 1500.0,
+            deliveryStatus = "DELIVERED",
+            isLocked = true,
+            idempotencyKey = "VJ-ORD-20261223-0001",
+            createdAt = 2_000L
+        )
+        val staleRemoteOrder = localOrder.copy(totalAmount = 900.0, createdAt = 1_000L)
+        val newerRemoteOrder = localOrder.copy(id = "VJ-ORD-20261223-0002", totalAmount = 2200.0, createdAt = 3_000L)
+
+        val mergedOrdersOnce = com.example.data.firestore.RoleScopedRestorePlanner.mergeOrdersSafely(
+            existing = listOf(localOrder),
+            incoming = listOf(staleRemoteOrder, newerRemoteOrder)
+        )
+        val mergedOrdersTwice = com.example.data.firestore.RoleScopedRestorePlanner.mergeOrdersSafely(
+            existing = mergedOrdersOnce,
+            incoming = listOf(staleRemoteOrder, newerRemoteOrder)
+        )
+        assertEquals(2, mergedOrdersOnce.size)
+        assertEquals(2, mergedOrdersTwice.size)
+        assertEquals(1500.0, mergedOrdersTwice.first { it.id == "VJ-ORD-20261223-0001" }.totalAmount, 0.01)
+        assertEquals(2200.0, mergedOrdersTwice.first { it.id == "VJ-ORD-20261223-0002" }.totalAmount, 0.01)
+
+        val localShop = com.example.data.model.ShopEntity(
+            id = "SHOP-1",
+            name = "Sri Murugan Store",
+            ownerName = "Murugan",
+            phone = "9876543210",
+            address = "",
+            route = "Line 1: Central Bazaar & Station Beat",
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay",
+            createdAt = 2_000L
+        )
+        val remoteShop = localShop.copy(phone = "", address = "12 Bazaar St", createdAt = 1_000L)
+        val mergedShops = com.example.data.firestore.RoleScopedRestorePlanner.mergeShopsSafely(
+            existing = listOf(localShop),
+            incoming = listOf(remoteShop, localShop)
+        )
+        assertEquals(1, mergedShops.size)
+        assertEquals("9876543210", mergedShops.first().phone)
+        assertEquals("12 Bazaar St", mergedShops.first().address)
+    }
+
+    @Test
+    fun `RoleScopedRestorePlanner isolates Employee restore scope and enforces staffId or route filters`() {
+        val employeeCollections = com.example.data.firestore.RoleScopedRestorePlanner.collectionsForRole(UserRole.STAFF)
+        assertFalse(employeeCollections.contains("supplier_inward_purchases"))
+        assertFalse(employeeCollections.contains("admin_sessions"))
+        assertFalse(employeeCollections.contains("access_requests"))
+        assertFalse(employeeCollections.contains("staff_directory"))
+
+        val adminCollections = com.example.data.firestore.RoleScopedRestorePlanner.collectionsForRole(UserRole.ADMIN)
+        assertTrue(adminCollections.contains("supplier_inward_purchases"))
+        assertTrue(adminCollections.contains("staff_directory"))
+
+        val specs = com.example.data.firestore.RoleScopedRestorePlanner.buildEmployeeQuerySpecs(
+            staffId = "USR-STAFF-01",
+            route = "Line 1: Central Bazaar & Station Beat"
+        )
+        assertEquals("route" to "Line 1: Central Bazaar & Station Beat", specs["shops"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["orders"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["payments"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["cash_collections"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["expenses"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["daily_closings"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["van_dispatches"])
+        assertEquals("staffId" to "USR-STAFF-01", specs["van_inventory"])
+        assertEquals("requestedByStaffId" to "USR-STAFF-01", specs["return_replacements"])
+    }
+
+    @Test
+    fun `RoleScopedRestorePlanner formats normal and partial failure restore summaries`() {
+        val successResult = com.example.data.firestore.RoleScopedRestoreResult(
+            role = UserRole.STAFF,
+            shopsCount = 14,
+            productsCount = 32,
+            ordersCount = 9
+        )
+        assertEquals(
+            "Restored 14 shops, 32 products, 9 orders (Last 30 Days)",
+            com.example.data.firestore.RoleScopedRestorePlanner.formatRestoreSummary(successResult)
+        )
+
+        val partialResult = successResult.copy(failedCollections = listOf("payments: PERMISSION_DENIED"))
+        assertTrue(partialResult.isPartialFailure)
+        assertEquals(
+            "Restored 14 shops, 32 products, 9 orders (Last 30 Days) (partial: payments: PERMISSION_DENIED failed)",
+            com.example.data.firestore.RoleScopedRestorePlanner.formatRestoreSummary(partialResult)
+        )
+    }
+
+    @Test
+    fun `firestore rules enforce admin_sessions no-unrevoke and access_requests delete restrictions`() {
+        val candidates = listOf(
+            java.io.File("firestore.rules"),
+            java.io.File("../firestore.rules")
+        )
+        val rulesFile = candidates.firstOrNull { it.exists() }
+            ?: error("firestore.rules not found from ${java.io.File(".").absolutePath}")
+        val normalizedRules = rulesFile.readText().replace(Regex("\\s+"), " ")
+
+        assertTrue(normalizedRules.contains("(resource.data.status == 'ACTIVE' || request.resource.data.status == 'REVOKED')"))
+        assertTrue(
+            normalizedRules.contains(
+                "allow delete: if isValidEmailDocId(emailKey) && ( isBootstrappedAdmin() || (isAgencyAdmin() && resource != null && resource.data.requestedRole == 'STAFF') );"
+            )
+        )
+        assertTrue(normalizedRules.contains("match /activity_logs/{logId}"))
+        assertTrue(normalizedRules.contains("allow update, delete: if false;"))
+        assertTrue(normalizedRules.contains("'minSupportedVersionCode'"))
+        assertTrue(normalizedRules.contains("'isArchived'"))
+    }
+
+    @Test
+    fun `PIN brute-force 60s cooldown persists across calls, clamps clock rollback, and resets on success`() {
+        val now = 1_700_000_000_000L
+        com.example.util.DeviceSecurityManager.resetPinLockout(app)
+
+        repeat(4) {
+            val s = com.example.util.DeviceSecurityManager.recordFailedPinAttempt(app, now)
+            assertFalse(s.isLockedOut)
+        }
+        val locked = com.example.util.DeviceSecurityManager.recordFailedPinAttempt(app, now)
+        assertTrue(locked.isLockedOut)
+        assertEquals(60, locked.remainingSeconds)
+
+        // Clock rollback protection clamps remaining lockout to <= 60s
+        val clamped = com.example.util.DeviceSecurityManager.evaluateLockoutRemainingMs(
+            lockoutUntilEpochMs = now + 999_999_999L,
+            nowMs = now
+        )
+        assertEquals(60_000L, clamped)
+
+        // Expired after 61s
+        val expiredState = com.example.util.DeviceSecurityManager.getPinLockoutState(app, now + 61_000L)
+        assertFalse(expiredState.isLockedOut)
+        assertEquals(0, expiredState.failedAttempts)
+
+        // Salted hash verification
+        val salted = com.example.util.DeviceSecurityManager.hashPinSalted("7890")
+        assertTrue(com.example.util.DeviceSecurityManager.isSaltedPinHash(salted))
+        assertTrue(com.example.util.DeviceSecurityManager.verifyPinAgainstStored("7890", salted).matched)
+        assertFalse(com.example.util.DeviceSecurityManager.verifyPinAgainstStored("0000", salted).matched)
+    }
+
+    @Test
+    fun `RestoreDateRange cutoff filtering works for 30d, 90d, and ALL_TIME`() {
+        val now = 1_766_000_000_000L
+        val cutoff30 = com.example.data.firestore.RestoreDateRange.LAST_30_DAYS.cutoffMs(now)
+        val cutoff90 = com.example.data.firestore.RestoreDateRange.LAST_90_DAYS.cutoffMs(now)
+        val cutoffAll = com.example.data.firestore.RestoreDateRange.ALL_TIME.cutoffMs(now)
+
+        val twentyDaysAgo = now - 20L * 24L * 60L * 60L * 1000L
+        val fortyDaysAgo = now - 40L * 24L * 60L * 60L * 1000L
+        val hundredDaysAgo = now - 100L * 24L * 60L * 60L * 1000L
+
+        assertTrue(com.example.data.firestore.RoleScopedRestorePlanner.isWithinDateRange(twentyDaysAgo, cutoff30))
+        assertFalse(com.example.data.firestore.RoleScopedRestorePlanner.isWithinDateRange(fortyDaysAgo, cutoff30))
+        assertTrue(com.example.data.firestore.RoleScopedRestorePlanner.isWithinDateRange(fortyDaysAgo, cutoff90))
+        assertFalse(com.example.data.firestore.RoleScopedRestorePlanner.isWithinDateRange(hundredDaysAgo, cutoff90))
+        assertTrue(com.example.data.firestore.RoleScopedRestorePlanner.isWithinDateRange(hundredDaysAgo, cutoffAll))
+    }
+
+    @Test
+    fun `Soft-delete ARCHIVED hides shops and products from active pickers while retaining history`() = runBlocking {
+        val shop = com.example.data.model.ShopEntity(
+            id = "SHP-ARC-1",
+            name = "Archived Mart",
+            ownerName = "Ravi",
+            phone = "9876500001",
+            address = "Old Market",
+            route = "Line 1: Central Bazaar & Station Beat",
+            status = "ACTIVE",
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
+        )
+        database.shopDao().insertShop(shop)
+        repository.setShopArchivedStatus("SHP-ARC-1", true)
+        val allShops = database.shopDao().getAllShopsList()
+        val activePickerShops = allShops.filter { !it.status.equals("ARCHIVED", ignoreCase = true) }
+        assertTrue(allShops.any { it.id == "SHP-ARC-1" && it.status == "ARCHIVED" })
+        assertFalse(activePickerShops.any { it.id == "SHP-ARC-1" })
+
+        val prod = com.example.data.model.ProductEntity(
+            id = "PROD-ARC-1",
+            sku = "SKU-ARC",
+            name = "Archived Milk",
+            category = "Milk",
+            unit = "Tray",
+            stockQty = 10,
+            mrp = 500.0,
+            sellingPrice = 450.0,
+            purchaseCost = 400.0
+        )
+        database.productDao().upsertProduct(prod)
+        repository.setProductArchived("PROD-ARC-1", true)
+        val allProds = database.productDao().getAllProductsList()
+        val activePickerProds = allProds.filter { !it.isArchived }
+        assertTrue(allProds.any { it.id == "PROD-ARC-1" && it.isArchived })
+        assertFalse(activePickerProds.any { it.id == "PROD-ARC-1" })
+    }
+
+    @Test
+    fun `Local JSON backup validates SHA-256 checksum and excludes PINs and sessions`() = runBlocking {
+        val bundle = com.example.data.drive.AgencyBackupSerializer.serializeSnapshot(
+            database = database,
+            appVersionName = "2.1.24"
+        )
+        assertFalse(bundle.jsonContent.contains("admin_sessions"))
+        assertFalse(bundle.jsonContent.contains("\"pin\""))
+
+        val previewRes = com.example.data.drive.AgencyBackupSerializer.inspectLocalBackupJson(bundle.jsonContent)
+        assertTrue(previewRes.isSuccess)
+        assertEquals(com.example.data.drive.AgencyBackupSerializer.SCHEMA_VERSION, previewRes.getOrThrow().schemaVersion)
+
+        val tampered = bundle.jsonContent.replace("\"totalRecords\"", "\"totalRecordsTampered\"")
+        assertTrue(com.example.data.drive.AgencyBackupSerializer.inspectLocalBackupJson(tampered).isFailure)
+    }
+
+    @Test
+    fun `AdminPinReconfirmEvaluator and ActivityLogPayloadBuilder sanitize secrets and enforce lockout`() {
+        val salted = com.example.util.DeviceSecurityManager.hashPinSalted("2468")
+        val unlocked = com.example.util.DeviceSecurityManager.PinLockoutState(0, false, 0, 0L)
+        assertTrue(com.example.ui.components.AdminPinReconfirmEvaluator.evaluateAttempt("2468", salted, unlocked).first)
+        assertFalse(com.example.ui.components.AdminPinReconfirmEvaluator.evaluateAttempt("9999", salted, unlocked).first)
+
+        val locked = com.example.util.DeviceSecurityManager.PinLockoutState(5, true, 42, 9999L)
+        val lockedEval = com.example.ui.components.AdminPinReconfirmEvaluator.evaluateAttempt("2468", salted, locked)
+        assertFalse(lockedEval.first)
+        assertTrue(lockedEval.second!!.contains("42s"))
+
+        val payload = com.example.data.firestore.ActivityLogPayloadBuilder.buildPayload(
+            logId = "ACT-1",
+            action = "PIN_CHANGED",
+            targetType = "user",
+            targetId = "USR-STAFF-01",
+            summary = "Changed pin=1234 for Vijay",
+            actorEmail = "capvishwavs360d@gmail.com",
+            actorRole = "ADMIN",
+            deviceId = "dev-1",
+            deviceName = "Pixel",
+            createdAtLong = 1000L,
+            ownerUid = "uid-1",
+            serverTimestampValue = "TS"
+        )
+        assertFalse(payload["summary"].toString().contains("1234"))
+        assertTrue(payload["summary"].toString().contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `GoogleMapsLinkParser and GpsFixSelector enforce accuracy, domain allowlist, and 3d4d priority`() {
+        // !3d!4d must take priority over @lat,lng center
+        val urlWithBoth = "https://www.google.com/maps/place/Shop/@10.1111,77.1111,17z/data=!8m2!3d10.4812!4d77.7541"
+        val parsed = com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates(urlWithBoth)
+        assertEquals(10.4812, parsed!!.latitude, 0.0001)
+        assertEquals(77.7541, parsed.longitude, 0.0001)
+        assertEquals("exact_3d_4d_pin", parsed.source)
+
+        // Query param & raw coordinates
+        val qParsed = com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates("https://maps.google.com/?q=11.0168,76.9558")
+        assertEquals(11.0168, qParsed!!.latitude, 0.0001)
+        val rawParsed = com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates("10.5000, 77.8000")
+        assertEquals(10.5000, rawParsed!!.latitude, 0.0001)
+
+        // Reject Null Island & out-of-range & non-Google SSRF domains
+        assertEquals(null, com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates("0.0, 0.0"))
+        assertEquals(null, com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates("95.0, 200.0"))
+        assertTrue(com.example.util.GoogleMapsLinkParser.isAllowedGoogleMapsUrl("https://maps.app.goo.gl/abc123"))
+        assertFalse(com.example.util.GoogleMapsLinkParser.isAllowedGoogleMapsUrl("https://evil.example.com/maps?q=10,77"))
+        assertFalse(com.example.util.GoogleMapsLinkParser.isAllowedGoogleMapsUrl("http://maps.app.goo.gl/abc123"))
+
+        // GPS freshness & best fix selection
+        val now = 1_700_000_000_000L
+        assertFalse(com.example.util.GpsFixSelector.isLastKnownFresh(now - 45_000L, 10f, now))
+        assertFalse(com.example.util.GpsFixSelector.isLastKnownFresh(now - 5_000L, 75f, now))
+        assertTrue(com.example.util.GpsFixSelector.isLastKnownFresh(now - 5_000L, 18f, now))
+
+        val fix25 = com.example.util.CapturedGpsFix(10.48, 77.75, 25f, now)
+        val fix12 = com.example.util.CapturedGpsFix(10.48, 77.75, 12f, now)
+        assertEquals(12f, com.example.util.GpsFixSelector.pickBestFix(fix25, fix12)!!.accuracyMeters)
+        assertTrue(com.example.util.GpsFixSelector.shouldStopEarly(fix12))
+        assertFalse(com.example.util.GpsFixSelector.shouldStopEarly(fix25))
+    }
+
+    @Test
+    fun `evaluateDashboardSyncUiState keeps banner and pill consistent and suppresses banner while settling`() {
+        // 1. Disconnected (PIN-only): banner visible, pill is Sync Paused (never Synced)
+        val disconnected = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = false,
+            isEmailVerified = false,
+            isRoleAuthorized = false,
+            isNetworkOnline = true,
+            activeListenerCount = 0,
+            hasServerConfirmedSnapshot = false
+        )
+        val disconnectedUi = com.example.data.firestore.evaluateDashboardSyncUiState(
+            cloudSyncHealth = disconnected,
+            isCloudEmailVerifiedForSync = false,
+            isFirestoreConnected = false
+        )
+        assertTrue(disconnectedUi.showSyncPausedBanner)
+        assertEquals("Sync Paused", disconnectedUi.pillLabel)
+        assertFalse(disconnectedUi.isPillLive)
+
+        // 2. Settling (Google signed in, role RESOLVING): banner suppressed (no flicker), pill Reconnecting
+        val settling = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "mlsrivijay65@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = false,
+            roleLabel = "RESOLVING",
+            isNetworkOnline = true,
+            activeListenerCount = 0,
+            hasServerConfirmedSnapshot = false,
+            isInitialSyncConnecting = true
+        )
+        val settlingUi = com.example.data.firestore.evaluateDashboardSyncUiState(
+            cloudSyncHealth = settling,
+            isCloudEmailVerifiedForSync = true,
+            isFirestoreConnected = true
+        )
+        assertTrue(settlingUi.isSettling)
+        assertFalse(settlingUi.showSyncPausedBanner)
+        assertEquals("Reconnecting", settlingUi.pillLabel)
+        assertFalse(settlingUi.isPillLive)
+
+        // 3. Live & authorized: banner hidden, pill Synced
+        val live = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "mlsrivijay65@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = true,
+            roleLabel = "ADMIN",
+            isNetworkOnline = true,
+            activeListenerCount = 4,
+            hasServerConfirmedSnapshot = true,
+            isCacheOnlySnapshot = false
+        )
+        val liveUi = com.example.data.firestore.evaluateDashboardSyncUiState(
+            cloudSyncHealth = live,
+            isCloudEmailVerifiedForSync = true,
+            isFirestoreConnected = true
+        )
+        assertFalse(liveUi.isSettling)
+        assertFalse(liveUi.showSyncPausedBanner)
+        assertEquals("Synced", liveUi.pillLabel)
+        assertTrue(liveUi.isPillLive)
+    }
 }
+
+
+

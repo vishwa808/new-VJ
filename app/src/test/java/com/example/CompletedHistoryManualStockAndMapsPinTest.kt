@@ -21,12 +21,8 @@ import com.example.data.model.ProductEntity
 import com.example.data.sheets.SheetOrderRow
 import com.example.ui.CompletedOrderDataSource
 import com.example.ui.CompletedOrderHistoryUiState
-import com.example.data.service.OpenStreetMapService
-import com.example.data.service.RouteStopEstimate
 import com.example.ui.components.AddShopDialog
 import com.example.ui.components.SupplierInwardPurchaseFormCard
-import com.example.ui.components.buildLeafletPinPickerHtml
-import com.example.ui.components.buildLeafletRouteMapHtml
 import com.example.ui.filterCompletedOrderHistory
 import com.example.ui.mergeCompletedOrderHistory
 import com.example.ui.screens.CompletedOrderHistoryContent
@@ -307,79 +303,13 @@ class CompletedHistoryManualStockAndMapsPinTest {
     }
 
     @Test
-    fun addShopDialog_displaysLeafletOsmPinCardNominatimSearchAndRegistersRetailer() {
-        // Verify Leaflet CSS, Leaflet JS, OpenStreetMap tile URL, and safe text-node popup rendering
-        val pinHtml = buildLeafletPinPickerHtml(
-            initialLat = 13.0827,
-            initialLng = 80.2707,
-            hasInitialPin = true,
-            shopLabel = "Sri <script>alert(1)</script> Dairy"
+    fun addShopDialog_displaysGoogleMapsPinCardAndRegistersRetailer() {
+        val parsed = com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates(
+            "https://www.google.com/maps/place/Test/@13.0827,80.2707,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d13.0845!4d80.2732"
         )
-        assertTrue("Leaflet CSS must be imported", pinHtml.contains("leaflet.css"))
-        assertTrue("Leaflet JS must be imported", pinHtml.contains("leaflet.js"))
-        assertTrue("OpenStreetMap tile layer must be configured", pinHtml.contains("tile.openstreetmap.org"))
-        assertTrue("Popups must use textContent for safe DOM rendering", pinHtml.contains("el.textContent"))
-        assertFalse("Must not contain Google Maps URLs", pinHtml.contains("maps.googleapis.com"))
-
-        val routeHtml = buildLeafletRouteMapHtml(
-            depotLat = 13.0827,
-            depotLng = 80.2707,
-            driverLat = 13.0840,
-            driverLng = 80.2720,
-            stops = listOf(
-                RouteStopEstimate(
-                    stopNumber = 1,
-                    shopId = "S1",
-                    shopName = "Arokya Point",
-                    address = "Gandhi Road",
-                    distanceFromPrevKm = 1.2,
-                    estimatedMinutes = 8,
-                    unloadingTips = "Front curb",
-                    lat = 13.0850,
-                    lng = 80.2750
-                )
-            ),
-            visitedShopIds = emptySet()
-        )
-        assertTrue(routeHtml.contains("leaflet.css"))
-        assertTrue(routeHtml.contains("tile.openstreetmap.org"))
-
-        // Verify Nominatim forward & reverse geocoding JSON parsers
-        val sampleSearchJson = """
-            [
-              {
-                "lat": "13.0827",
-                "lon": "80.2707",
-                "display_name": "Gandhi Road, George Town, Chennai, Tamil Nadu, 600001, India",
-                "address": {
-                  "road": "Gandhi Road",
-                  "suburb": "George Town",
-                  "city": "Chennai",
-                  "postcode": "600001"
-                }
-              }
-            ]
-        """.trimIndent()
-        val parsedPlaces = OpenStreetMapService.parseNominatimSearchJson(sampleSearchJson)
-        assertEquals(1, parsedPlaces.size)
-        assertEquals(13.0827, parsedPlaces.first().latitude, 0.0001)
-        assertEquals("Gandhi Road, George Town, Chennai, 600001", parsedPlaces.first().shortAddress)
-
-        val sampleReverseJson = """
-            {
-              "lat": "13.0845",
-              "lon": "80.2732",
-              "display_name": "12, Gandhi Road, Chennai, 600001",
-              "address": {
-                "house_number": "12",
-                "road": "Gandhi Road",
-                "city": "Chennai",
-                "postcode": "600001"
-              }
-            }
-        """.trimIndent()
-        val parsedReverse = OpenStreetMapService.parseNominatimReverseJson(sampleReverseJson)
-        assertEquals("12, Gandhi Road, Chennai, 600001", parsedReverse?.shortAddress)
+        assertTrue(parsed != null)
+        assertEquals(13.0845, parsed!!.latitude, 0.0001)
+        assertEquals(80.2732, parsed.longitude, 0.0001)
 
         var registeredName = ""
         var registeredAddress = ""
@@ -400,9 +330,9 @@ class CompletedHistoryManualStockAndMapsPinTest {
             }
         }
 
-        composeRule.onNodeWithTag("retailer_osm_map_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("osm_nominatim_search_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_detect_current_location")
+        composeRule.onNodeWithTag("google_maps_pin_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("input_google_maps_link").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_use_current_location")
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("Use Current Location", substring = true)

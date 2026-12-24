@@ -30,6 +30,15 @@ data class AgencyBackupSnapshotBundle(
     val ordersCount: Int
 )
 
+data class LocalJsonBackupPreview(
+    val schemaVersion: Int,
+    val exportedAtMs: Long,
+    val shopsCount: Int,
+    val productsCount: Int,
+    val ordersCount: Int,
+    val totalRecords: Int
+)
+
 /**
  * Full-fidelity JSON backup serializer & verified atomic Room restore engine
  * covering all 14 operational VJ Agency business tables.
@@ -124,6 +133,9 @@ object AgencyBackupSerializer {
                         put("sellingPrice", p.sellingPrice)
                         put("purchaseCost", p.purchaseCost)
                         put("updatedAt", p.updatedAt)
+                        put("packSize", p.packSize)
+                        put("trayCount", p.trayCount)
+                        put("isArchived", p.isArchived)
                     })
                 }
             })
@@ -571,7 +583,10 @@ object AgencyBackupSerializer {
                     mrp = o.optDouble("mrp", 0.0),
                     sellingPrice = o.optDouble("sellingPrice", 0.0),
                     purchaseCost = o.optDouble("purchaseCost", 0.0),
-                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                    packSize = o.optString("packSize", ""),
+                    trayCount = o.optInt("trayCount", 1).coerceAtLeast(1),
+                    isArchived = o.optBoolean("isArchived", false)
                 )
             )
         }
@@ -810,5 +825,39 @@ object AgencyBackupSerializer {
                 )
             )
         }
+    }
+
+    fun inspectLocalBackupJson(rawJson: String): Result<LocalJsonBackupPreview> = runCatching {
+        val trimmed = rawJson.trim()
+        require(trimmed.isNotEmpty()) { "Selected backup file is empty." }
+        val root = JSONObject(trimmed)
+        val schemaVersion = root.optInt("schemaVersion", 0)
+        require(schemaVersion >= 1) { "Unsupported or missing backup schemaVersion ($schemaVersion)." }
+        require(verifyChecksum(root)) { "Backup SHA-256 checksum verification failed. File may be corrupted or modified." }
+        LocalJsonBackupPreview(
+            schemaVersion = schemaVersion,
+            exportedAtMs = root.optLong("createdAtMs", 0L),
+            shopsCount = root.optJSONArray("shops")?.length() ?: 0,
+            productsCount = root.optJSONArray("products")?.length() ?: 0,
+            ordersCount = root.optJSONArray("orders")?.length() ?: 0,
+            totalRecords = root.optInt("totalRecords", 0)
+        )
+    }
+
+    suspend fun importLocalBackupJsonSafely(
+        database: AppDatabase,
+        rawJson: String,
+        actorId: String = "USR-ADMIN-01",
+        actorName: String = "Local JSON Import"
+    ): Result<BackupRestoreReport> = runCatching {
+        inspectLocalBackupJson(rawJson).getOrThrow()
+        restoreSnapshotAtomically(
+            database = database,
+            rawJson = rawJson,
+            fileId = "local_saf_import",
+            fileName = "local_backup.json",
+            actorId = actorId,
+            actorName = actorName
+        )
     }
 }

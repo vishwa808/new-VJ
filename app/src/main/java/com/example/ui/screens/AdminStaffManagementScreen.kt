@@ -101,7 +101,8 @@ import com.example.util.AppSoundEffectManager
 @Composable
 fun AdminStaffManagementScreen(
     viewModel: AgencyViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenAdminSessions: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -111,10 +112,18 @@ fun AdminStaffManagementScreen(
     val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val isPrimaryAdmin = firebaseUserEmail.trim().lowercase() == "capvishwavs360d@gmail.com"
 
+    val activeAdmin by viewModel.activeAdminSession.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val adminActor = activeAdmin ?: currentUser
+
     var showAddEmployeeDialog by remember { mutableStateOf(false) }
     var employeeToDelete by remember { mutableStateOf<UserEntity?>(null) }
     var employeeToEditEmail by remember { mutableStateOf<UserEntity?>(null) }
     var requestToApprove by remember { mutableStateOf<com.example.data.firestore.AccessRequestRecord?>(null) }
+    var staffBlockTarget by remember { mutableStateOf<UserEntity?>(null) }
+    var staffPinTarget by remember { mutableStateOf<UserEntity?>(null) }
+    var newStaffPinInput by remember { mutableStateOf("") }
+    var staffPinError by remember { mutableStateOf<String?>(null) }
     var showAuthorizeAdminDialog by remember { mutableStateOf(false) }
     var newAdminEmailInput by remember { mutableStateOf("") }
     var newAdminNameInput by remember { mutableStateOf("") }
@@ -259,6 +268,22 @@ fun AdminStaffManagementScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Authorize Another Admin Gmail", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenAdminSessions,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = PureWhite.copy(alpha = 0.12f),
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_open_active_admin_sessions")
+                    ) {
+                        Text("Manage Active Admin Sessions", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -587,7 +612,11 @@ fun AdminStaffManagementScreen(
                             checked = staff.isActive,
                             onCheckedChange = { nextActive ->
                                 AppSoundEffectManager.playClick()
-                                viewModel.toggleEmployeeActiveStatus(staff.id, nextActive)
+                                if (!nextActive) {
+                                    staffBlockTarget = staff
+                                } else {
+                                    viewModel.toggleEmployeeActiveStatus(staff.id, true)
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = PureWhite,
@@ -618,6 +647,26 @@ fun AdminStaffManagementScreen(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = SecondaryMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        staffPinTarget = staff
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, ForestGreen.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                        .testTag("btn_change_staff_pin_${staff.id}")
+                ) {
+                    Text(
+                        text = "Change Employee PIN (Device-Local)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForestGreen
                     )
                 }
             }
@@ -1150,6 +1199,95 @@ fun AdminStaffManagementScreen(
             },
             dismissButton = {
                 TextButton(onClick = { requestToApprove = null }) {
+                    Text("Cancel", color = SecondaryMuted)
+                }
+            }
+        )
+    }
+
+    val blockTarget = staffBlockTarget
+    if (blockTarget != null) {
+        com.example.ui.components.AdminPinReconfirmDialog(
+            title = "Block ${blockTarget.name}?",
+            message = "Enter your Admin PIN to immediately deactivate ${blockTarget.name} (${blockTarget.email.ifBlank { blockTarget.id }}) across all devices.",
+            confirmLabel = "Block Employee",
+            storedAdminPin = adminActor.pin,
+            onDismiss = { staffBlockTarget = null },
+            onConfirmed = {
+                val targetId = blockTarget.id
+                val targetName = blockTarget.name
+                staffBlockTarget = null
+                viewModel.toggleEmployeeActiveStatus(targetId, false)
+                viewModel.logAdminCriticalActivity(
+                    action = "EMPLOYEE_BLOCKED",
+                    targetType = "staff",
+                    targetId = targetId,
+                    summary = "Blocked employee $targetName ($targetId)"
+                )
+            }
+        )
+    }
+
+    val pinTarget = staffPinTarget
+    if (pinTarget != null) {
+        AlertDialog(
+            onDismissRequest = {
+                newStaffPinInput = ""
+                staffPinError = null
+                staffPinTarget = null
+            },
+            title = { Text("Change PIN: ${pinTarget.name}", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newStaffPinInput,
+                        onValueChange = {
+                            newStaffPinInput = it
+                            staffPinError = null
+                        },
+                        label = { Text("New Employee PIN (min 4 chars)") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!staffPinError.isNullOrBlank()) {
+                        Text(staffPinError.orEmpty(), color = CrimsonError, fontSize = 12.sp)
+                    }
+                    Text(
+                        text = "Stored with salted hashing on this device. Resets to default on fresh reinstall.",
+                        fontSize = 11.sp,
+                        color = SecondaryMuted
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newStaffPinInput.trim()
+                        if (trimmed.length < 4) {
+                            staffPinError = "PIN must be at least 4 characters."
+                        } else {
+                            newStaffPinInput = ""
+                            staffPinError = null
+                            val id = pinTarget.id
+                            staffPinTarget = null
+                            viewModel.changeUserPin(id, trimmed)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite)
+                ) {
+                    Text("Save PIN", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        newStaffPinInput = ""
+                        staffPinError = null
+                        staffPinTarget = null
+                    }
+                ) {
                     Text("Cancel", color = SecondaryMuted)
                 }
             }

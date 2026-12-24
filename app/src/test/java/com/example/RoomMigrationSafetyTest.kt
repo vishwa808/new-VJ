@@ -88,10 +88,10 @@ class RoomMigrationSafetyTest {
     }
 
     @Test
-    fun `AppDatabase registers contiguous migrations 1 through 16 with zero missing steps`() {
-        assertEquals(16, AppDatabase.CURRENT_DB_VERSION)
+    fun `AppDatabase registers contiguous migrations 1 through 17 with zero missing steps`() {
+        assertEquals(17, AppDatabase.CURRENT_DB_VERSION)
         val migrations = AppDatabase.ALL_MIGRATIONS
-        assertEquals(15, migrations.size)
+        assertEquals(16, migrations.size)
         for (expectedStart in 1 until AppDatabase.CURRENT_DB_VERSION) {
             val step = migrations[expectedStart - 1]
             assertEquals(expectedStart, step.startVersion)
@@ -228,6 +228,10 @@ class RoomMigrationSafetyTest {
                         )
                         """.trimIndent()
                     )
+                } else if (tableName == "products") {
+                    db.execSQL(
+                        sql.replace(Regex(",\\s*[`\"]?isArchived[`\"]?\\s+INTEGER\\s+NOT\\s+NULL(?:\\s+DEFAULT\\s+0)?", RegexOption.IGNORE_CASE), "")
+                    )
                 } else {
                     db.execSQL(sql)
                 }
@@ -318,6 +322,9 @@ class RoomMigrationSafetyTest {
                         )
                         """.trimIndent()
                     )
+                    "products" -> db.execSQL(
+                        sql.replace(Regex(",\\s*[`\"]?isArchived[`\"]?\\s+INTEGER\\s+NOT\\s+NULL(?:\\s+DEFAULT\\s+0)?", RegexOption.IGNORE_CASE), "")
+                    )
                     else -> db.execSQL(sql)
                 }
             }
@@ -352,8 +359,8 @@ class RoomMigrationSafetyTest {
         val downgradeDbName = newTestDbName("vj_downgrade_preserve")
         val dbFile: File = context.getDatabasePath(downgradeDbName)
 
-        // Seed a realistic newer database (v17) containing critical business records
-        createRawSqliteDb(context, downgradeDbName, version = 17) { db ->
+        // Seed a realistic newer database (v18) containing critical business records
+        createRawSqliteDb(context, downgradeDbName, version = 18) { db ->
             db.execSQL("CREATE TABLE orders (id TEXT PRIMARY KEY NOT NULL, totalAmount REAL NOT NULL)")
             db.execSQL("INSERT INTO orders (id, totalAmount) VALUES ('ORD-CRITICAL-1', 9850.50)")
             db.execSQL("CREATE TABLE sync_outbox (id TEXT PRIMARY KEY NOT NULL, entityId TEXT NOT NULL)")
@@ -372,19 +379,19 @@ class RoomMigrationSafetyTest {
         try {
             try {
                 openingDb.openHelper.writableDatabase
-                fail("Expected UnsupportedDatabaseMigrationException on downgrade 17 -> 16")
+                fail("Expected UnsupportedDatabaseMigrationException on downgrade 18 -> 17")
             } catch (ex: AppDatabase.UnsupportedDatabaseMigrationException) {
                 assertEquals(downgradeDbName, ex.databaseName)
-                assertEquals(17, ex.oldVersion)
-                assertEquals(16, ex.newVersion)
+                assertEquals(18, ex.oldVersion)
+                assertEquals(17, ex.newVersion)
                 assertTrue(ex.message!!.contains("downgrade blocked", ignoreCase = true))
                 assertTrue(ex.message!!.contains("preserved untouched", ignoreCase = true))
 
                 val recorded = AppDatabase.migrationFailureState.value
                 assertNotNull(recorded)
                 assertTrue(recorded!!.isDowngrade)
-                assertEquals(17, recorded.oldVersion)
-                assertEquals(16, recorded.newVersion)
+                assertEquals(18, recorded.oldVersion)
+                assertEquals(17, recorded.newVersion)
             }
         } finally {
             openingDb.close()
@@ -394,7 +401,7 @@ class RoomMigrationSafetyTest {
         assertTrue(dbFile.exists())
         assertTrue(dbFile.length() >= initialSize)
         SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { raw ->
-            assertEquals(17, raw.version)
+            assertEquals(18, raw.version)
             raw.rawQuery("SELECT id, totalAmount FROM orders WHERE id = 'ORD-CRITICAL-1'", null).use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals(9850.50, c.getDouble(1), 0.001)
@@ -426,7 +433,7 @@ class RoomMigrationSafetyTest {
             } catch (ex: AppDatabase.UnsupportedDatabaseMigrationException) {
                 assertEquals(brokenUpgradeDbName, ex.databaseName)
                 assertEquals(15, ex.oldVersion)
-                assertEquals(16, ex.newVersion)
+                assertEquals(17, ex.newVersion)
                 assertTrue(ex.message!!.contains("preserved untouched", ignoreCase = true))
             }
         } finally {

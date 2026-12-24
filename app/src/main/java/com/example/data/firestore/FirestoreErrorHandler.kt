@@ -594,3 +594,73 @@ fun handleFirestoreError(
     Log.e("FirestoreError", "Firestore Error: $jsonString")
     return jsonString
 }
+
+data class DashboardSyncUiState(
+    val isSettling: Boolean,
+    val showSyncPausedBanner: Boolean,
+    val pillLabel: String,
+    val isPillLive: Boolean
+)
+
+fun evaluateDashboardSyncUiState(
+    cloudSyncHealth: CloudSyncHealthSnapshot,
+    isCloudEmailVerifiedForSync: Boolean,
+    isFirestoreConnected: Boolean
+): DashboardSyncUiState {
+    if (!cloudSyncHealth.firebaseConfigured ||
+        cloudSyncHealth.isPlaceholderConfig ||
+        !cloudSyncHealth.isGoogleSignInAvailable
+    ) {
+        return DashboardSyncUiState(
+            isSettling = false,
+            showSyncPausedBanner = false,
+            pillLabel = "Local Only",
+            isPillLive = false
+        )
+    }
+
+    val isSettling = cloudSyncHealth.isGoogleSignedIn &&
+        (cloudSyncHealth.roleLabel == "RESOLVING" ||
+            cloudSyncHealth.diagnosticState == CloudDiagnosticState.CONNECTING)
+
+    if (isSettling) {
+        return DashboardSyncUiState(
+            isSettling = true,
+            showSyncPausedBanner = false,
+            pillLabel = "Reconnecting",
+            isPillLive = false
+        )
+    }
+
+    val isAuthorized = cloudSyncHealth.isGoogleSignedIn &&
+        cloudSyncHealth.isEmailVerified &&
+        cloudSyncHealth.isRoleAuthorized
+
+    if (!isAuthorized) {
+        return DashboardSyncUiState(
+            isSettling = false,
+            showSyncPausedBanner = true,
+            pillLabel = "Sync Paused",
+            isPillLive = false
+        )
+    }
+
+    val isLive = isCloudEmailVerifiedForSync &&
+        isFirestoreConnected &&
+        cloudSyncHealth.isGenuineCloudSyncHealthy
+
+    val pillLabel = when {
+        isLive -> "Synced"
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.OFFLINE -> "Offline"
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.DEGRADED -> "Sync Issue"
+        else -> "Reconnecting"
+    }
+
+    return DashboardSyncUiState(
+        isSettling = false,
+        showSyncPausedBanner = false,
+        pillLabel = pillLabel,
+        isPillLive = isLive
+    )
+}
+

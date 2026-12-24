@@ -59,11 +59,7 @@ fun CloudLiveSyncPromptBanner(
     onActivateGoogleSignIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    AnimatedVisibility(
-        visible = !isCloudSignedIn,
-        enter = expandVertically(),
-        exit = shrinkVertically()
-    ) {
+    if (!isCloudSignedIn) {
         Surface(
             color = AlertAmberBg,
             border = BorderStroke(1.dp, AlertAmber.copy(alpha = 0.45f)),

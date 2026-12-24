@@ -141,40 +141,8 @@ object GoogleSignInHelper {
                 onUnauthenticated()
                 return@launch
             }
-            try {
-                val googleIdOption = GetGoogleIdOption.Builder()
-                    .setServerClientId(webClientId)
-                    .setFilterByAuthorizedAccounts(true)
-                    .setAutoSelectEnabled(true)
-                    .build()
-
-                val request = GetCredentialRequest.Builder()
-                    .addCredentialOption(googleIdOption)
-                    .build()
-
-                val result = credentialManager.getCredential(
-                    context = activity,
-                    request = request
-                )
-                val credential = result.credential
-                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val tokenCred = GoogleIdTokenCredential.createFrom(credential.data)
-                    val firebaseCred = GoogleAuthProvider.getCredential(tokenCred.idToken, null)
-                    Firebase.auth.signInWithCredential(firebaseCred).await()
-                    onAuthSuccess()
-                } else {
-                    onUnauthenticated()
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: NoCredentialException) {
-                onUnauthenticated()
-            } catch (_: GetCredentialCancellationException) {
-                onUnauthenticated()
-            } catch (e: Exception) {
-                Log.d(TAG, "Silent Google auto sign-in skipped: ${e.message}")
-                onUnauthenticated()
-            }
+            // Never auto-launch Credential Manager account picker silently on startup
+            onUnauthenticated()
         }
     }
 

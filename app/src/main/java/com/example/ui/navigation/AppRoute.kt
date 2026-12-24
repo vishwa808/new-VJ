@@ -148,6 +148,13 @@ sealed class AppRoute(
         requiredRole = UserRole.ADMIN
     )
 
+    object AdminProfile : AppRoute(
+        path = "/admin/profile",
+        title = "Admin Profile & Cloud Sync",
+        isProtected = true,
+        requiredRole = UserRole.ADMIN
+    )
+
     // Common Diagnostics & Live Sync Health Monitor
     object SyncHealth : AppRoute(
         path = "/common/sync-health",
@@ -190,6 +197,7 @@ sealed class AppRoute(
                 path == "/common/completed-orders" || path == "/completed-orders" || path == "/orders/history" -> CompletedOrderHistory
                 path == "/login/admin" -> AdminLogin
                 path == "/login/user" || path == "/login/staff" -> StaffLogin
+                path == "/admin/profile" -> AdminProfile
                 path == "/admin/cash-closing-summary" || path == "/admin/closing-summary" -> AdminCashClosingSummary
                 path == "/admin/live-orders" || path == "/admin/live" -> AdminLiveOrders
                 path == "/admin/inventory" || path == "/admin/stock" -> AdminInventory

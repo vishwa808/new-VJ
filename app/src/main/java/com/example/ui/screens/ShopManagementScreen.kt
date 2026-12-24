@@ -136,6 +136,7 @@ fun ShopManagementScreen(
     val filteredShops = remember(shops, searchQuery, selectedBeatFilter, currentUser, activeAdmin) {
         val query = searchQuery.trim().lowercase(Locale.getDefault())
         shops.filter { shop ->
+            val isNotArchived = !shop.status.equals("ARCHIVED", ignoreCase = true)
             val matchesStaffRoute = if (currentUser.role == UserRole.STAFF && activeAdmin == null) {
                 shop.route.trim().equals(currentUser.route.trim(), ignoreCase = true) ||
                         (currentUser.route.contains("Line 1") && shop.route.contains("Line 1")) ||
@@ -153,7 +154,7 @@ fun ShopManagementScreen(
 
             val matchesBeat = selectedBeatFilter == "All Beats" || shop.route.equals(selectedBeatFilter, ignoreCase = true)
 
-            matchesStaffRoute && matchesQuery && matchesBeat
+            isNotArchived && matchesStaffRoute && matchesQuery && matchesBeat
         }
     }
 
@@ -892,7 +893,7 @@ fun ShopManagementScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "This shop will be removed from all active delivery line beats. Past order bills remain archived in accounting records.",
+                        text = "This shop will be archived and hidden from new-order pickers. Past order bills and ledgers remain intact, and you can restore it anytime.",
                         fontSize = 11.5.sp,
                         color = SecondaryMuted
                     )
@@ -902,16 +903,14 @@ fun ShopManagementScreen(
                 Button(
                     onClick = {
                         AppSoundEffectManager.playActionSuccess()
-                        viewModel.deleteShop(
-                            shopId = shop.id,
-                            onSuccess = { shopToDelete = null }
-                        )
+                        viewModel.setShopArchived(shop, archived = true)
+                        shopToDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_delete_shop_btn")
                 ) {
-                    Text("Delete Retailer", color = PureWhite, fontWeight = FontWeight.SemiBold)
+                    Text("Archive Retailer", color = PureWhite, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {

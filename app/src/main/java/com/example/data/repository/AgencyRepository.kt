@@ -392,6 +392,35 @@ class AgencyRepository(private val database: AppDatabase) {
         shopDao.deleteShop(shopId)
     }
 
+    suspend fun setShopArchivedStatus(shopId: String, archived: Boolean): Result<ShopEntity> = withContext(Dispatchers.IO) {
+        val existing = shopDao.getShopById(shopId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Shop not found."))
+        val newStatus = if (archived) "ARCHIVED" else "ACTIVE"
+        shopDao.updateShopStatus(shopId, newStatus)
+        Result.success(existing.copy(status = newStatus))
+    }
+
+    suspend fun setProductArchived(productId: String, archived: Boolean): Result<ProductEntity> = withContext(Dispatchers.IO) {
+        val existing = productDao.getProductById(productId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Product not found."))
+        val now = System.currentTimeMillis()
+        productDao.setProductArchived(productId, archived, now)
+        Result.success(existing.copy(isArchived = archived, updatedAt = now))
+    }
+
+    suspend fun updateUserPinHashed(userId: String, newPlainPin: String): Result<UserEntity> = withContext(Dispatchers.IO) {
+        val trimmed = newPlainPin.trim()
+        if (trimmed.length < 4) {
+            return@withContext Result.failure(IllegalArgumentException("PIN / Password must be at least 4 characters."))
+        }
+        val existing = userDao.getUserById(userId)
+            ?: return@withContext Result.failure(IllegalArgumentException("User not found."))
+        val hashed = com.example.util.DeviceSecurityManager.hashPinSalted(trimmed)
+        val updated = existing.copy(pin = hashed)
+        userDao.insertUser(updated)
+        Result.success(updated)
+    }
+
     suspend fun getSupplierById(supplierId: String): ArokyaSupplierEntity? =
         arokyaSupplierDao.getSupplierById(supplierId)
 

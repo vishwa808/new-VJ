@@ -1,0 +1,69 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "admin_sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "adminEmail", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "createdAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "payments",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "collectedAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cash_collections",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "collectedAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "expenses",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "createdAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "daily_closings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "closedAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "van_dispatches",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "timestampLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "return_replacements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "requestedByStaffId", "order": "ASCENDING" },
+        { "fieldPath": "createdAtLong", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

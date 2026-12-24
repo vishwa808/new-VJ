@@ -153,8 +153,10 @@ fun OrderManagementScreen(
     onRequestReplacementForOrder: (OrderEntity) -> Unit,
     onNavigateToMapsTracker: () -> Unit = {}
 ) {
-    val shops by viewModel.shops.collectAsStateWithLifecycle()
-    val products by viewModel.products.collectAsStateWithLifecycle()
+    val allShops by viewModel.shops.collectAsStateWithLifecycle()
+    val allProducts by viewModel.products.collectAsStateWithLifecycle()
+    val shops = remember(allShops) { allShops.filter { !it.status.equals("ARCHIVED", ignoreCase = true) } }
+    val products = remember(allProducts) { allProducts.filter { !it.isArchived } }
     val variants by viewModel.variants.collectAsStateWithLifecycle()
     val variantsByProduct = remember(variants) { variants.groupBy { it.productId } }
     val cartItems by viewModel.cartItems.collectAsStateWithLifecycle()

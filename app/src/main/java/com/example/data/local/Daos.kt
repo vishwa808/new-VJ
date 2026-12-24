@@ -108,6 +108,9 @@ interface ShopDao {
     @Query("UPDATE shops SET name = :name, ownerName = :ownerName, phone = :phone, address = :address, route = :route WHERE id = :id")
     suspend fun updateShopDetails(id: String, name: String, ownerName: String, phone: String, address: String, route: String)
 
+    @Query("UPDATE shops SET status = :status WHERE id = :id")
+    suspend fun updateShopStatus(id: String, status: String)
+
     @Query("DELETE FROM shops WHERE id = :id")
     suspend fun deleteShop(id: String)
 }
@@ -161,6 +164,9 @@ interface ProductDao {
 
     @Query("UPDATE products SET category = :category, updatedAt = :updatedAt WHERE id = :productId")
     suspend fun updateProductCategory(productId: String, category: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE products SET isArchived = :isArchived, updatedAt = :updatedAt WHERE id = :productId")
+    suspend fun setProductArchived(productId: String, isArchived: Boolean, updatedAt: Long = System.currentTimeMillis())
 
     @Query(
         """

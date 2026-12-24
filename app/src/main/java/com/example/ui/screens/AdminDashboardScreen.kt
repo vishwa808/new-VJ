@@ -206,7 +206,20 @@ fun AdminDashboardScreen(
     var refreshEpoch by remember { mutableIntStateOf(0) }
     val pullToRefreshState = rememberPullToRefreshState()
     val effectiveAdmin = activeAdmin ?: currentUser
-    val isSyncLive = isFirestoreConnected || liveSnapshotStatus.isAnyLive || dbClusterStatus.overallState != DualPrimaryOverallState.OFFLINE_LOCAL_ONLY
+    val isCloudEmailVerifiedForSync by viewModel.isCloudEmailVerifiedForSync.collectAsStateWithLifecycle()
+    val cloudSyncHealth by viewModel.cloudSyncHealth.collectAsStateWithLifecycle()
+    val dashboardSyncUi = remember(
+        cloudSyncHealth,
+        isCloudEmailVerifiedForSync,
+        isFirestoreConnected
+    ) {
+        com.example.data.firestore.evaluateDashboardSyncUiState(
+            cloudSyncHealth = cloudSyncHealth,
+            isCloudEmailVerifiedForSync = isCloudEmailVerifiedForSync,
+            isFirestoreConnected = isFirestoreConnected
+        )
+    }
+    val isSyncLive = dashboardSyncUi.isPillLive
 
     val profitRiskSnapshot = remember(products, orders, orderItems, shops, closings, allUsers, googleDriveState, refreshEpoch) {
         OwnerProfitRiskEngine.evaluate(
@@ -421,9 +434,8 @@ fun AdminDashboardScreen(
                     }
                     AppleStatusPill(
                         text = when {
-                            liveSnapshotStatus.ordersLive && liveSnapshotStatus.productsLive -> "Live Snapshot"
-                            isSyncLive -> "Synced"
-                            else -> "Queue"
+                            isSyncLive && liveSnapshotStatus.ordersLive && liveSnapshotStatus.productsLive -> "Live Snapshot"
+                            else -> dashboardSyncUi.pillLabel
                         },
                         containerColor = if (isSyncLive) SoftSage else AlertAmberBg,
                         contentColor = if (isSyncLive) ForestGreen else AlertAmber,
@@ -1302,12 +1314,18 @@ fun AdminDashboardScreen(
                             .padding(vertical = 4.dp)
                             .clickable {
                                 AppSoundEffectManager.playClick()
-                                val osmUrl = com.example.data.service.OpenStreetMapService.buildOsmPlaceUrl(
-                                    lat = dev.latitude,
-                                    lng = dev.longitude
+                                com.example.util.GoogleMapsLinkParser.launchGoogleMapsIntent(
+                                    context = context,
+                                    primaryUriString = com.example.util.GoogleMapsLinkParser.buildGoogleMapsPinUri(
+                                        lat = dev.latitude,
+                                        lng = dev.longitude,
+                                        label = dev.operatorName
+                                    ),
+                                    fallbackBrowserUrl = com.example.util.GoogleMapsLinkParser.buildGoogleMapsBrowserUrl(
+                                        lat = dev.latitude,
+                                        lng = dev.longitude
+                                    )
                                 )
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(osmUrl))
-                                runCatching { context.startActivity(browserIntent) }
                             }
                     ) {
                         Row(
