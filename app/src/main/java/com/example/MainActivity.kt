@@ -424,63 +424,48 @@ fun AgencyApp(
         }
     }
 
-    // Propagate background heartbeat & live-sync status into DatabaseStatusViewModel via distinctUntilChanged
-    // without triggering root-level Compose recompositions on every heartbeat tick.
+    // Single unified source of truth propagating Firestore health & latency into DatabaseStatusViewModel
     LaunchedEffect(Unit) {
-        launch {
+        kotlinx.coroutines.flow.combine(
+            viewModel.cloudSyncHealth,
+            viewModel.isFirestoreConnected,
+            viewModel.firestorePingLatency,
+            LiveSyncStatusRegistry.SyncStatusStateFlow,
             CloudHeartbeatRegistry.snapshot
-                .map { snap ->
-                    Triple(
-                        snap.beatCount > 0L,
-                        snap.firebase.status == CloudServiceProbeStatus.ONLINE,
-                        snap.firebase.latencyMs
-                    )
-                }
-                .distinctUntilChanged { old, new -> old.first == new.first && old.second == new.second }
-                .collect { (hasBeat, probeOnline, probeLatency) ->
-                    if (hasBeat) {
-                        val health = viewModel.cloudSyncHealth.value
-                        val fbOnline = health.isGenuineCloudSyncHealthy &&
-                            (probeOnline || viewModel.isFirestoreConnected.value)
-                        val latency = if (health.isGenuineCloudSyncHealthy) {
-                            probeLatency ?: viewModel.firestorePingLatency.value
-                        } else 0L
-                        databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
-                    }
-                }
+        ) { health, isFsConnected, fsLatency, liveState, beatSnap ->
+            val authOk = health.firebaseConfigured &&
+                !health.isPlaceholderConfig &&
+                health.isGoogleSignedIn &&
+                health.isEmailVerified &&
+                health.isRoleAuthorized
+            val serviceLive = liveState.isFirebaseAuthenticated &&
+                liveState.status == LiveSyncHealthStatus.LIVE_SYNCED
+            val heartbeatLive = beatSnap.beatCount > 0L &&
+                beatSnap.firebase.status == CloudServiceProbeStatus.ONLINE
+            val unifiedConnected = authOk && (
+                (health.isGenuineCloudSyncHealthy && isFsConnected) ||
+                    serviceLive ||
+                    heartbeatLive
+                )
+            val unifiedLatency = fsLatency.takeIf { it > 0L }
+                ?: liveState.lastPingLatencyMs.takeIf { it > 0L }
+                ?: beatSnap.firebase.latencyMs?.takeIf { it > 0L }
+                ?: 0L
+            unifiedConnected to unifiedLatency
         }
-        launch {
-            LiveSyncStatusRegistry.distinctUiStatusFlow
-                .map { state ->
-                    (state.isFirebaseAuthenticated && state.status == LiveSyncHealthStatus.LIVE_SYNCED) to
-                        state.isFirebaseAuthenticated
-                }
-                .distinctUntilChanged()
-                .collect { (liveSynced, stateAuth) ->
-                    val health = viewModel.cloudSyncHealth.value
-                    val fbOnline = stateAuth && health.isGenuineCloudSyncHealthy &&
-                        (liveSynced || viewModel.isFirestoreConnected.value)
-                    val latency = if (health.isGenuineCloudSyncHealthy) {
-                        LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
-                            .takeIf { it > 0L } ?: viewModel.firestorePingLatency.value
-                    } else 0L
-                    databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
-                }
-        }
+            .distinctUntilChanged()
+            .collect { (connected, latency) ->
+                databaseStatusViewModel.updateFirestoreStatus(
+                    isConnected = connected,
+                    latencyMs = latency
+                )
+            }
     }
 
     // Keep top status bar role-aware: Admin sees direct Workspace state, Delivery Staff sees Admin-Synced bridge
     LaunchedEffect(activeAdminSession, activeStaffSession) {
         val isAdminRole = activeAdminSession != null || activeStaffSession == null
         databaseStatusViewModel.updateSessionRole(isAdmin = isAdminRole)
-    }
-
-    LaunchedEffect(cloudSyncHealth.isGenuineCloudSyncHealthy, isFirestoreConnected, firestorePingLatency) {
-        val genuineHealthy = cloudSyncHealth.isGenuineCloudSyncHealthy && isFirestoreConnected
-        databaseStatusViewModel.updateFirestoreStatus(
-            isConnected = genuineHealthy,
-            latencyMs = if (genuineHealthy) firestorePingLatency else 0L
-        )
     }
 
     LaunchedEffect(googleSheetsState) {
@@ -895,6 +880,7 @@ fun AgencyApp(
                     statuses = headerRedundancyStatuses,
                     heartbeatSnapshot = modalHeartbeatSnapshot,
                     liveSyncState = modalLiveSyncTelemetry,
+                    cloudSyncHealth = cloudSyncHealth,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncing = isOutboxSyncingNow,
                     lowStockAlertCount = stockAlertState.totalAlertCount,

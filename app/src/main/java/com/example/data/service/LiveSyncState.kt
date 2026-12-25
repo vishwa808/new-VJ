@@ -69,18 +69,23 @@ data class LiveSyncTelemetryState(
     val productsListenerActive: Boolean = false,
     val ordersListenerActive: Boolean = false,
     val retailersListenerActive: Boolean = false,
+    val productsListenerError: String? = null,
+    val ordersListenerError: String? = null,
+    val retailersListenerError: String? = null,
     val lastHeartbeatAtMs: Long = 0L,
     val lastPingLatencyMs: Long = 0L,
     val heartbeatCount: Long = 0L,
     val reconnectCount: Long = 0L,
     val lastSyncTriggerReason: String = "STANDBY",
-    val lastError: String? = null
+    val lastError: String? = null,
+    val lastErrorCode: String? = null,
+    val lastFailedCollection: String? = null
 ) {
     val activeCoreListenerCount: Int
         get() = listOf(
-            productsListenerActive,
-            ordersListenerActive,
-            retailersListenerActive
+            productsListenerActive && productsListenerError == null,
+            ordersListenerActive && ordersListenerError == null,
+            retailersListenerActive && retailersListenerError == null
         ).count { it }
 
     val statusDisplayLabel: String
@@ -122,7 +127,12 @@ object LiveSyncStatusRegistry {
                 old.isNetworkOnline == new.isNetworkOnline &&
                 old.productsListenerActive == new.productsListenerActive &&
                 old.ordersListenerActive == new.ordersListenerActive &&
-                old.retailersListenerActive == new.retailersListenerActive
+                old.retailersListenerActive == new.retailersListenerActive &&
+                old.productsListenerError == new.productsListenerError &&
+                old.ordersListenerError == new.ordersListenerError &&
+                old.retailersListenerError == new.retailersListenerError &&
+                old.lastErrorCode == new.lastErrorCode &&
+                old.lastFailedCollection == new.lastFailedCollection
         }
 
     private val _scopeConfig = MutableStateFlow(LiveSyncScopeConfig())

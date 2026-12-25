@@ -258,10 +258,18 @@ class FirestoreSyncManager(private val context: Context) {
         CloudSyncTelemetryStore.markServerWrite()
     }
 
-    internal fun markListenerError(message: String?, errorCode: String? = null) {
+    internal fun markListenerError(
+        message: String?,
+        errorCode: String? = null,
+        collectionName: String? = null
+    ) {
+        val resolvedCode = errorCode ?: extractErrorCodeFromMessage(message)
+        val colPrefix = collectionName?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+        val formattedMsg = "${colPrefix}${message.orEmpty().ifBlank { "Listener error" }}"
+        Log.e("VJ_SYNC", "Firestore listener error $colPrefix(code=${resolvedCode ?: "UNKNOWN"}): ${message.orEmpty()}")
         CloudSyncTelemetryStore.markListenerError(
-            message = message,
-            errorCode = errorCode ?: extractErrorCodeFromMessage(message)
+            message = formattedMsg,
+            errorCode = resolvedCode
         )
     }
 
