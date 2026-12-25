@@ -95,9 +95,17 @@ fun StaffProfileScreen(
     val isCloudSignInInProgress by viewModel.isCloudSignInInProgress.collectAsStateWithLifecycle()
     val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val firebaseAuthRoleState by viewModel.firebaseAuthRoleState.collectAsStateWithLifecycle()
+    val isCloudEmailVerifiedForSync by viewModel.isCloudEmailVerifiedForSync.collectAsStateWithLifecycle()
     val selfAccessRequest by viewModel.selfAccessRequest.collectAsStateWithLifecycle()
+    val restoreStatus by viewModel.restoreStatus.collectAsStateWithLifecycle()
+    val isRestoringFromCloud by viewModel.isRestoringFromCloud.collectAsStateWithLifecycle()
+    val showFreshInstallRestorePrompt by viewModel.showFreshInstallRestorePrompt.collectAsStateWithLifecycle()
+    val unsyncedPendingCount by viewModel.unsyncedPendingCount.collectAsStateWithLifecycle()
+    val otherStaffUnsyncedCount by viewModel.otherStaffUnsyncedCount.collectAsStateWithLifecycle()
+    val selectedRestoreDateRange by viewModel.selectedRestoreDateRange.collectAsStateWithLifecycle()
 
     var showSwitchPinDialog by remember { mutableStateOf(false) }
+    var showLogoutUnsyncedDialog by remember { mutableStateOf(false) }
     var switchPinInput by remember { mutableStateOf("") }
     var switchPinError by remember { mutableStateOf<String?>(null) }
     var requestRoleInput by remember { mutableStateOf("STAFF") }
@@ -183,6 +191,87 @@ fun StaffProfileScreen(
                             color = PureWhite.copy(alpha = 0.9f)
                         )
                     }
+                }
+            }
+        }
+
+        // Editable My Details Card
+        item {
+            val profileDetailsVersion by viewModel.profileDetailsVersion.collectAsStateWithLifecycle()
+            val savedDetails = remember(currentUser.id, profileDetailsVersion) {
+                viewModel.getLocalProfileDetails(currentUser)
+            }
+            var fullNameInput by remember(currentUser.id, savedDetails.displayName) { mutableStateOf(savedDetails.displayName) }
+            var phoneInput by remember(currentUser.id, savedDetails.phone) { mutableStateOf(savedDetails.phone) }
+            var emergencyInput by remember(currentUser.id, savedDetails.emergencyContact) { mutableStateOf(savedDetails.emergencyContact) }
+            var addressNoteInput by remember(currentUser.id, savedDetails.addressNote) { mutableStateOf(savedDetails.addressNote) }
+
+            AppleCard(modifier = Modifier.fillMaxWidth().testTag("staff_my_details_card")) {
+                Text(
+                    text = "My Details",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = fullNameInput,
+                    onValueChange = { fullNameInput = it },
+                    label = { Text("Full Name / Display Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { phoneInput = it },
+                    label = { Text("Phone Number") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = emergencyInput,
+                    onValueChange = { emergencyInput = it },
+                    label = { Text("Alternate / Emergency Contact") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = addressNoteInput,
+                    onValueChange = { addressNoteInput = it },
+                    label = { Text("Address / Note") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Route: ${currentUser.route} • Role: ${currentUser.role.name} • ${if (currentUser.isActive) "Active" else "Blocked"}",
+                    fontSize = 11.5.sp,
+                    color = SecondaryMuted
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        viewModel.updateProfileDetails(
+                            displayName = fullNameInput,
+                            phone = phoneInput,
+                            emergencyContact = emergencyInput,
+                            addressNote = addressNoteInput
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("Save My Details", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
         }
@@ -325,6 +414,199 @@ fun StaffProfileScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Data Backup & Restore (Employee Route-Scoped)
+        item {
+            val isVerifiedEmployeeCloud = isFirebaseCloudSignedIn && isCloudEmailVerifiedForSync
+            val restoreDateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+
+            AppleCard(modifier = Modifier.fillMaxWidth().testTag("staff_data_backup_restore_card")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppleIconBadge(icon = Icons.Outlined.Shield, badgeSize = 34.dp, iconSize = 18.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Data Backup & Restore",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val statusText = when {
+                            isRestoringFromCloud -> "Restoring route data from cloud..."
+                            restoreStatus.lastRestoredAtMs > 0L ->
+                                "${restoreStatus.summaryText} (${restoreDateFmt.format(Date(restoreStatus.lastRestoredAtMs))})"
+                            else -> "Not restored yet"
+                        }
+                        Text(
+                            text = statusText,
+                            fontSize = 12.sp,
+                            color = if (restoreStatus.lastRestoredAtMs > 0L) ForestGreen else SecondaryMuted
+                        )
+                    }
+                }
+
+                if (showFreshInstallRestorePrompt && isVerifiedEmployeeCloud) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = SoftSage.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Previous cloud data found — Restore your shops, numbers & history now?",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { viewModel.restoreRoleScopedDataNow() },
+                                    enabled = !isRestoringFromCloud,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                ) {
+                                    Text("Restore Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.dismissFreshInstallRestorePrompt() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                ) {
+                                    Text("Dismiss", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (restoreStatus.failedCollections.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Partial warning: ${restoreStatus.failedCollections.joinToString(", ")}",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (unsyncedPendingCount > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = com.example.ui.theme.AlertAmberBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, com.example.ui.theme.AlertAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().testTag("staff_unsynced_warning_banner")
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "$unsyncedPendingCount unsynced bills/records pending — upload before logging out or uninstalling.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PrimaryInk
+                            )
+                            if (otherStaffUnsyncedCount > 0) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "$otherStaffUnsyncedCount pending offline records belong to another employee on this shared van phone and are preserved safely.",
+                                    fontSize = 11.sp,
+                                    color = SecondaryMuted
+                                )
+                            }
+                        }
+                    }
+                } else if (otherStaffUnsyncedCount > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "$otherStaffUnsyncedCount offline records from another employee are preserved safely in local storage.",
+                        fontSize = 11.sp,
+                        color = SecondaryMuted
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "History Restore Range",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.example.data.firestore.RestoreDateRange.entries.forEach { range ->
+                        val selected = selectedRestoreDateRange == range
+                        OutlinedButton(
+                            onClick = { viewModel.setRestoreDateRange(range) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) ForestGreen else HairlineBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) SoftSage.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                contentColor = if (selected) ForestGreen else MaterialTheme.colorScheme.onSurface
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = range.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (selectedRestoreDateRange == com.example.data.firestore.RestoreDateRange.ALL_TIME) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Note: All Time uses more daily Firestore reads on Spark plan.",
+                        fontSize = 11.sp,
+                        color = SecondaryMuted
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.restoreRoleScopedDataNow() },
+                        enabled = isVerifiedEmployeeCloud && !isRestoringFromCloud,
+                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                    ) {
+                        Text(
+                            text = if (isRestoringFromCloud) "Restoring..." else "Restore My Route Data",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.backupPendingDataNow() },
+                        enabled = isVerifiedEmployeeCloud && !isRestoringFromCloud,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                    ) {
+                        Text("Backup / Push Unsynced Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (!isVerifiedEmployeeCloud) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Connect your assigned Google account above to restore your route data.",
+                        fontSize = 11.5.sp,
+                        color = SecondaryMuted
+                    )
                 }
             }
         }
@@ -592,8 +874,12 @@ fun StaffProfileScreen(
             ApplePrimaryButton(
                 text = "Log Out of Staff Session",
                 onClick = {
-                    viewModel.logout()
-                    onLogout()
+                    if (unsyncedPendingCount > 0) {
+                        showLogoutUnsyncedDialog = true
+                    } else {
+                        viewModel.logout()
+                        onLogout()
+                    }
                 },
                 containerColor = LightCrimsonError,
                 leadingIcon = Icons.AutoMirrored.Outlined.ExitToApp,
@@ -602,6 +888,51 @@ fun StaffProfileScreen(
                     .testTag("staff_logout_btn")
             )
         }
+    }
+
+    if (showLogoutUnsyncedDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLogoutUnsyncedDialog = false },
+            containerColor = PureWhite,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("Unsynced Bills Pending", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PrimaryInk)
+            },
+            text = {
+                Text(
+                    text = "You have $unsyncedPendingCount unsynced bills/records. Upload them before logging out or uninstalling.\n\nIf you still log out now, your local offline bills will NOT be wiped.",
+                    fontSize = 13.sp,
+                    color = SecondaryMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutUnsyncedDialog = false
+                        viewModel.backupPendingDataNow()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite)
+                ) {
+                    Text("Upload Now", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showLogoutUnsyncedDialog = false
+                            viewModel.logout()
+                            onLogout()
+                        }
+                    ) {
+                        Text("Log Out Anyway", color = LightCrimsonError)
+                    }
+                    androidx.compose.material3.TextButton(onClick = { showLogoutUnsyncedDialog = false }) {
+                        Text("Cancel", color = SecondaryMuted)
+                    }
+                }
+            }
+        )
     }
 
     val universalPayload = activeUniversalReportPayload

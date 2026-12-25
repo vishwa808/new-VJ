@@ -111,6 +111,21 @@ data class AccessRequestRecord(
     val reviewedAtLong: Long = 0L
 )
 
+data class AdminSessionRecord(
+    val sessionId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val androidVersion: String,
+    val appVersion: String,
+    val role: String,
+    val adminEmail: String,
+    val status: String = "ACTIVE",
+    val loginAtLong: Long = 0L,
+    val lastSeenAtLong: Long = 0L,
+    val revokedBy: String = "",
+    val revokedAtLong: Long = 0L
+)
+
 data class CloudServerProbeResult(
     val readOk: Boolean,
     val writeOk: Boolean,
@@ -217,6 +232,8 @@ class FirestoreSyncManager(private val context: Context) {
     private var adminUsersListenerReg: ListenerRegistration? = null
     private var selfAccessRequestListenerReg: ListenerRegistration? = null
     private var adminPendingAccessRequestsListenerReg: ListenerRegistration? = null
+    private var ownAdminSessionListenerReg: ListenerRegistration? = null
+    private var activeAdminSessionsListenerReg: ListenerRegistration? = null
 
     @Volatile var repoOrdersSnapshotActive: Boolean = false
     @Volatile var repoProductsSnapshotActive: Boolean = false
@@ -241,10 +258,18 @@ class FirestoreSyncManager(private val context: Context) {
         CloudSyncTelemetryStore.markServerWrite()
     }
 
-    internal fun markListenerError(message: String?, errorCode: String? = null) {
+    internal fun markListenerError(
+        message: String?,
+        errorCode: String? = null,
+        collectionName: String? = null
+    ) {
+        val resolvedCode = errorCode ?: extractErrorCodeFromMessage(message)
+        val colPrefix = collectionName?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+        val formattedMsg = "${colPrefix}${message.orEmpty().ifBlank { "Listener error" }}"
+        Log.e("VJ_SYNC", "Firestore listener error $colPrefix(code=${resolvedCode ?: "UNKNOWN"}): ${message.orEmpty()}")
         CloudSyncTelemetryStore.markListenerError(
-            message = message,
-            errorCode = errorCode ?: extractErrorCodeFromMessage(message)
+            message = formattedMsg,
+            errorCode = resolvedCode
         )
     }
 
@@ -723,7 +748,8 @@ class FirestoreSyncManager(private val context: Context) {
                                             sellingPrice = sellingPrice,
                                             purchaseCost = purchaseCost ?: 0.0,
                                             stockQty = (stockQty ?: 0).coerceAtLeast(0),
-                                            updatedAt = updatedAt
+                                            updatedAt = updatedAt,
+                                            isArchived = doc.getBoolean("isArchived") ?: false
                                         )
                                         onProductFullSynced(syncedEntity)
                                     } else {
@@ -1546,6 +1572,14 @@ class FirestoreSyncManager(private val context: Context) {
         adminUsersListenerReg = null
         adminPendingAccessRequestsListenerReg?.remove()
         adminPendingAccessRequestsListenerReg = null
+        stopAdminSessionListeners()
+    }
+
+    fun stopAdminSessionListeners() {
+        ownAdminSessionListenerReg?.remove()
+        ownAdminSessionListenerReg = null
+        activeAdminSessionsListenerReg?.remove()
+        activeAdminSessionsListenerReg = null
     }
 
     fun stopSelfAccessRequestListener() {
@@ -2281,6 +2315,189 @@ class FirestoreSyncManager(private val context: Context) {
         return syncStaffProfileAndEmailToFirestore(
             user.copy(deviceId = "UNBOUND")
         )
+    }
+
+    suspend fun upsertAdminSession(session: AdminSessionRecord): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val cleanSessionId = session.sessionId.trim().take(128)
+        val cleanEmail = session.adminEmail.trim().lowercase().take(128)
+        if (cleanSessionId.isBlank() || cleanEmail.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Session ID and Admin email are required."))
+        }
+        val now = System.currentTimeMillis()
+        try {
+            val payload = mapOf(
+                "sessionId" to cleanSessionId,
+                "deviceId" to session.deviceId.trim().take(128),
+                "deviceName" to session.deviceName.trim().ifBlank { "Android Device" }.take(120),
+                "androidVersion" to session.androidVersion.trim().take(32),
+                "appVersion" to session.appVersion.trim().take(32),
+                "role" to if (session.role.uppercase() == "ADMIN") "ADMIN" else "CO_ADMIN",
+                "adminEmail" to cleanEmail,
+                "status" to "ACTIVE",
+                "loginAt" to FieldValue.serverTimestamp(),
+                "loginAtLong" to if (session.loginAtLong > 0L) session.loginAtLong else now,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "lastSeenAtLong" to now,
+                "ownerUid" to uid
+            )
+            db.collection("admin_sessions").document(cleanSessionId).set(payload).await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "admin_sessions/$cleanSessionId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeAdminSession(
+        sessionId: String,
+        revokedBy: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        val cleanSessionId = sessionId.trim().take(128)
+        if (cleanSessionId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid sessionId."))
+        }
+        val now = System.currentTimeMillis()
+        try {
+            val updates = mapOf(
+                "status" to "REVOKED",
+                "revokedBy" to revokedBy.trim().lowercase().take(128),
+                "revokedAt" to FieldValue.serverTimestamp(),
+                "revokedAtLong" to now,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "lastSeenAtLong" to now
+            )
+            db.collection("admin_sessions").document(cleanSessionId)
+                .set(updates, SetOptions.merge())
+                .await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "admin_sessions/$cleanSessionId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun signOutAllOtherAdminSessions(
+        currentSessionId: String,
+        revokedBy: String,
+        sessionsToRevoke: List<AdminSessionRecord>
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        val targets = sessionsToRevoke.filter { it.sessionId != currentSessionId && it.status == "ACTIVE" }
+        if (targets.isEmpty()) return@withContext Result.success(0)
+        val now = System.currentTimeMillis()
+        try {
+            val batch = db.batch()
+            targets.forEach { s ->
+                val updates = mapOf(
+                    "status" to "REVOKED",
+                    "revokedBy" to revokedBy.trim().lowercase().take(128),
+                    "revokedAt" to FieldValue.serverTimestamp(),
+                    "revokedAtLong" to now,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "lastSeenAtLong" to now
+                )
+                batch.set(db.collection("admin_sessions").document(s.sessionId), updates, SetOptions.merge())
+            }
+            batch.commit().await()
+            markServerWrite()
+            Result.success(targets.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "admin_sessions")
+            Result.failure(e)
+        }
+    }
+
+    fun observeOwnAdminSession(
+        sessionId: String,
+        onRevoked: () -> Unit
+    ) {
+        ownAdminSessionListenerReg?.remove()
+        ownAdminSessionListenerReg = null
+        val cleanSessionId = sessionId.trim()
+        if (!hasVerifiedAuth() || cleanSessionId.isBlank()) return
+        try {
+            ownAdminSessionListenerReg = db.collection("admin_sessions")
+                .document(cleanSessionId)
+                .addSnapshotListener { doc, error ->
+                    if (error != null) {
+                        if (error.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                            onRevoked()
+                        }
+                        return@addSnapshotListener
+                    }
+                    if (doc != null && doc.exists()) {
+                        val status = doc.getString("status").orEmpty().uppercase()
+                        if (status == "REVOKED") {
+                            onRevoked()
+                        }
+                    }
+                }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed observing own admin session $cleanSessionId: ${e.message}")
+        }
+    }
+
+    fun observeActiveAdminSessions(
+        isPrimaryAdmin: Boolean,
+        currentEmail: String,
+        onSessions: (List<AdminSessionRecord>) -> Unit
+    ) {
+        activeAdminSessionsListenerReg?.remove()
+        activeAdminSessionsListenerReg = null
+        val cleanEmail = currentEmail.trim().lowercase()
+        if (!hasVerifiedAuth() || cleanEmail.isBlank()) return
+        try {
+            val baseQuery = if (isPrimaryAdmin) {
+                db.collection("admin_sessions").whereEqualTo("status", "ACTIVE")
+            } else {
+                db.collection("admin_sessions")
+                    .whereEqualTo("adminEmail", cleanEmail)
+                    .whereEqualTo("status", "ACTIVE")
+            }
+            activeAdminSessionsListenerReg = baseQuery.addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    Log.w(tag, "Active admin_sessions listener error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                if (snapshots == null) return@addSnapshotListener
+                val parsed = snapshots.documents.mapNotNull { doc ->
+                    val sid = doc.getString("sessionId") ?: doc.id
+                    if (sid.isBlank()) return@mapNotNull null
+                    AdminSessionRecord(
+                        sessionId = sid,
+                        deviceId = doc.getString("deviceId").orEmpty(),
+                        deviceName = doc.getString("deviceName").orEmpty(),
+                        androidVersion = doc.getString("androidVersion").orEmpty(),
+                        appVersion = doc.getString("appVersion").orEmpty(),
+                        role = doc.getString("role").orEmpty().ifBlank { "CO_ADMIN" },
+                        adminEmail = doc.getString("adminEmail").orEmpty().trim().lowercase(),
+                        status = doc.getString("status").orEmpty().ifBlank { "ACTIVE" },
+                        loginAtLong = doc.getLong("loginAtLong") ?: 0L,
+                        lastSeenAtLong = doc.getLong("lastSeenAtLong") ?: 0L,
+                        revokedBy = doc.getString("revokedBy").orEmpty(),
+                        revokedAtLong = doc.getLong("revokedAtLong") ?: 0L
+                    )
+                }.sortedByDescending { it.loginAtLong }
+                onSessions(parsed)
+            }
+        } catch (e: Exception) {
+            Log.e(tag, "Failed observing active admin_sessions: ${e.message}")
+        }
     }
 
     /**
@@ -4541,4 +4758,280 @@ class FirestoreSyncManager(private val context: Context) {
 
     suspend fun deleteCustomerOrderInFirestore(orderId: Long): Result<Unit> =
         deleteCustomerOrderInFirestore("CO-$orderId")
+
+    suspend fun fetchAppVersionPolicyFromServer(): Result<AppVersionPolicy?> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        try {
+            val doc = db.collection("agency_config")
+                .document("app_version_policy")
+                .get(com.google.firebase.firestore.Source.SERVER)
+                .await()
+            if (!doc.exists()) return@withContext Result.success(null)
+            val minVer = (doc.get("minSupportedVersionCode") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+            val latestVer = (doc.get("latestVersionCode") as? Number)?.toInt()?.coerceAtLeast(minVer) ?: minVer
+            val message = doc.getString("updateMessage").orEmpty().ifBlank {
+                "A newer version of VJ Agency is required to continue."
+            }
+            val url = doc.getString("updateUrl").orEmpty().trim()
+            Result.success(
+                AppVersionPolicy(
+                    minSupportedVersionCode = minVer,
+                    latestVersionCode = latestVer,
+                    updateMessage = message,
+                    updateUrl = if (url.startsWith("https://")) url else ""
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAppVersionPolicy(policy: AppVersionPolicy): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val safeUrl = policy.updateUrl.trim().take(512)
+        if (safeUrl.isNotEmpty() && !safeUrl.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("Update URL must start with https://"))
+        }
+        val minVer = policy.minSupportedVersionCode.coerceIn(1, 1_000_000)
+        val latestVer = policy.latestVersionCode.coerceIn(minVer, 1_000_000)
+        val now = System.currentTimeMillis()
+        try {
+            val payload = mapOf(
+                "configId" to "app_version_policy",
+                "spreadsheetId" to "1vj_agency_app_version_policy",
+                "spreadsheetTitle" to "VJ Agency App Version Policy",
+                "spreadsheetUrl" to "https://gen-lang-client-0123639539.firebaseapp.com",
+                "minSupportedVersionCode" to minVer,
+                "latestVersionCode" to latestVer,
+                "updateMessage" to policy.updateMessage.trim().take(300),
+                "updateUrl" to safeUrl,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to now,
+                "ownerUid" to uid
+            )
+            db.collection("agency_config")
+                .document("app_version_policy")
+                .set(payload)
+                .await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "agency_config/app_version_policy")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setProductArchivedInFirestore(product: ProductEntity, isArchived: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val path = "products/${product.id}"
+        try {
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "productId" to product.id.take(128),
+                "name" to product.name.trim().take(200),
+                "sku" to product.sku.trim().take(80),
+                "category" to product.category.trim().take(80),
+                "packSize" to product.displayPackSize.take(60),
+                "trayCount" to product.safeTrayCount,
+                "unit" to product.unit.trim().take(80),
+                "sellingPrice" to product.sellingPrice.coerceAtLeast(0.0),
+                "mrp" to product.mrp.coerceAtLeast(0.0),
+                "purchaseCost" to product.purchaseCost.coerceAtLeast(0.0),
+                "stockQty" to product.stockQty.coerceAtLeast(0),
+                "isArchived" to isArchived,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMillis" to now,
+                "ownerUid" to uid
+            )
+            db.collection("products").document(product.id).set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setShopArchivedStatusInFirestore(shop: ShopEntity, newStatus: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val path = "shops/${shop.id}"
+        try {
+            val payload = mapOf(
+                "shopId" to shop.id.take(128),
+                "name" to shop.name.trim().take(200),
+                "ownerName" to shop.ownerName.trim().take(120),
+                "phone" to shop.phone.trim().take(32),
+                "address" to shop.address.trim().take(400),
+                "route" to shop.route.trim().take(160),
+                "creditLimit" to shop.creditLimit.coerceAtLeast(0.0),
+                "status" to newStatus.trim().take(40),
+                "registeredByStaffId" to shop.registeredByStaffId.trim().take(128),
+                "registeredByStaffName" to shop.registeredByStaffName.trim().take(120),
+                "createdAtLong" to shop.createdAt,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "ownerUid" to uid
+            )
+            db.collection("shops").document(shop.id).set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logCriticalActivity(
+        action: String,
+        targetType: String,
+        targetId: String,
+        summary: String,
+        actorEmail: String,
+        actorRole: String,
+        deviceId: String,
+        deviceName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        val cleanEmail = actorEmail.trim().lowercase()
+        if (cleanEmail.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Actor email required."))
+        }
+        val logId = "ACT-${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString().take(6)}"
+        val now = System.currentTimeMillis()
+        val payload = ActivityLogPayloadBuilder.buildPayload(
+            logId = logId,
+            action = action,
+            targetType = targetType,
+            targetId = targetId,
+            summary = summary,
+            actorEmail = cleanEmail,
+            actorRole = actorRole,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            createdAtLong = now,
+            ownerUid = uid,
+            serverTimestampValue = FieldValue.serverTimestamp()
+        )
+        try {
+            db.collection("activity_logs").document(logId).set(payload).await()
+            markServerWrite()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("FirestoreSyncManager", "Best-effort activity_log failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchLatestActivityLogs(limit: Long = 50L): Result<List<ActivityLogRecord>> = withContext(Dispatchers.IO) {
+        if (!hasVerifiedAuth()) {
+            return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        }
+        try {
+            val snap = db.collection("activity_logs")
+                .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(limit)
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                val action = doc.getString("action").orEmpty()
+                if (action.isBlank()) return@mapNotNull null
+                ActivityLogRecord(
+                    logId = doc.getString("logId") ?: doc.id,
+                    action = action,
+                    targetType = doc.getString("targetType").orEmpty(),
+                    targetId = doc.getString("targetId").orEmpty(),
+                    summary = doc.getString("summary").orEmpty(),
+                    actorEmail = doc.getString("actorEmail").orEmpty(),
+                    actorRole = doc.getString("actorRole").orEmpty(),
+                    deviceName = doc.getString("deviceName").orEmpty(),
+                    createdAtLong = doc.getLong("createdAtLong")
+                        ?: doc.getTimestamp("createdAt")?.toDate()?.time
+                        ?: 0L
+                )
+            }
+            Result.success(list)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val ffe = e as? com.google.firebase.firestore.FirebaseFirestoreException
+            if (ffe?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                Result.failure(IllegalStateException("Missing Firestore index for activity_logs — create in Firebase Console", e))
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+}
+
+data class AppVersionPolicy(
+    val minSupportedVersionCode: Int = 1,
+    val latestVersionCode: Int = 1,
+    val updateMessage: String = "",
+    val updateUrl: String = ""
+)
+
+data class ActivityLogRecord(
+    val logId: String,
+    val action: String,
+    val targetType: String,
+    val targetId: String,
+    val summary: String,
+    val actorEmail: String,
+    val actorRole: String,
+    val deviceName: String,
+    val createdAtLong: Long
+)
+
+object ActivityLogPayloadBuilder {
+    private val SENSITIVE_PATTERN = Regex("(?i)(pin|password|secret|token)\\s*[:=]\\s*\\S+")
+
+    fun sanitizeSummary(raw: String): String {
+        return raw.replace(SENSITIVE_PATTERN, "[REDACTED]")
+            .trim()
+            .take(240)
+            .ifBlank { "Critical action recorded" }
+    }
+
+    fun buildPayload(
+        logId: String,
+        action: String,
+        targetType: String,
+        targetId: String,
+        summary: String,
+        actorEmail: String,
+        actorRole: String,
+        deviceId: String,
+        deviceName: String,
+        createdAtLong: Long,
+        ownerUid: String,
+        serverTimestampValue: Any
+    ): Map<String, Any> = mapOf(
+        "logId" to logId.trim().take(128),
+        "action" to action.trim().take(64),
+        "targetType" to targetType.trim().take(64),
+        "targetId" to targetId.trim().take(128),
+        "summary" to sanitizeSummary(summary),
+        "actorEmail" to actorEmail.trim().lowercase(),
+        "actorRole" to if (actorRole.uppercase() == "ADMIN") "ADMIN" else "CO_ADMIN",
+        "deviceId" to deviceId.trim().take(128),
+        "deviceName" to deviceName.trim().take(120),
+        "createdAt" to serverTimestampValue,
+        "createdAtLong" to createdAtLong,
+        "ownerUid" to ownerUid.trim()
+    )
 }

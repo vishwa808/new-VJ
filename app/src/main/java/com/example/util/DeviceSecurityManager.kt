@@ -35,7 +35,17 @@ object DeviceSecurityManager {
     private const val PREF_TERMINAL_NAME = "terminal_display_name"
     private const val PREF_IS_LOCKED = "is_terminal_locked"
     private const val PREF_FAILED_ATTEMPTS = "failed_pin_attempts"
+    private const val PREF_LOCKOUT_UNTIL_MS = "pin_lockout_until_epoch_ms"
     private const val PREF_LAST_ACTIVE = "last_interaction_timestamp"
+    const val MAX_FAILED_PIN_ATTEMPTS = 5
+    const val PIN_LOCKOUT_DURATION_MS = 60_000L
+
+    data class PinLockoutState(
+        val failedAttempts: Int,
+        val isLockedOut: Boolean,
+        val remainingSeconds: Int,
+        val lockoutUntilEpochMs: Long
+    )
 
     // Recognized authorized hardware terminals
     val AUTHORIZED_TERMINALS = mapOf(
@@ -262,42 +272,122 @@ object DeviceSecurityManager {
     }
 
     /**
-     * Checks if PIN matches. On 5 consecutive failures, sets lockout.
+     * Evaluates remaining lockout milliseconds, clamped to [0, PIN_LOCKOUT_DURATION_MS]
+     * to guard against device clock rollbacks.
      */
-    fun verifyPinWithLockoutCheck(context: Context, enteredPin: String, expectedPin: String): Boolean {
+    fun evaluateLockoutRemainingMs(
+        lockoutUntilEpochMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (lockoutUntilEpochMs <= 0L) return 0L
+        val raw = lockoutUntilEpochMs - nowMs
+        if (raw <= 0L) return 0L
+        return raw.coerceAtMost(PIN_LOCKOUT_DURATION_MS)
+    }
+
+    fun getPinLockoutState(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): PinLockoutState {
         val prefs = getPrefs(context)
-        val isLocked = prefs.getBoolean(PREF_IS_LOCKED, false)
-        if (isLocked) return false
-
-        val matches = verifyPinAgainstStored(enteredPin, expectedPin).matched
-
-        if (matches) {
+        val lockoutUntil = prefs.getLong(PREF_LOCKOUT_UNTIL_MS, 0L)
+        val remainingMs = evaluateLockoutRemainingMs(lockoutUntil, nowMs)
+        if (lockoutUntil > 0L && remainingMs <= 0L) {
+            // Cooldown expired cleanly — clear lockout flag & reset attempts for next window
             prefs.edit()
+                .putLong(PREF_LOCKOUT_UNTIL_MS, 0L)
+                .putBoolean(PREF_IS_LOCKED, false)
                 .putInt(PREF_FAILED_ATTEMPTS, 0)
-                .putLong(PREF_LAST_ACTIVE, System.currentTimeMillis())
                 .apply()
-            return true
+            return PinLockoutState(
+                failedAttempts = 0,
+                isLockedOut = false,
+                remainingSeconds = 0,
+                lockoutUntilEpochMs = 0L
+            )
+        }
+        // If clock was rolled back far into the past, clamp stored lockoutUntilEpochMs
+        if (lockoutUntil - nowMs > PIN_LOCKOUT_DURATION_MS) {
+            val clampedUntil = nowMs + PIN_LOCKOUT_DURATION_MS
+            prefs.edit().putLong(PREF_LOCKOUT_UNTIL_MS, clampedUntil).apply()
+        }
+        val attempts = prefs.getInt(PREF_FAILED_ATTEMPTS, 0)
+        val remainingSec = if (remainingMs > 0L) ((remainingMs + 999L) / 1000L).toInt() else 0
+        return PinLockoutState(
+            failedAttempts = attempts,
+            isLockedOut = remainingSec > 0,
+            remainingSeconds = remainingSec,
+            lockoutUntilEpochMs = if (remainingSec > 0) (nowMs + remainingMs) else 0L
+        )
+    }
+
+    fun recordFailedPinAttempt(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): PinLockoutState {
+        val currentState = getPinLockoutState(context, nowMs)
+        if (currentState.isLockedOut) return currentState
+
+        val prefs = getPrefs(context)
+        val nextAttempts = currentState.failedAttempts + 1
+        return if (nextAttempts >= MAX_FAILED_PIN_ATTEMPTS) {
+            val until = nowMs + PIN_LOCKOUT_DURATION_MS
+            prefs.edit()
+                .putInt(PREF_FAILED_ATTEMPTS, nextAttempts)
+                .putLong(PREF_LOCKOUT_UNTIL_MS, until)
+                .putBoolean(PREF_IS_LOCKED, true)
+                .apply()
+            PinLockoutState(
+                failedAttempts = nextAttempts,
+                isLockedOut = true,
+                remainingSeconds = (PIN_LOCKOUT_DURATION_MS / 1000L).toInt(),
+                lockoutUntilEpochMs = until
+            )
         } else {
-            val failed = prefs.getInt(PREF_FAILED_ATTEMPTS, 0) + 1
-            val editor = prefs.edit().putInt(PREF_FAILED_ATTEMPTS, failed)
-            if (failed >= 5) {
-                editor.putBoolean(PREF_IS_LOCKED, true)
-            }
-            editor.apply()
-            return false
+            prefs.edit()
+                .putInt(PREF_FAILED_ATTEMPTS, nextAttempts)
+                .apply()
+            PinLockoutState(
+                failedAttempts = nextAttempts,
+                isLockedOut = false,
+                remainingSeconds = 0,
+                lockoutUntilEpochMs = 0L
+            )
         }
     }
 
-    fun unlockTerminalByAdmin(context: Context) {
+    fun resetPinLockout(context: Context) {
         getPrefs(context).edit()
-            .putBoolean(PREF_IS_LOCKED, false)
             .putInt(PREF_FAILED_ATTEMPTS, 0)
+            .putLong(PREF_LOCKOUT_UNTIL_MS, 0L)
+            .putBoolean(PREF_IS_LOCKED, false)
             .putLong(PREF_LAST_ACTIVE, System.currentTimeMillis())
             .apply()
     }
 
+    /**
+     * Checks if PIN matches. Enforces a 60-second cooldown after 5 consecutive failures.
+     */
+    fun verifyPinWithLockoutCheck(context: Context, enteredPin: String, expectedPin: String): Boolean {
+        val state = getPinLockoutState(context)
+        if (state.isLockedOut) return false
+
+        val matches = verifyPinAgainstStored(enteredPin, expectedPin).matched
+        return if (matches) {
+            resetPinLockout(context)
+            true
+        } else {
+            recordFailedPinAttempt(context)
+            false
+        }
+    }
+
+    fun unlockTerminalByAdmin(context: Context) {
+        resetPinLockout(context)
+    }
+
     fun isTerminalLocked(context: Context): Boolean {
-        return getPrefs(context).getBoolean(PREF_IS_LOCKED, false)
+        return getPinLockoutState(context).isLockedOut
     }
 
     /**

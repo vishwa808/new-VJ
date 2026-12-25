@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.firestore.CloudDiagnosticState
+import com.example.data.firestore.CloudSyncHealthSnapshot
 import com.example.data.service.CloudHeartbeatSnapshot
 import com.example.data.service.CloudServiceProbeStatus
 import com.example.data.service.LiveSyncHealthStatus
@@ -540,7 +542,8 @@ fun SyncStatusModalSheet(
     onOpenStockAlerts: () -> Unit,
     onOpenFullSyncHealth: () -> Unit,
     onDismiss: () -> Unit,
-    liveSyncState: LiveSyncTelemetryState? = null
+    liveSyncState: LiveSyncTelemetryState? = null,
+    cloudSyncHealth: CloudSyncHealthSnapshot? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -558,22 +561,48 @@ fun SyncStatusModalSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val isLiveSynced = liveSyncState?.status == LiveSyncHealthStatus.LIVE_SYNCED
+            val isHealthLive = cloudSyncHealth?.diagnosticState == CloudDiagnosticState.LIVE
+            val isServiceLive = liveSyncState?.status == LiveSyncHealthStatus.LIVE_SYNCED &&
+                (cloudSyncHealth == null || (cloudSyncHealth.isGoogleSignedIn && cloudSyncHealth.isEmailVerified && cloudSyncHealth.isRoleAuthorized))
+            val isLiveSynced = isHealthLive || isServiceLive
+            val unifiedLatencyMs = (liveSyncState?.lastPingLatencyMs ?: 0L).takeIf { it > 0L }
+                ?: heartbeatSnapshot?.firebase?.latencyMs?.takeIf { it > 0L }
+            val effectiveStatuses = if (isLiveSynced && statuses.firestore == HeaderNodeStatus.OFFLINE) {
+                statuses.copy(firestore = HeaderNodeStatus.ONLINE)
+            } else {
+                statuses
+            }
+            val effectiveHeartbeat = if (heartbeatSnapshot != null && isLiveSynced &&
+                heartbeatSnapshot.firebase.status != CloudServiceProbeStatus.ONLINE
+            ) {
+                heartbeatSnapshot.copy(
+                    networkOnline = true,
+                    firebase = heartbeatSnapshot.firebase.copy(
+                        status = CloudServiceProbeStatus.ONLINE,
+                        latencyMs = unifiedLatencyMs ?: heartbeatSnapshot.firebase.latencyMs
+                    )
+                )
+            } else {
+                heartbeatSnapshot
+            }
             val pillLabel = when {
+                isLiveSynced -> "LIVE_SYNCED"
+                cloudSyncHealth?.diagnosticState == CloudDiagnosticState.DEGRADED ->
+                    cloudSyncHealth.errorCode?.let { "ERROR ($it)" } ?: "SYNC ISSUE"
+                cloudSyncHealth?.diagnosticState == CloudDiagnosticState.SIGN_IN_REQUIRED ||
+                    cloudSyncHealth?.diagnosticState == CloudDiagnosticState.NOT_AUTHORIZED -> "SYNC PAUSED"
                 liveSyncState?.isForegroundServiceRunning == true -> liveSyncState.statusDisplayLabel
-                else -> statuses.firestore.label
+                else -> effectiveStatuses.firestore.label
             }
             val pillBg = when {
-                liveSyncState?.isForegroundServiceRunning == true ->
-                    if (isLiveSynced) SoftSage else AlertAmberBg
-                statuses.firestore == HeaderNodeStatus.OFFLINE -> CrimsonErrorBg
-                else -> SoftSage
+                isLiveSynced -> SoftSage
+                effectiveStatuses.firestore == HeaderNodeStatus.OFFLINE && liveSyncState?.isForegroundServiceRunning != true -> CrimsonErrorBg
+                else -> AlertAmberBg
             }
             val pillText = when {
-                liveSyncState?.isForegroundServiceRunning == true ->
-                    if (isLiveSynced) ForestGreen else AlertAmber
-                statuses.firestore == HeaderNodeStatus.OFFLINE -> CrimsonError
-                else -> ForestGreen
+                isLiveSynced -> ForestGreen
+                effectiveStatuses.firestore == HeaderNodeStatus.OFFLINE && liveSyncState?.isForegroundServiceRunning != true -> CrimsonError
+                else -> AlertAmber
             }
 
             Row(
@@ -606,8 +635,45 @@ fun SyncStatusModalSheet(
                 )
             }
 
+            val diagCode = liveSyncState?.lastErrorCode?.takeIf { it.isNotBlank() }
+                ?: cloudSyncHealth?.errorCode?.takeIf { it.isNotBlank() }
+            val diagCollection = liveSyncState?.lastFailedCollection?.takeIf { it.isNotBlank() }
+            val diagDetail = liveSyncState?.lastError?.takeIf { it.isNotBlank() }
+                ?: cloudSyncHealth?.lastFailureReason?.takeIf { it.isNotBlank() }
+            if (!isLiveSynced && (diagCode != null || diagDetail != null)) {
+                val colLabel = diagCollection?.let { " on $it" }.orEmpty()
+                val header = if (diagCode != null) "Sync Error: $diagCode$colLabel" else "Sync Issue$colLabel"
+                Surface(
+                    color = CrimsonErrorBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = header,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrimsonError
+                        )
+                        if (!diagDetail.isNullOrBlank()) {
+                            Text(
+                                text = diagDetail,
+                                fontSize = 11.sp,
+                                color = PrimaryInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             if (liveSyncState != null) {
-                LiveSyncHeartbeatStatusCard(liveSyncState = liveSyncState)
+                LiveSyncHeartbeatStatusCard(
+                    liveSyncState = liveSyncState,
+                    fallbackLatencyMs = unifiedLatencyMs ?: 0L
+                )
             }
 
             KeepLiveSyncAlwaysActiveCard()
@@ -618,8 +684,8 @@ fun SyncStatusModalSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 HeaderRedundancyStatusStrip(
-                    statuses = statuses,
-                    heartbeatSnapshot = heartbeatSnapshot,
+                    statuses = effectiveStatuses,
+                    heartbeatSnapshot = effectiveHeartbeat,
                     onBadgeClick = {
                         onDismiss()
                         onOpenFullSyncHealth()
@@ -758,11 +824,24 @@ fun SyncStatusModalSheet(
 @Composable
 fun LiveSyncHeartbeatStatusCard(
     liveSyncState: LiveSyncTelemetryState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackLatencyMs: Long = 0L
 ) {
     val isLive = liveSyncState.status == LiveSyncHealthStatus.LIVE_SYNCED
     val accentColor = if (isLive) ForestGreen else AlertAmber
     val containerColor = if (isLive) SoftSage else AlertAmberBg
+    val displayLatencyMs = liveSyncState.lastPingLatencyMs.takeIf { it > 0L }
+        ?: fallbackLatencyMs.takeIf { it > 0L }
+    val latencyLabel = when {
+        displayLatencyMs != null -> "${displayLatencyMs}ms"
+        isLive -> "Live"
+        else -> "--"
+    }
+    fun streamLabel(active: Boolean, err: String?): String = when {
+        !err.isNullOrBlank() -> "ERR($err)"
+        active -> "LIVE"
+        else -> "OFF"
+    }
 
     Surface(
         color = WarmOffWhite,
@@ -802,7 +881,7 @@ fun LiveSyncHeartbeatStatusCard(
                             color = PrimaryInk
                         )
                         Text(
-                            text = "15s Heartbeat #${liveSyncState.heartbeatCount} • ${liveSyncState.networkTransport} • ${liveSyncState.lastPingLatencyMs}ms",
+                            text = "15s Heartbeat #${liveSyncState.heartbeatCount} • ${liveSyncState.networkTransport} • $latencyLabel",
                             fontSize = 11.sp,
                             color = SecondaryMuted,
                             maxLines = 1,
@@ -819,7 +898,7 @@ fun LiveSyncHeartbeatStatusCard(
             }
 
             Text(
-                text = "Streams: products (${if (liveSyncState.productsListenerActive) "LIVE" else "OFF"}) • orders (${if (liveSyncState.ordersListenerActive) "LIVE" else "OFF"}) • shops (${if (liveSyncState.retailersListenerActive) "LIVE" else "OFF"})",
+                text = "Streams: products (${streamLabel(liveSyncState.productsListenerActive, liveSyncState.productsListenerError)}) • orders (${streamLabel(liveSyncState.ordersListenerActive, liveSyncState.ordersListenerError)}) • shops (${streamLabel(liveSyncState.retailersListenerActive, liveSyncState.retailersListenerError)})",
                 fontSize = 10.5.sp,
                 color = SecondaryMuted,
                 maxLines = 1,

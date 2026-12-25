@@ -281,18 +281,22 @@ fun AgencyApp(
 
     fun launchGoogleCloudSignIn() {
         viewModel.setCloudSignInInProgress(true)
+        viewModel.setGooglePickerActive(true)
         GoogleSignInHelper.onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
+                viewModel.setGooglePickerActive(false)
                 viewModel.onFirebaseCloudAuthenticated(showFeedback = true)
                 databaseStatusViewModel.refreshConnections()
             },
             onAuthError = { errMsg ->
+                viewModel.setGooglePickerActive(false)
                 viewModel.setCloudSignInInProgress(false)
                 viewModel.showCloudAuthNotice(errMsg, isError = !errMsg.contains("cancelled", ignoreCase = true))
             },
             onAuthCancelled = {
+                viewModel.setGooglePickerActive(false)
                 viewModel.setCloudSignInInProgress(false)
             },
             scope = coroutineScope
@@ -363,30 +367,18 @@ fun AgencyApp(
         }
     }
 
+    var adminBackgroundedAtMs by remember { mutableStateOf(0L) }
+
     LaunchedEffect(Unit) {
         databaseStatusViewModel.refreshConnections()
         CloudHeartbeatPeriodicWorker.schedule(context)
         viewModel.refreshFirebaseCloudAuthState()
-        GoogleSignInHelper.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                viewModel.onFirebaseCloudAuthenticated(showFeedback = false)
-                databaseStatusViewModel.refreshConnections()
-            },
-            onUnauthenticated = {
-                viewModel.refreshFirebaseCloudAuthState()
-            },
-            scope = coroutineScope
-        )
         viewModel.ensureAllCloudServersOnline(reason = "STARTUP", forcePing = true)
         CloudHeartbeatService.triggerImmediateBeat(context, reason = "STARTUP")
         viewModel.checkForAppUpdate()
     }
 
-    // Lifecycle-managed CloudHeartbeatService + Always-Online Foreground Resume Hook:
-    // Starts the periodic background heartbeat Service while app is active, triggers immediate
-    // multi-cloud verification on resume, and hands off cleanly to WorkManager on backgrounding.
+    // Lifecycle-managed CloudHeartbeatService + Always-Online Foreground Resume Hook + PIN-only Admin auto-lock:
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -396,6 +388,18 @@ fun AgencyApp(
                     CloudHeartbeatService.start(context, reason = "APP_START")
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    if (adminBackgroundedAtMs > 0L) {
+                        val bgMs = System.currentTimeMillis() - adminBackgroundedAtMs
+                        adminBackgroundedAtMs = 0L
+                        if (com.example.ui.AdminInactivityLockEvaluator.shouldLockForBackground(
+                                isPinOnlyAdmin = viewModel.isPinOnlyAdminSession(),
+                                isGooglePickerActive = viewModel.isGooglePickerActive.value,
+                                backgroundDurationMs = bgMs
+                            )
+                        ) {
+                            viewModel.lockPinOnlyAdminForInactivity()
+                        }
+                    }
                     databaseStatusViewModel.refreshConnections()
                     LiveSyncForegroundService.start(context, reason = "RESUME")
                     CloudHeartbeatService.triggerImmediateBeat(context, reason = "RESUME")
@@ -404,6 +408,9 @@ fun AgencyApp(
                     viewModel.onOtaHostResume()
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    if (viewModel.isPinOnlyAdminSession() && !viewModel.isGooglePickerActive.value) {
+                        adminBackgroundedAtMs = System.currentTimeMillis()
+                    }
                     // Only stop legacy 45s service; LiveSyncForegroundService stays running 24/7 in background
                     CloudHeartbeatService.stop(context)
                 }
@@ -417,63 +424,48 @@ fun AgencyApp(
         }
     }
 
-    // Propagate background heartbeat & live-sync status into DatabaseStatusViewModel via distinctUntilChanged
-    // without triggering root-level Compose recompositions on every heartbeat tick.
+    // Single unified source of truth propagating Firestore health & latency into DatabaseStatusViewModel
     LaunchedEffect(Unit) {
-        launch {
+        kotlinx.coroutines.flow.combine(
+            viewModel.cloudSyncHealth,
+            viewModel.isFirestoreConnected,
+            viewModel.firestorePingLatency,
+            LiveSyncStatusRegistry.SyncStatusStateFlow,
             CloudHeartbeatRegistry.snapshot
-                .map { snap ->
-                    Triple(
-                        snap.beatCount > 0L,
-                        snap.firebase.status == CloudServiceProbeStatus.ONLINE,
-                        snap.firebase.latencyMs
-                    )
-                }
-                .distinctUntilChanged { old, new -> old.first == new.first && old.second == new.second }
-                .collect { (hasBeat, probeOnline, probeLatency) ->
-                    if (hasBeat) {
-                        val health = viewModel.cloudSyncHealth.value
-                        val fbOnline = health.isGenuineCloudSyncHealthy &&
-                            (probeOnline || viewModel.isFirestoreConnected.value)
-                        val latency = if (health.isGenuineCloudSyncHealthy) {
-                            probeLatency ?: viewModel.firestorePingLatency.value
-                        } else 0L
-                        databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
-                    }
-                }
+        ) { health, isFsConnected, fsLatency, liveState, beatSnap ->
+            val authOk = health.firebaseConfigured &&
+                !health.isPlaceholderConfig &&
+                health.isGoogleSignedIn &&
+                health.isEmailVerified &&
+                health.isRoleAuthorized
+            val serviceLive = liveState.isFirebaseAuthenticated &&
+                liveState.status == LiveSyncHealthStatus.LIVE_SYNCED
+            val heartbeatLive = beatSnap.beatCount > 0L &&
+                beatSnap.firebase.status == CloudServiceProbeStatus.ONLINE
+            val unifiedConnected = authOk && (
+                (health.isGenuineCloudSyncHealthy && isFsConnected) ||
+                    serviceLive ||
+                    heartbeatLive
+                )
+            val unifiedLatency = fsLatency.takeIf { it > 0L }
+                ?: liveState.lastPingLatencyMs.takeIf { it > 0L }
+                ?: beatSnap.firebase.latencyMs?.takeIf { it > 0L }
+                ?: 0L
+            unifiedConnected to unifiedLatency
         }
-        launch {
-            LiveSyncStatusRegistry.distinctUiStatusFlow
-                .map { state ->
-                    (state.isFirebaseAuthenticated && state.status == LiveSyncHealthStatus.LIVE_SYNCED) to
-                        state.isFirebaseAuthenticated
-                }
-                .distinctUntilChanged()
-                .collect { (liveSynced, stateAuth) ->
-                    val health = viewModel.cloudSyncHealth.value
-                    val fbOnline = stateAuth && health.isGenuineCloudSyncHealthy &&
-                        (liveSynced || viewModel.isFirestoreConnected.value)
-                    val latency = if (health.isGenuineCloudSyncHealthy) {
-                        LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
-                            .takeIf { it > 0L } ?: viewModel.firestorePingLatency.value
-                    } else 0L
-                    databaseStatusViewModel.updateFirestoreStatus(fbOnline, latency)
-                }
-        }
+            .distinctUntilChanged()
+            .collect { (connected, latency) ->
+                databaseStatusViewModel.updateFirestoreStatus(
+                    isConnected = connected,
+                    latencyMs = latency
+                )
+            }
     }
 
     // Keep top status bar role-aware: Admin sees direct Workspace state, Delivery Staff sees Admin-Synced bridge
     LaunchedEffect(activeAdminSession, activeStaffSession) {
         val isAdminRole = activeAdminSession != null || activeStaffSession == null
         databaseStatusViewModel.updateSessionRole(isAdmin = isAdminRole)
-    }
-
-    LaunchedEffect(cloudSyncHealth.isGenuineCloudSyncHealthy, isFirestoreConnected, firestorePingLatency) {
-        val genuineHealthy = cloudSyncHealth.isGenuineCloudSyncHealthy && isFirestoreConnected
-        databaseStatusViewModel.updateFirestoreStatus(
-            isConnected = genuineHealthy,
-            latencyMs = if (genuineHealthy) firestorePingLatency else 0L
-        )
     }
 
     LaunchedEffect(googleSheetsState) {
@@ -515,6 +507,26 @@ fun AgencyApp(
     var showAdminProfileDialog by remember { mutableStateOf(false) }
     var dailySalesRouteFilter by rememberSaveable { mutableStateOf("All Lines") }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(activeAdminSession?.id, selectedRoutePath) {
+        if (viewModel.isPinOnlyAdminSession()) {
+            val idleStartMs = System.currentTimeMillis()
+            while (viewModel.isPinOnlyAdminSession()) {
+                kotlinx.coroutines.delay(30_000L)
+                val idleMs = System.currentTimeMillis() - idleStartMs
+                if (com.example.ui.AdminInactivityLockEvaluator.shouldLockForIdle(
+                        isPinOnlyAdmin = viewModel.isPinOnlyAdminSession(),
+                        isGooglePickerActive = viewModel.isGooglePickerActive.value,
+                        idleDurationMs = idleMs
+                    )
+                ) {
+                    viewModel.lockPinOnlyAdminForInactivity()
+                    selectedRoutePath = AppRoute.AdminLogin.path
+                    break
+                }
+            }
+        }
+    }
 
     LaunchedEffect(uiMessage) {
         uiMessage?.let { msg ->
@@ -698,12 +710,105 @@ fun AgencyApp(
             val isInAdminWorkspace = currentRoute.path.startsWith("/admin") ||
                 (lastWorkspaceIsAdmin && !currentRoute.path.startsWith("/staff") && activeAdminSession != null)
 
-            val showCloudBannerAsSignedIn = !cloudSyncHealth.firebaseConfigured ||
-                cloudSyncHealth.isPlaceholderConfig ||
-                !cloudSyncHealth.isGoogleSignInAvailable ||
-                (cloudSyncHealth.isGoogleSignedIn && cloudSyncHealth.isEmailVerified && cloudSyncHealth.isRoleAuthorized)
+            val isCloudEmailVerifiedForSync by viewModel.isCloudEmailVerifiedForSync.collectAsStateWithLifecycle()
+            val dashboardSyncUi = remember(
+                cloudSyncHealth,
+                isCloudEmailVerifiedForSync,
+                isFirestoreConnected
+            ) {
+                com.example.data.firestore.evaluateDashboardSyncUiState(
+                    cloudSyncHealth = cloudSyncHealth,
+                    isCloudEmailVerifiedForSync = isCloudEmailVerifiedForSync,
+                    isFirestoreConnected = isFirestoreConnected
+                )
+            }
+            val showCloudBannerAsSignedIn = !dashboardSyncUi.showSyncPausedBanner
 
-            if (isInAdminWorkspace) {
+            val isForceUpdateRequired by viewModel.isForceUpdateRequired.collectAsStateWithLifecycle()
+            val isPrimaryAdminOutdatedWarning by viewModel.isPrimaryAdminOutdatedWarning.collectAsStateWithLifecycle()
+            val appVersionPolicy by viewModel.appVersionPolicy.collectAsStateWithLifecycle()
+
+            if (isForceUpdateRequired) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        com.example.ui.components.AppleCard(modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp)) {
+                            Text(
+                                text = "Update Required",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp,
+                                color = CrimsonError
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = appVersionPolicy.updateMessage.ifBlank {
+                                    "This version of VJ Agency (v${BuildConfig.VERSION_NAME}) is outdated. Please update to continue."
+                                },
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            if (appVersionPolicy.updateUrl.startsWith("https://")) {
+                                com.example.ui.components.ApplePrimaryButton(
+                                    text = "Download Latest APK",
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                android.content.Intent(
+                                                    android.content.Intent.ACTION_VIEW,
+                                                    android.net.Uri.parse(appVersionPolicy.updateUrl)
+                                                )
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.logout()
+                                    navigateTo(AppRoute.StaffLogin)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Log Out")
+                            }
+                        }
+                    }
+                }
+            } else if (isInAdminWorkspace) {
+                if (isPrimaryAdminOutdatedWarning) {
+                    Surface(
+                        color = AlertAmberBg,
+                        modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Update notice: installed v${BuildConfig.VERSION_CODE} < min v${appVersionPolicy.minSupportedVersionCode}",
+                                fontSize = 11.5.sp,
+                                color = PrimaryInk,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.dismissPrimaryAdminOutdatedWarning() }) {
+                                Text("Dismiss", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
                 AdminMainScaffold(
                     viewModel = viewModel,
                     databaseStatusViewModel = databaseStatusViewModel,
@@ -727,7 +832,7 @@ fun AgencyApp(
                     onSignInGoogle = { launchGoogleCloudSignIn() },
                     onOpenSyncSheet = { showSyncStatusSheet = true },
                     onOpenStockAlerts = { showStockAlertDialog = true },
-                    onOpenAdminProfile = { showAdminProfileDialog = true },
+                    onOpenAdminProfile = { navigateTo(AppRoute.AdminProfile) },
                     themeMode = currentThemeMode,
                     onThemeModeSelected = onThemeModeSelected,
                     onLogoutAdmin = {
@@ -775,6 +880,7 @@ fun AgencyApp(
                     statuses = headerRedundancyStatuses,
                     heartbeatSnapshot = modalHeartbeatSnapshot,
                     liveSyncState = modalLiveSyncTelemetry,
+                    cloudSyncHealth = cloudSyncHealth,
                     pendingSyncCount = pendingSyncCount,
                     isOutboxSyncing = isOutboxSyncingNow,
                     lowStockAlertCount = stockAlertState.totalAlertCount,
@@ -1796,11 +1902,24 @@ private fun AdminMainScaffold(
                                             )
                                         }
                                     }
+                                    AppRoute.AdminProfile -> {
+                                        if (activeAdminSession != null) {
+                                            com.example.ui.screens.AdminProfileScreen(
+                                                viewModel = viewModel,
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) },
+                                                onLogout = onLogoutAdmin,
+                                                onSignInGoogle = onSignInGoogle,
+                                                onDisconnectGoogle = { viewModel.signOutFirebaseAuthSession() },
+                                                onNavigateToStaffManagement = { onNavigate(AppRoute.AdminStaffManagement) }
+                                            )
+                                        }
+                                    }
                                     AppRoute.AdminStaffManagement -> {
                                         if (activeAdminSession != null) {
                                             AdminStaffManagementScreen(
                                                 viewModel = viewModel,
-                                                onBack = { onNavigate(AppRoute.AdminDashboard) }
+                                                onBack = { onNavigate(AppRoute.AdminDashboard) },
+                                                onOpenAdminSessions = { onNavigate(AppRoute.AdminProfile) }
                                             )
                                         }
                                     }

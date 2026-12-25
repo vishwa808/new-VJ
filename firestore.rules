@@ -172,7 +172,7 @@ service cloud.firestore {
       return data.keys().hasAll(['productId', 'name', 'sellingPrice', 'stockQty']) &&
              data.keys().hasOnly([
                'productId', 'name', 'sku', 'category', 'unit',
-               'packSize', 'trayCount',
+               'packSize', 'trayCount', 'isArchived',
                'sellingPrice', 'mrp', 'purchaseCost', 'stockQty',
                'variants', 'lastBatchNumber', 'lastInwardInvoice',
                'lastOrderDeductionId', 'appliedMutationKeys',
@@ -185,6 +185,7 @@ service cloud.firestore {
              (!('unit' in data) || (data.unit is string && data.unit.size() <= 120)) &&
              (!('packSize' in data) || (data.packSize is string && data.packSize.size() <= 60)) &&
              (!('trayCount' in data) || (data.trayCount is number && data.trayCount >= 1 && data.trayCount <= 10000)) &&
+             (!('isArchived' in data) || data.isArchived is bool) &&
              data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 1000000 &&
              (!('mrp' in data) || (data.mrp is number && data.mrp >= 0)) &&
              (!('purchaseCost' in data) || (data.purchaseCost is number && data.purchaseCost >= 0)) &&
@@ -385,6 +386,7 @@ service cloud.firestore {
                'driveFolderId', 'driveFolderName', 'driveFolderUrl',
                'lastDriveBackupAt', 'lastDriveBackupFile', 'lastDriveBackupChecksum',
                'lastDriveRecordCount', 'autoBackupEnabled', 'appVersion',
+               'minSupportedVersionCode', 'latestVersionCode', 'updateMessage', 'updateUrl',
                'updatedAt', 'updatedAtLong', 'ownerUid'
              ]) &&
              data.configId is string && data.configId.size() >= 1 && data.configId.size() <= 128 &&
@@ -403,6 +405,10 @@ service cloud.firestore {
              (!('lastDriveRecordCount' in data) || (data.lastDriveRecordCount is number && data.lastDriveRecordCount >= 0)) &&
              (!('autoBackupEnabled' in data) || data.autoBackupEnabled is bool) &&
              (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
+             (!('minSupportedVersionCode' in data) || (data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 1 && data.minSupportedVersionCode <= 1000000)) &&
+             (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 1000000)) &&
+             (!('updateMessage' in data) || (data.updateMessage is string && data.updateMessage.size() <= 300)) &&
+             (!('updateUrl' in data) || (data.updateUrl is string && data.updateUrl.size() <= 512 && (data.updateUrl == '' || data.updateUrl.matches('^https://.*$')))) &&
              (!('updatedAtLong' in data) || data.updatedAtLong is number) &&
              (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -831,14 +837,20 @@ service cloud.firestore {
          isBootstrappedAdmin() &&
          isValidAdminRegistry(request.resource.data) &&
          request.resource.data.primaryAdminEmail == requesterEmailLower()) ||
-        (configId != 'admin_registry' && isAgencyAdmin() && isValidAgencyConfig(request.resource.data))
+        (configId == 'app_version_policy' &&
+         isBootstrappedAdmin() &&
+         isValidAgencyConfig(request.resource.data)) ||
+        (configId != 'admin_registry' && configId != 'app_version_policy' && isAgencyAdmin() && isValidAgencyConfig(request.resource.data))
       );
       allow update: if isAuthenticated() && isValidId(configId) && (
         (configId == 'admin_registry' &&
          isAgencyAdmin() &&
          isValidAdminRegistry(request.resource.data) &&
          request.resource.data.primaryAdminEmail == resource.data.primaryAdminEmail) ||
-        (configId != 'admin_registry' && isAgencyAdmin() && isValidAgencyConfig(request.resource.data))
+        (configId == 'app_version_policy' &&
+         isBootstrappedAdmin() &&
+         isValidAgencyConfig(request.resource.data)) ||
+        (configId != 'admin_registry' && configId != 'app_version_policy' && isAgencyAdmin() && isValidAgencyConfig(request.resource.data))
       );
       allow delete: if false;
     }
@@ -852,13 +864,19 @@ service cloud.firestore {
         isAgencyAdmin() ||
         (hasVerifiedEmail() && resource.data.googleEmail == requesterEmailLower())
       );
-      allow create, update: if isAuthenticated() &&
-                               isValidId(staffId) &&
-                               isValidStaffDirectory(request.resource.data, staffId) &&
-                               canManageStaffDirectory();
+      allow create: if isAuthenticated() &&
+                       isValidId(staffId) &&
+                       isValidStaffDirectory(request.resource.data, staffId) &&
+                       (request.resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
+      allow update: if isAuthenticated() &&
+                       isValidId(staffId) &&
+                       isValidStaffDirectory(request.resource.data, staffId) &&
+                       ((request.resource.data.role == 'ADMIN' || resource.data.role == 'ADMIN')
+                         ? isBootstrappedAdmin()
+                         : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidId(staffId) &&
-                       canManageStaffDirectory();
+                       (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
     }
 
     match /authorized_emails/{emailKey} {
@@ -867,13 +885,19 @@ service cloud.firestore {
         (hasVerifiedEmail() && emailKey == requesterEmailLower())
       );
       allow list: if isAgencyAdmin();
-      allow create, update: if isAuthenticated() &&
-                               isValidEmailDocId(emailKey) &&
-                               isValidAuthorizedEmail(request.resource.data, emailKey) &&
-                               canManageStaffDirectory();
+      allow create: if isAuthenticated() &&
+                       isValidEmailDocId(emailKey) &&
+                       isValidAuthorizedEmail(request.resource.data, emailKey) &&
+                       (request.resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
+      allow update: if isAuthenticated() &&
+                       isValidEmailDocId(emailKey) &&
+                       isValidAuthorizedEmail(request.resource.data, emailKey) &&
+                       ((request.resource.data.role == 'ADMIN' || resource.data.role == 'ADMIN')
+                         ? isBootstrappedAdmin()
+                         : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidEmailDocId(emailKey) &&
-                       canManageStaffDirectory();
+                       (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
     }
 
     match /users/{userId} {
@@ -888,13 +912,19 @@ service cloud.firestore {
         isAgencyAdmin() ||
         (hasVerifiedEmail() && resource.data.email == requesterEmailLower())
       );
-      allow create, update: if isAuthenticated() &&
-                               isValidUserProfileDocId(userId) &&
-                               isValidUserProfile(request.resource.data, userId) &&
-                               canManageStaffDirectory();
+      allow create: if isAuthenticated() &&
+                       isValidUserProfileDocId(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       (request.resource.data.role == 'admin' ? isBootstrappedAdmin() : canManageStaffDirectory());
+      allow update: if isAuthenticated() &&
+                       isValidUserProfileDocId(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       ((request.resource.data.role == 'admin' || resource.data.role == 'admin')
+                         ? isBootstrappedAdmin()
+                         : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidUserProfileDocId(userId) &&
-                       canManageStaffDirectory();
+                       (resource.data.role == 'admin' ? isBootstrappedAdmin() : canManageStaffDirectory());
     }
 
     match /cash_collections/{collectionId} {
@@ -1123,12 +1153,104 @@ service cloud.firestore {
             'requestedAt', 'requestedAtLong', 'reviewedBy', 'reviewedAt', 'reviewedAtLong'
           ]) &&
           request.resource.data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+          (!(request.resource.data.status == 'APPROVED' && request.resource.data.requestedRole == 'ADMIN') || isBootstrappedAdmin()) &&
           (!('reviewedBy' in request.resource.data) || (request.resource.data.reviewedBy is string && request.resource.data.reviewedBy.size() <= 128)) &&
           (!('reviewedAt' in request.resource.data) || (request.resource.data.reviewedAt is timestamp && request.resource.data.reviewedAt <= request.time)) &&
           (!('reviewedAtLong' in request.resource.data) || request.resource.data.reviewedAtLong is number)
         )
       );
-      allow delete: if isAgencyAdmin() && isValidEmailDocId(emailKey);
+      allow delete: if isValidEmailDocId(emailKey) && (
+        isBootstrappedAdmin() ||
+        (isAgencyAdmin() && resource != null && resource.data.requestedRole == 'STAFF')
+      );
+    }
+
+    match /admin_sessions/{sessionId} {
+      allow get: if hasVerifiedEmail() && isValidId(sessionId) && isAgencyAdmin() && (
+        isBootstrappedAdmin() || (resource != null && resource.data.adminEmail == requesterEmailLower())
+      );
+      allow list: if hasVerifiedEmail() && isAgencyAdmin() && (
+        isBootstrappedAdmin() || resource.data.adminEmail == requesterEmailLower()
+      );
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(sessionId) &&
+                       isAgencyAdmin() &&
+                       request.resource.data.keys().hasAll([
+                         'sessionId', 'deviceId', 'deviceName', 'androidVersion', 'appVersion',
+                         'role', 'adminEmail', 'status', 'loginAt', 'lastSeenAt', 'ownerUid'
+                       ]) &&
+                       request.resource.data.keys().hasOnly([
+                         'sessionId', 'deviceId', 'deviceName', 'androidVersion', 'appVersion',
+                         'role', 'adminEmail', 'status', 'loginAt', 'loginAtLong',
+                         'lastSeenAt', 'lastSeenAtLong', 'ownerUid'
+                       ]) &&
+                       request.resource.data.sessionId == sessionId &&
+                       request.resource.data.deviceId is string && request.resource.data.deviceId.size() >= 1 && request.resource.data.deviceId.size() <= 128 &&
+                       request.resource.data.deviceName is string && request.resource.data.deviceName.size() >= 1 && request.resource.data.deviceName.size() <= 120 &&
+                       request.resource.data.androidVersion is string && request.resource.data.androidVersion.size() <= 32 &&
+                       request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 32 &&
+                       (request.resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : request.resource.data.role == 'CO_ADMIN') &&
+                       request.resource.data.adminEmail == requesterEmailLower() &&
+                       request.resource.data.status == 'ACTIVE' &&
+                       request.resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.loginAt is timestamp && request.resource.data.loginAt <= request.time &&
+                       request.resource.data.lastSeenAt is timestamp && request.resource.data.lastSeenAt <= request.time &&
+                       (!('loginAtLong' in request.resource.data) || request.resource.data.loginAtLong is number) &&
+                       (!('lastSeenAtLong' in request.resource.data) || request.resource.data.lastSeenAtLong is number);
+      allow update: if hasVerifiedEmail() &&
+                       isValidId(sessionId) &&
+                       isAgencyAdmin() &&
+                       (isBootstrappedAdmin() || resource.data.adminEmail == requesterEmailLower()) &&
+                       request.resource.data.keys().hasOnly([
+                         'sessionId', 'deviceId', 'deviceName', 'androidVersion', 'appVersion',
+                         'role', 'adminEmail', 'status', 'loginAt', 'loginAtLong',
+                         'lastSeenAt', 'lastSeenAtLong', 'ownerUid',
+                         'revokedBy', 'revokedAt', 'revokedAtLong'
+                       ]) &&
+                       request.resource.data.sessionId == resource.data.sessionId &&
+                       request.resource.data.adminEmail == resource.data.adminEmail &&
+                       request.resource.data.role == resource.data.role &&
+                       request.resource.data.ownerUid == resource.data.ownerUid &&
+                       request.resource.data.deviceId == resource.data.deviceId &&
+                       request.resource.data.loginAt == resource.data.loginAt &&
+                       (resource.data.status == 'ACTIVE' || request.resource.data.status == 'REVOKED') &&
+                       request.resource.data.status in ['ACTIVE', 'REVOKED'] &&
+                       request.resource.data.lastSeenAt is timestamp && request.resource.data.lastSeenAt <= request.time &&
+                       (!('revokedBy' in request.resource.data) || (request.resource.data.revokedBy is string && request.resource.data.revokedBy.size() <= 128)) &&
+                       (!('revokedAt' in request.resource.data) || (request.resource.data.revokedAt is timestamp && request.resource.data.revokedAt <= request.time)) &&
+                       (!('revokedAtLong' in request.resource.data) || request.resource.data.revokedAtLong is number);
+      allow delete: if false;
+    }
+
+    match /activity_logs/{logId} {
+      allow get, list: if isBootstrappedAdmin();
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(logId) &&
+                       isAgencyAdmin() &&
+                       request.resource.data.keys().hasAll([
+                         'logId', 'action', 'targetType', 'targetId', 'summary',
+                         'actorEmail', 'actorRole', 'deviceId', 'deviceName',
+                         'createdAt', 'ownerUid'
+                       ]) &&
+                       request.resource.data.keys().hasOnly([
+                         'logId', 'action', 'targetType', 'targetId', 'summary',
+                         'actorEmail', 'actorRole', 'deviceId', 'deviceName',
+                         'createdAt', 'createdAtLong', 'ownerUid'
+                       ]) &&
+                       request.resource.data.logId == logId &&
+                       request.resource.data.action is string && request.resource.data.action.size() >= 1 && request.resource.data.action.size() <= 64 &&
+                       request.resource.data.targetType is string && request.resource.data.targetType.size() >= 1 && request.resource.data.targetType.size() <= 64 &&
+                       request.resource.data.targetId is string && request.resource.data.targetId.size() <= 128 &&
+                       request.resource.data.summary is string && request.resource.data.summary.size() >= 1 && request.resource.data.summary.size() <= 240 &&
+                       request.resource.data.actorEmail == requesterEmailLower() &&
+                       request.resource.data.actorRole in ['ADMIN', 'CO_ADMIN'] &&
+                       (request.resource.data.actorRole == 'ADMIN' ? isBootstrappedAdmin() : true) &&
+                       request.resource.data.deviceId is string && request.resource.data.deviceId.size() <= 128 &&
+                       request.resource.data.deviceName is string && request.resource.data.deviceName.size() <= 120 &&
+                       request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time &&
+                       (!('createdAtLong' in request.resource.data) || request.resource.data.createdAtLong is number) &&
+                       request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

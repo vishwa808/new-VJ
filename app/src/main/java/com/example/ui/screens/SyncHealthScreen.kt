@@ -137,15 +137,30 @@ fun SyncHealthScreen(
     val cloudSyncHealth by viewModel.cloudSyncHealth.collectAsStateWithLifecycle()
     val firebaseUserEmail by viewModel.firebaseUserEmail.collectAsStateWithLifecycle()
     val failedOutboxEvents by viewModel.failedOutboxEvents.collectAsStateWithLifecycle()
+    val outboxEvents by viewModel.outboxEvents.collectAsStateWithLifecycle()
+    val activeAdminSession by viewModel.activeAdminSession.collectAsStateWithLifecycle()
+    val syncInProgress by viewModel.syncInProgress.collectAsStateWithLifecycle()
     val sheetWebhookUrl by viewModel.sheetWebhookUrl.collectAsStateWithLifecycle()
     val driveBackupRevisions by viewModel.driveBackupRevisions.collectAsStateWithLifecycle()
     val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsStateWithLifecycle()
 
+    val isAdminSession = activeAdminSession != null
+    val pendingOutboxCount = remember(outboxEvents) {
+        outboxEvents.count {
+            it.firestoreStatus == "PENDING" || it.firestoreStatus == "RETRY" || it.firestoreStatus == "FAILED"
+        }
+    }
     val isFirestoreConnected = cloudSyncHealth.diagnosticState == CloudDiagnosticState.LIVE
     val statusBadgeText = when (cloudSyncHealth.diagnosticState) {
         CloudDiagnosticState.LIVE -> "Live Connected"
         CloudDiagnosticState.OFFLINE -> "Offline"
-        else -> "Reconnecting"
+        CloudDiagnosticState.CONNECTING,
+        CloudDiagnosticState.CACHE_ONLY -> "Reconnecting"
+        CloudDiagnosticState.DEGRADED -> "Sync Issue"
+        CloudDiagnosticState.SIGN_IN_REQUIRED,
+        CloudDiagnosticState.EMAIL_NOT_VERIFIED,
+        CloudDiagnosticState.NOT_AUTHORIZED -> "Sync Paused"
+        CloudDiagnosticState.NOT_CONFIGURED -> "Local Only"
     }
 
     var webhookInputOpen by remember { mutableStateOf(false) }
@@ -262,13 +277,26 @@ fun SyncHealthScreen(
                             fontSize = 12.sp,
                             color = SecondaryMuted
                         )
-                        if (failedOutboxEvents.isNotEmpty()) {
+                        if (pendingOutboxCount > 0) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "${failedOutboxEvents.size} pending offline records",
+                                text = "$pendingOutboxCount pending offline record(s)",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AlertAmber
+                            )
+                        }
+                        val errCode = cloudSyncHealth.errorCode?.takeIf { it.isNotBlank() }
+                        val syncIssueDetail = failedOutboxEvents.firstOrNull()?.lastError?.takeIf { it.isNotBlank() }
+                            ?: cloudSyncHealth.lastFailureReason?.takeIf { it.isNotBlank() }
+                        val formattedErr = listOfNotNull(errCode, syncIssueDetail).distinct().joinToString(": ")
+                        if (formattedErr.isNotBlank() && !isFirestoreConnected) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = formattedErr,
+                                fontSize = 11.sp,
+                                color = SecondaryMuted,
+                                maxLines = 2
                             )
                         }
                     }
@@ -279,6 +307,7 @@ fun SyncHealthScreen(
                         AppSoundEffectManager.playClick()
                         viewModel.triggerCloudSync()
                     },
+                    enabled = !syncInProgress,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ForestGreen,
                         contentColor = PureWhite
@@ -290,12 +319,17 @@ fun SyncHealthScreen(
                 ) {
                     Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync Now", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (syncInProgress) "Syncing..." else "Sync Now",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
 
-        // Card 2: Google Sheets & Drive Backup Card
+        // Card 2: Google Sheets & Drive Backup Card (Admin-only)
+        if (isAdminSession) {
         item {
             AppleCard(
                 modifier = Modifier
@@ -471,6 +505,7 @@ fun SyncHealthScreen(
                     }
                 }
             }
+        }
         }
 
         // Card 3: Battery Status Card

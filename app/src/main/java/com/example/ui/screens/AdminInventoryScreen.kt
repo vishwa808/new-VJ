@@ -184,18 +184,21 @@ fun AdminInventoryScreen(
     var editingFullProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
-    val categories = remember(products, roomCategories) {
-        (listOf("All") + roomCategories.map { it.name } + products.flatMap { it.categoryList }).distinct()
+    val hasArchivedProducts = remember(products) { products.any { it.isArchived } }
+    val categories = remember(products, roomCategories, hasArchivedProducts) {
+        val base = (listOf("All") + roomCategories.map { it.name } + products.filter { !it.isArchived }.flatMap { it.categoryList }).distinct()
+        if (hasArchivedProducts) base + "Archived" else base
     }
 
     val filteredProducts = remember(products, searchQuery, selectedCategory) {
         products.filter { p ->
-            val matchesCat = p.matchesCategory(selectedCategory)
+            val matchesArchiveFilter = if (selectedCategory == "Archived") p.isArchived else !p.isArchived
+            val matchesCat = selectedCategory == "Archived" || p.matchesCategory(selectedCategory)
             val matchesQuery = searchQuery.isBlank() ||
                     p.name.contains(searchQuery, ignoreCase = true) ||
                     p.sku.contains(searchQuery, ignoreCase = true) ||
                     p.category.contains(searchQuery, ignoreCase = true)
-            matchesCat && matchesQuery
+            matchesArchiveFilter && matchesCat && matchesQuery
         }
     }
 
@@ -1446,11 +1449,11 @@ fun AdminInventoryScreen(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.testTag("confirm_delete_product_dialog"),
             title = {
-                Text("Remove Product from Catalog?", fontWeight = FontWeight.SemiBold, color = PrimaryInk)
+                Text("Archive Product from Catalog?", fontWeight = FontWeight.SemiBold, color = PrimaryInk)
             },
             text = {
                 Text(
-                    text = "Permanently remove '${target.name}' (${target.displayPackSize}, ${target.safeTrayCount} pcs/tray) from all devices? Historical orders remain intact.",
+                    text = "Archive '${target.name}' (${target.displayPackSize}, ${target.safeTrayCount} pcs/tray)? It will be hidden from new-order pickers while keeping historical bills intact.",
                     fontSize = 13.sp,
                     color = SecondaryMuted
                 )
@@ -1458,10 +1461,8 @@ fun AdminInventoryScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.deleteProduct(
-                            productId = target.id,
-                            onSuccess = { pendingDeleteProduct = null }
-                        )
+                        viewModel.setProductArchived(target, archived = true)
+                        pendingDeleteProduct = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonError, contentColor = PureWhite),
                     shape = RoundedCornerShape(10.dp),
@@ -1469,7 +1470,7 @@ fun AdminInventoryScreen(
                         .heightIn(min = 48.dp)
                         .testTag("confirm_delete_product_btn")
                 ) {
-                    Text("Remove Product", fontWeight = FontWeight.SemiBold)
+                    Text("Archive Product", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {

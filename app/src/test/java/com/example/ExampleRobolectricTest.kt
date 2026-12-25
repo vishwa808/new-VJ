@@ -383,40 +383,19 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `verify OpenStreetMapService shop location lookup and daily travel tracker`() = kotlinx.coroutines.runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val osmService = com.example.data.service.OpenStreetMapService(context)
+    fun `verify GoogleMapsLinkParser shop location lookup and distance helper`() {
+        val testShopAddress = "Station Road Cross (GPS: 13.08450, 80.27320)"
+        val parsed = com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates("13.08450, 80.27320")
+            ?: com.example.util.GoogleMapsLinkParser.parseGoogleMapsUrlOrCoordinates(
+                Regex("(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)").find(testShopAddress)?.value.orEmpty()
+            )
+        assertTrue(parsed != null)
+        assertEquals(13.08450, parsed!!.latitude, 0.0001)
+        assertEquals(80.27320, parsed.longitude, 0.0001)
 
-        val testShop = ShopEntity(
-            id = "SHP-TEST-01",
-            name = "Balaji Arokya Milk Centre",
-            ownerName = "Suresh",
-            phone = "9826033333",
-            address = "Station Road Cross (GPS: 13.08450, 80.27320)",
-            route = "Station Beat",
-            creditLimit = 0.0,
-            registeredByStaffId = "USR-STAFF-01",
-            registeredByStaffName = "Rajesh Kumar"
-        )
-
-        // Test finding shop location using embedded GPS coordinates
-        val location = osmService.findShopLocation(testShop)
-        assertEquals("Balaji Arokya Milk Centre", location.shopName)
-        assertEquals(13.08450, location.latitude, 0.0001)
-        assertEquals(80.27320, location.longitude, 0.0001)
-        assertTrue(location.osmMapUrl.contains("openstreetmap.org"))
-
-        // Test daily travel route optimizer
-        val travelSummary = osmService.optimizeDailyTravelRoute(
-            currentLat = 13.0827,
-            currentLng = 80.2707,
-            shops = listOf(testShop),
-            routeName = "Station Beat"
-        )
-        assertEquals(1, travelSummary.stopsCount)
-        assertTrue(travelSummary.totalDistanceKm >= 0.0)
-        assertTrue(travelSummary.estimatedDurationMinutes > 0)
-        assertEquals("Station Beat", travelSummary.routeName)
+        val distM = com.example.util.GpsFixSelector.distanceMeters(13.0827, 80.2707, parsed.latitude, parsed.longitude)
+        assertTrue(distM > 100.0)
+        assertTrue(com.example.util.GpsFixSelector.formatDistance(distM).isNotBlank())
     }
 
     @Test
@@ -519,25 +498,14 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `verify google maps travel stop estimate model attributes`() {
-        val stop = com.example.data.service.RouteStopEstimate(
-            stopNumber = 1,
-            shopId = "SHP-01",
-            shopName = "Murugan Supermarket",
-            address = "No. 45 M.G. Road",
-            distanceFromPrevKm = 2.4,
-            estimatedMinutes = 8,
-            unloadingTips = "Offload 4 crates at rear store door",
-            lat = 13.0827,
-            lng = 80.2707
-        )
+    fun `verify google maps intent URI builders produce valid URIs`() {
+        val pinUri = com.example.util.GoogleMapsLinkParser.buildGoogleMapsPinUri(13.0827, 80.2707, "Murugan Supermarket")
+        val navUri = com.example.util.GoogleMapsLinkParser.buildGoogleNavigationUri(13.0827, 80.2707)
+        val streetUri = com.example.util.GoogleMapsLinkParser.buildStreetViewUri(13.0827, 80.2707)
 
-        assertEquals(1, stop.stopNumber)
-        assertEquals("Murugan Supermarket", stop.shopName)
-        assertEquals(2.4, stop.distanceFromPrevKm, 0.01)
-        assertEquals(8, stop.estimatedMinutes)
-        assertEquals(13.0827, stop.lat, 0.0001)
-        assertEquals(80.2707, stop.lng, 0.0001)
+        assertTrue(pinUri.startsWith("geo:13.0827,80.2707"))
+        assertEquals("google.navigation:q=13.0827,80.2707", navUri)
+        assertEquals("google.streetview:cbll=13.0827,80.2707", streetUri)
     }
 
     @Test

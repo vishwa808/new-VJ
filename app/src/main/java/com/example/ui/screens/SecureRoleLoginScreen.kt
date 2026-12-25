@@ -155,6 +155,21 @@ fun SecureRoleLoginScreen(
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    var lockoutRemainingSec by remember {
+        mutableIntStateOf(com.example.util.DeviceSecurityManager.getPinLockoutState(context).remainingSeconds)
+    }
+
+    LaunchedEffect(lockoutRemainingSec, errorMessage) {
+        val current = com.example.util.DeviceSecurityManager.getPinLockoutState(context).remainingSeconds
+        if (current != lockoutRemainingSec) {
+            lockoutRemainingSec = current
+        }
+        if (current > 0) {
+            kotlinx.coroutines.delay(1_000L)
+            lockoutRemainingSec = com.example.util.DeviceSecurityManager.getPinLockoutState(context).remainingSeconds
+        }
+    }
 
     val authLoading by viewModel.authLoading.collectAsStateWithLifecycle()
     val isFirebaseCloudSignedIn by viewModel.isFirebaseCloudSignedIn.collectAsStateWithLifecycle()
@@ -168,7 +183,6 @@ fun SecureRoleLoginScreen(
     var showDeviceRecoveryDialog by remember { mutableStateOf(false) }
     var showLegalPrivacyDialog by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
     val currentThemeMode by ThemePreferenceManager.themeMode.collectAsStateWithLifecycle()
     val currentSelectedRole = if (selectedRoleIndex == 0) UserRole.STAFF else UserRole.ADMIN
     val hasActiveSession = activeAdminSession != null || activeStaffSession != null
@@ -331,43 +345,6 @@ fun SecureRoleLoginScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Role Context Pill Banner (Employee Portal only; removed on Admin tab)
-            if (selectedRoleIndex == 0) {
-                Surface(
-                    color = SoftSage,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = ForestGreen,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Route-Locked Employee Portal",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.5.sp,
-                                color = ForestGreen
-                            )
-                            Text(
-                                text = "Access is scoped to your assigned delivery beat.",
-                                fontSize = 11.5.sp,
-                                color = SecondaryMuted
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
             // Error Message Banner
             if (errorMessage != null) {
                 Surface(
@@ -492,10 +469,11 @@ fun SecureRoleLoginScreen(
                         onError = { err ->
                             AppSoundEffectManager.play(AppSoundEffectManager.SoundType.ALERT)
                             errorMessage = err
+                            lockoutRemainingSec = com.example.util.DeviceSecurityManager.getPinLockoutState(context).remainingSeconds
                         }
                     )
                 },
-                enabled = !authLoading,
+                enabled = !authLoading && lockoutRemainingSec <= 0,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ForestGreen,
                     contentColor = PureWhite
@@ -515,6 +493,13 @@ fun SecureRoleLoginScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Verifying...", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                } else if (lockoutRemainingSec > 0) {
+                    Text(
+                        text = "Locked — Wait ${lockoutRemainingSec}s",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = PureWhite
+                    )
                 } else {
                     Text(
                         text = "Open workspace",

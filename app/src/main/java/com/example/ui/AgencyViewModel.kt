@@ -393,6 +393,27 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingAccessRequests = MutableStateFlow<List<com.example.data.firestore.AccessRequestRecord>>(emptyList())
     val pendingAccessRequests: StateFlow<List<com.example.data.firestore.AccessRequestRecord>> = _pendingAccessRequests.asStateFlow()
 
+    private val _activeAdminSessions = MutableStateFlow<List<com.example.data.firestore.AdminSessionRecord>>(emptyList())
+    val activeAdminSessions: StateFlow<List<com.example.data.firestore.AdminSessionRecord>> = _activeAdminSessions.asStateFlow()
+
+    private val _currentAdminSessionId = MutableStateFlow("")
+    val currentAdminSessionId: StateFlow<String> = _currentAdminSessionId.asStateFlow()
+
+    private val _isGooglePickerActive = MutableStateFlow(false)
+    val isGooglePickerActive: StateFlow<Boolean> = _isGooglePickerActive.asStateFlow()
+
+    private val _profileDetailsVersion = MutableStateFlow(0)
+    val profileDetailsVersion: StateFlow<Int> = _profileDetailsVersion.asStateFlow()
+
+    private val _restoreStatus = MutableStateFlow(com.example.data.firestore.RoleScopedRestoreStatus())
+    val restoreStatus: StateFlow<com.example.data.firestore.RoleScopedRestoreStatus> = _restoreStatus.asStateFlow()
+
+    private val _isRestoringFromCloud = MutableStateFlow(false)
+    val isRestoringFromCloud: StateFlow<Boolean> = _isRestoringFromCloud.asStateFlow()
+
+    private val _showFreshInstallRestorePrompt = MutableStateFlow(false)
+    val showFreshInstallRestorePrompt: StateFlow<Boolean> = _showFreshInstallRestorePrompt.asStateFlow()
+
     private val _adminLiveOrderAlertState = MutableStateFlow(AdminLiveOrderAlertState())
     val adminLiveOrderAlertState: StateFlow<AdminLiveOrderAlertState> = _adminLiveOrderAlertState.asStateFlow()
 
@@ -1998,6 +2019,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun resetSelfDirectoryObservations() {
+        activeDirectorySyncAdminEmail = null
         _selfAuthorizedEmailObs.value = null
         _selfUserProfileObs.value = null
         _selfAuthorizedEmailDone.value = false
@@ -2122,9 +2144,16 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private var activeDirectorySyncAdminEmail: String? = null
+
     private fun startAdminDirectorySyncChannel(admin: UserEntity) {
         if (!isFirebaseCloudSyncAllowed()) return
         val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
+        val adminEmail = fbUser.email.orEmpty().trim().lowercase()
+        if (adminEmail.isNotBlank() && activeDirectorySyncAdminEmail == adminEmail) {
+            return
+        }
+        activeDirectorySyncAdminEmail = adminEmail.ifBlank { null }
         val applyRemoteStaffList: (List<com.example.data.firestore.StaffDirectoryRecord>) -> Unit = { remoteStaffList ->
             viewModelScope.launch {
                 for (record in remoteStaffList) {
@@ -2147,7 +2176,6 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             _pendingAccessRequests.value = requests
         }
         viewModelScope.launch {
-            val adminEmail = fbUser.email.orEmpty().trim().lowercase()
             if (adminEmail.isNotBlank()) {
                 firestoreSyncManager.bootstrapAdminRegistryAndEmail(adminEmail, admin)
             }
@@ -2278,15 +2306,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val email = user.email.orEmpty()
         val displayName = user.displayName.orEmpty()
 
-        _firebaseAuthRoleState.value = FirebaseAuthRoleState(
-            isAuthenticated = true,
-            uid = uid,
-            email = email,
-            displayName = displayName,
-            isEmailVerified = user.isEmailVerified,
-            role = FirebaseAuthenticatedRole.RESOLVING,
-            resolutionSource = "RESOLVING_CLAIMS_AND_PROFILE"
-        )
+        val currentRoleState = _firebaseAuthRoleState.value
+        val sameUserAlreadyResolved = currentRoleState.isAuthenticated &&
+            currentRoleState.uid == uid &&
+            currentRoleState.email.equals(email, ignoreCase = true) &&
+            currentRoleState.role != FirebaseAuthenticatedRole.RESOLVING
+        if (!sameUserAlreadyResolved) {
+            _firebaseAuthRoleState.value = FirebaseAuthRoleState(
+                isAuthenticated = true,
+                uid = uid,
+                email = email,
+                displayName = displayName,
+                isEmailVerified = user.isEmailVerified,
+                role = FirebaseAuthenticatedRole.RESOLVING,
+                resolutionSource = "RESOLVING_CLAIMS_AND_PROFILE"
+            )
+        }
 
         viewModelScope.launch {
             val claims: Map<String, Any?> = runCatching {
@@ -2318,7 +2353,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 isEmailVerified = user.isEmailVerified
             )
 
-            _firebaseAuthRoleState.value = resolved
+            if (_firebaseAuthRoleState.value != resolved) {
+                _firebaseAuthRoleState.value = resolved
+            }
 
             val matchedStaffEntity = when (resolved.role) {
                 FirebaseAuthenticatedRole.EMPLOYEE,
@@ -2369,54 +2406,25 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
             when (resolved.role) {
                 FirebaseAuthenticatedRole.ADMIN -> {
-                    val adminEntity = knownUsersList.firstOrNull {
-                        it.id == resolved.matchedUserId && it.role == UserRole.ADMIN
-                    } ?: knownUsersList.firstOrNull { it.role == UserRole.ADMIN }
-                    ?: UserEntity(
-                        id = uid,
-                        name = displayName.ifBlank { email.substringBefore("@").ifBlank { "VJ Admin" } },
-                        phone = "",
-                        pin = "",
-                        role = UserRole.ADMIN,
-                        route = "HQ Admin Console",
-                        deviceId = android.os.Build.MODEL,
-                        email = email.trim().lowercase()
-                    )
-                    if (_activeAdminSession.value == null) {
-                        _activeAdminSession.value = adminEntity
-                    }
-                    _isLoggedIn.value = true
-                    ensureAdminOrdersSnapshotListenerActive()
-                    startAdminDirectorySyncChannel(adminEntity)
-                }
-                FirebaseAuthenticatedRole.EMPLOYEE -> {
-                    val staffEntity = matchedStaffEntity
-                        ?: _activeStaffSession.value
-                        ?: knownUsersList.firstOrNull { it.role == UserRole.STAFF }
-                    if (staffEntity != null) {
-                        _activeStaffSession.value = staffEntity
-                        _currentUser.value = staffEntity
-                    }
-                    if (resolved.resolutionSource == "CUSTOM_CLAIMS" ||
-                        resolved.resolutionSource == "PERSISTED_ROLE_BINDING" ||
-                        resolved.resolutionSource == "AUTHORIZED_EMAIL_VERIFIED" ||
-                        resolved.resolutionSource == "LOCAL_EMAIL_VERIFIED"
-                    ) {
-                        _activeAdminSession.value = null
-                    }
-                    _isLoggedIn.value = true
-                    val (scopeAdmin, scopeStaff, scopeRoute) = activeSyncScope()
-                    val expectedKey = "$scopeAdmin|$scopeStaff|$scopeRoute"
-                    if (!firestoreSyncManager.isConnected || firestoreSyncManager.activeSyncScopeKey != expectedKey) {
-                        startCloudRealtimeSyncChannels()
+                    val activeAdmin = _activeAdminSession.value
+                    if (activeAdmin != null) {
+                        ensureAdminOrdersSnapshotListenerActive()
+                        startAdminDirectorySyncChannel(activeAdmin)
+                        registerAndObserveCloudAdminSession(activeAdmin, email.trim().lowercase())
+                        checkFreshInstallRestorePrompt(activeAdmin)
                     }
                 }
+                FirebaseAuthenticatedRole.EMPLOYEE,
                 FirebaseAuthenticatedRole.EMPLOYEE_VERIFIED_AWAITING_PIN -> {
-                    // Route & Staff profile matched via Admin-registered Gmail; keep PIN gate required
-                    val (scopeAdmin, scopeStaff, scopeRoute) = activeSyncScope()
-                    val expectedKey = "$scopeAdmin|$scopeStaff|$scopeRoute"
-                    if (!firestoreSyncManager.isConnected || firestoreSyncManager.activeSyncScopeKey != expectedKey) {
-                        startCloudRealtimeSyncChannels()
+                    // Only attach operational listeners if Employee is explicitly logged in (never when Admin is active or logged out)
+                    val activeStaff = _activeStaffSession.value
+                    if (activeStaff != null && _activeAdminSession.value == null) {
+                        val (scopeAdmin, scopeStaff, scopeRoute) = activeSyncScope()
+                        val expectedKey = "$scopeAdmin|$scopeStaff|$scopeRoute"
+                        if (!firestoreSyncManager.isConnected || firestoreSyncManager.activeSyncScopeKey != expectedKey) {
+                            startCloudRealtimeSyncChannels()
+                        }
+                        checkFreshInstallRestorePrompt(activeStaff)
                     }
                 }
                 FirebaseAuthenticatedRole.UNREGISTERED_EMAIL -> {
@@ -2976,6 +2984,582 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         return current.pin.isNotBlank() && current.pin == pin.trim()
     }
 
+    fun setGooglePickerActive(active: Boolean) {
+        _isGooglePickerActive.value = active
+    }
+
+    fun isPinOnlyAdminSession(): Boolean {
+        return _activeAdminSession.value != null && !_isCloudEmailVerifiedForSync.value
+    }
+
+    fun getOrCreateInstallDeviceUuid(): String {
+        val prefs = getApplication<Application>().getSharedPreferences("vj_auth_security_prefs", Context.MODE_PRIVATE)
+        val existing = prefs.getString("install_device_uuid", "").orEmpty().trim()
+        if (existing.isNotBlank()) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("install_device_uuid", created).apply()
+        return created
+    }
+
+    private fun markAdminSessionRevokedLocally(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val prefs = getApplication<Application>().getSharedPreferences("vj_auth_security_prefs", Context.MODE_PRIVATE)
+        val set = prefs.getStringSet("revoked_admin_session_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        set.add(sessionId)
+        prefs.edit().putStringSet("revoked_admin_session_ids", set).apply()
+    }
+
+    private fun isAdminSessionRevokedLocally(sessionId: String): Boolean {
+        if (sessionId.isBlank()) return true
+        val prefs = getApplication<Application>().getSharedPreferences("vj_auth_security_prefs", Context.MODE_PRIVATE)
+        val set = prefs.getStringSet("revoked_admin_session_ids", emptySet()).orEmpty()
+        return sessionId in set
+    }
+
+    private fun registerAndObserveCloudAdminSession(admin: UserEntity, adminEmail: String) {
+        val cleanEmail = adminEmail.trim().lowercase()
+        if (cleanEmail.isBlank()) return
+        var sid = _currentAdminSessionId.value
+        if (sid.isBlank() || isAdminSessionRevokedLocally(sid)) {
+            sid = UUID.randomUUID().toString()
+            _currentAdminSessionId.value = sid
+        }
+        val deviceUuid = getOrCreateInstallDeviceUuid()
+        val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+        val isPrimary = cleanEmail == "capvishwavs360d@gmail.com"
+        val session = com.example.data.firestore.AdminSessionRecord(
+            sessionId = sid,
+            deviceId = deviceUuid,
+            deviceName = deviceName,
+            androidVersion = "Android ${android.os.Build.VERSION.RELEASE}",
+            appVersion = com.example.BuildConfig.VERSION_NAME,
+            role = if (isPrimary) "ADMIN" else "CO_ADMIN",
+            adminEmail = cleanEmail,
+            status = "ACTIVE",
+            loginAtLong = System.currentTimeMillis(),
+            lastSeenAtLong = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            firestoreSyncManager.upsertAdminSession(session)
+        }
+        firestoreSyncManager.observeOwnAdminSession(sid) {
+            forceLogoutRevokedAdminSession(sid)
+        }
+        firestoreSyncManager.observeActiveAdminSessions(
+            isPrimaryAdmin = isPrimary,
+            currentEmail = cleanEmail
+        ) { list ->
+            _activeAdminSessions.value = list
+        }
+    }
+
+    private fun forceLogoutRevokedAdminSession(revokedSessionId: String) {
+        markAdminSessionRevokedLocally(revokedSessionId)
+        if (_activeAdminSession.value == null) return
+        clearAdminSessionStateAndListeners()
+        signOutFirebaseAuthSession()
+        _uiMessage.value = UiMessage.Error("This Admin session was removed from the Admin Panel.")
+    }
+
+    fun lockPinOnlyAdminForInactivity() {
+        if (!isPinOnlyAdminSession()) return
+        clearAdminSessionStateAndListeners()
+        _uiMessage.value = UiMessage.Info("Admin session locked after inactivity.")
+    }
+
+    private fun clearAdminSessionStateAndListeners() {
+        val prevSid = _currentAdminSessionId.value
+        if (prevSid.isNotBlank()) markAdminSessionRevokedLocally(prevSid)
+        _activeAdminSession.value = null
+        _currentAdminSessionId.value = ""
+        activeDirectorySyncAdminEmail = null
+        _activeAdminSessions.value = emptyList()
+        _pendingAccessRequests.value = emptyList()
+        _cartItems.value = emptyList()
+        clearNewInboundOrderAlert()
+        firestoreSyncManager.stopAdminStaffDirectoryListener()
+        firestoreSyncManager.stopOperationalListeners()
+        stopRepositorySnapshotCollectors()
+        firestoreCashClosingRepository.stopObserving()
+        _isFirestoreConnected.value = false
+        if (_activeStaffSession.value == null) {
+            _currentUser.value = unauthenticatedUserPlaceholder
+            _isLoggedIn.value = false
+            clearPersistedSession()
+        } else {
+            _activeStaffSession.value?.let {
+                _currentUser.value = it
+                persistAuthenticatedSession(it)
+            }
+        }
+    }
+
+    fun revokeAdminSessionById(sessionId: String) {
+        val actor = _firebaseUserEmail.value.trim().lowercase()
+        viewModelScope.launch {
+            val res = firestoreSyncManager.revokeAdminSession(sessionId, actor)
+            if (res.isSuccess) {
+                if (sessionId == _currentAdminSessionId.value) {
+                    forceLogoutRevokedAdminSession(sessionId)
+                } else {
+                    _uiMessage.value = UiMessage.Success("Admin session removed.")
+                }
+            } else {
+                _uiMessage.value = UiMessage.Error(res.exceptionOrNull()?.message ?: "Failed to remove session.")
+            }
+        }
+    }
+
+    fun signOutAllOtherAdminSessions() {
+        val actor = _firebaseUserEmail.value.trim().lowercase()
+        val currentSid = _currentAdminSessionId.value
+        val all = _activeAdminSessions.value
+        viewModelScope.launch {
+            val res = firestoreSyncManager.signOutAllOtherAdminSessions(currentSid, actor, all)
+            if (res.isSuccess) {
+                val count = res.getOrDefault(0)
+                _uiMessage.value = UiMessage.Success(
+                    if (count > 0) "Signed out $count other Admin device(s)." else "No other active Admin sessions found."
+                )
+            } else {
+                _uiMessage.value = UiMessage.Error(res.exceptionOrNull()?.message ?: "Failed to sign out other devices.")
+            }
+        }
+    }
+
+    data class LocalProfileDetails(
+        val displayName: String,
+        val phone: String,
+        val designationOrNote: String,
+        val emergencyContact: String,
+        val addressNote: String
+    )
+
+    fun getLocalProfileDetails(user: UserEntity): LocalProfileDetails {
+        val prefs = getApplication<Application>().getSharedPreferences("vj_profile_details_prefs", Context.MODE_PRIVATE)
+        val prefix = "profile_${user.id}_"
+        return LocalProfileDetails(
+            displayName = prefs.getString("${prefix}displayName", user.name).orEmpty().ifBlank { user.name },
+            phone = prefs.getString("${prefix}phone", user.phone).orEmpty().ifBlank { user.phone },
+            designationOrNote = prefs.getString("${prefix}designation", "").orEmpty(),
+            emergencyContact = prefs.getString("${prefix}emergency", "").orEmpty(),
+            addressNote = prefs.getString("${prefix}address", "").orEmpty()
+        )
+    }
+
+    fun updateProfileDetails(
+        displayName: String,
+        phone: String,
+        designationOrNote: String = "",
+        emergencyContact: String = "",
+        addressNote: String = "",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val current = _activeAdminSession.value ?: _activeStaffSession.value ?: _currentUser.value
+        val cleanName = displayName.trim().ifBlank { current.name }
+        val cleanPhone = phone.trim().ifBlank { current.phone }
+        val prefs = getApplication<Application>().getSharedPreferences("vj_profile_details_prefs", Context.MODE_PRIVATE)
+        val prefix = "profile_${current.id}_"
+        prefs.edit()
+            .putString("${prefix}displayName", cleanName)
+            .putString("${prefix}phone", cleanPhone)
+            .putString("${prefix}designation", designationOrNote.trim())
+            .putString("${prefix}emergency", emergencyContact.trim())
+            .putString("${prefix}address", addressNote.trim())
+            .apply()
+        _profileDetailsVersion.value += 1
+
+        viewModelScope.launch {
+            val updated = current.copy(name = cleanName, phone = cleanPhone)
+            repository.upsertStaffFromCloud(
+                staffId = updated.id,
+                name = updated.name,
+                phone = updated.phone,
+                route = updated.route,
+                role = updated.role,
+                deviceId = updated.deviceId,
+                googleEmail = updated.email,
+                isActive = updated.isActive
+            )
+            if (_activeAdminSession.value?.id == updated.id) _activeAdminSession.value = updated
+            if (_activeStaffSession.value?.id == updated.id) _activeStaffSession.value = updated
+            _currentUser.value = updated
+
+            // Only Admin can write staff_directory per firestore.rules; Employee local-only fields stay local to avoid PERMISSION_DENIED
+            if (updated.role == UserRole.ADMIN && isFirebaseCloudSyncAllowed() && _isCloudEmailVerifiedForSync.value) {
+                val res = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(updated)
+                if (res.isFailure) {
+                    val msg = "Saved locally; cloud sync note: ${res.exceptionOrNull()?.message}"
+                    _uiMessage.value = UiMessage.Info(msg)
+                    onSuccess()
+                    return@launch
+                }
+            }
+            _uiMessage.value = UiMessage.Success("Profile details saved.")
+            onSuccess()
+        }
+    }
+
+    val unsyncedPendingCount: StateFlow<Int> = combine(
+        repository.allOutboxEventsFlow,
+        database.cashCollectionDao().getAllCollectionsFlow()
+    ) { outbox, collections ->
+        val pendingOutbox = outbox.count { it.status == "PENDING" || it.status == "FAILED" }
+        val pendingCollections = collections.count { !it.isSyncedToSupabase }
+        pendingOutbox + pendingCollections
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), 0)
+
+    val otherStaffUnsyncedCount: StateFlow<Int> = combine(
+        repository.allOutboxEventsFlow,
+        _currentUser
+    ) { outbox, user ->
+        if (user.role != UserRole.STAFF || user.id.isBlank()) {
+            0
+        } else {
+            outbox.count { event ->
+                (event.status == "PENDING" || event.status == "FAILED") &&
+                    event.payloadJson.contains("\"staffId\"") &&
+                    !event.payloadJson.contains("\"staffId\":\"${user.id}\"")
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), 0)
+
+    private val _selectedRestoreDateRange = MutableStateFlow(com.example.data.firestore.RestoreDateRange.LAST_30_DAYS)
+    val selectedRestoreDateRange: StateFlow<com.example.data.firestore.RestoreDateRange> =
+        _selectedRestoreDateRange.asStateFlow()
+
+    fun setRestoreDateRange(range: com.example.data.firestore.RestoreDateRange) {
+        _selectedRestoreDateRange.value = range
+        _restoreStatus.value = _restoreStatus.value.copy(selectedDateRange = range)
+    }
+
+    private val _appVersionPolicy = MutableStateFlow(com.example.data.firestore.AppVersionPolicy())
+    val appVersionPolicy: StateFlow<com.example.data.firestore.AppVersionPolicy> = _appVersionPolicy.asStateFlow()
+
+    private val _isForceUpdateRequired = MutableStateFlow(false)
+    val isForceUpdateRequired: StateFlow<Boolean> = _isForceUpdateRequired.asStateFlow()
+
+    private val _isPrimaryAdminOutdatedWarning = MutableStateFlow(false)
+    val isPrimaryAdminOutdatedWarning: StateFlow<Boolean> = _isPrimaryAdminOutdatedWarning.asStateFlow()
+
+    fun dismissPrimaryAdminOutdatedWarning() {
+        _isPrimaryAdminOutdatedWarning.value = false
+    }
+
+    fun refreshAppVersionPolicyOnce() {
+        if (!_isCloudEmailVerifiedForSync.value || !isFirebaseCloudSyncAllowed()) return
+        if (!networkMonitor.isNetworkOnline.value) return
+        viewModelScope.launch {
+            val res = firestoreSyncManager.fetchAppVersionPolicyFromServer()
+            val policy = res.getOrNull() ?: return@launch
+            _appVersionPolicy.value = policy
+            val installedCode = com.example.BuildConfig.VERSION_CODE
+            val outdated = installedCode < policy.minSupportedVersionCode
+            val isPrimaryAdmin = _firebaseUserEmail.value.trim().lowercase() == "capvishwavs360d@gmail.com"
+            if (outdated) {
+                if (isPrimaryAdmin) {
+                    _isForceUpdateRequired.value = false
+                    _isPrimaryAdminOutdatedWarning.value = true
+                } else {
+                    _isForceUpdateRequired.value = true
+                }
+            } else {
+                _isForceUpdateRequired.value = false
+                _isPrimaryAdminOutdatedWarning.value = false
+            }
+        }
+    }
+
+    fun saveAppVersionPolicy(
+        minSupportedVersionCode: Int,
+        latestVersionCode: Int,
+        updateMessage: String,
+        updateUrl: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val policy = com.example.data.firestore.AppVersionPolicy(
+                minSupportedVersionCode = minSupportedVersionCode.coerceAtLeast(1),
+                latestVersionCode = latestVersionCode.coerceAtLeast(minSupportedVersionCode.coerceAtLeast(1)),
+                updateMessage = updateMessage.trim().take(300),
+                updateUrl = updateUrl.trim().take(512)
+            )
+            val res = firestoreSyncManager.saveAppVersionPolicy(policy)
+            res.onSuccess {
+                _appVersionPolicy.value = policy
+                logAdminCriticalActivity(
+                    action = "VERSION_POLICY_UPDATED",
+                    targetType = "agency_config",
+                    targetId = "app_version_policy",
+                    summary = "Updated minSupportedVersionCode=${policy.minSupportedVersionCode}, latest=${policy.latestVersionCode}"
+                )
+                _uiMessage.value = UiMessage.Success("App version policy updated.")
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error("Version policy update failed: ${err.message}")
+            }
+            onResult(res)
+        }
+    }
+
+    private val _activityLogs = MutableStateFlow<List<com.example.data.firestore.ActivityLogRecord>>(emptyList())
+    val activityLogs: StateFlow<List<com.example.data.firestore.ActivityLogRecord>> = _activityLogs.asStateFlow()
+
+    private val _isLoadingActivityLogs = MutableStateFlow(false)
+    val isLoadingActivityLogs: StateFlow<Boolean> = _isLoadingActivityLogs.asStateFlow()
+
+    fun loadActivityLogs() {
+        if (!_isCloudEmailVerifiedForSync.value || !isFirebaseCloudSyncAllowed()) {
+            _uiMessage.value = UiMessage.Error("Connect Primary Admin Google account first.")
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingActivityLogs.value = true
+            val res = firestoreSyncManager.fetchLatestActivityLogs(limit = 50L)
+            res.onSuccess { _activityLogs.value = it }
+                .onFailure { err ->
+                    _uiMessage.value = UiMessage.Error(err.message ?: "Failed to load activity logs")
+                }
+            _isLoadingActivityLogs.value = false
+        }
+    }
+
+    fun logAdminCriticalActivity(
+        action: String,
+        targetType: String,
+        targetId: String,
+        summary: String
+    ) {
+        val actorEmail = _firebaseUserEmail.value.trim().lowercase()
+        if (actorEmail.isBlank() || !_isCloudEmailVerifiedForSync.value || !isFirebaseCloudSyncAllowed()) return
+        val actorRole = if (actorEmail == "capvishwavs360d@gmail.com") "ADMIN" else "CO_ADMIN"
+        val deviceId = com.example.util.DeviceSecurityManager.getBoundDeviceId(getApplication())
+        val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+        viewModelScope.launch {
+            firestoreSyncManager.logCriticalActivity(
+                action = action,
+                targetType = targetType,
+                targetId = targetId,
+                summary = summary,
+                actorEmail = actorEmail,
+                actorRole = actorRole,
+                deviceId = deviceId,
+                deviceName = deviceName
+            )
+        }
+    }
+
+    fun changeUserPin(
+        userId: String,
+        newPlainPin: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.updateUserPinHashed(userId, newPlainPin)
+            res.onSuccess { updatedUser ->
+                if (_activeAdminSession.value?.id == updatedUser.id) _activeAdminSession.value = updatedUser
+                if (_activeStaffSession.value?.id == updatedUser.id) _activeStaffSession.value = updatedUser
+                if (_currentUser.value.id == updatedUser.id) _currentUser.value = updatedUser
+                logAdminCriticalActivity(
+                    action = "PIN_CHANGED",
+                    targetType = "user",
+                    targetId = updatedUser.id,
+                    summary = "Updated device PIN for ${updatedUser.name} (${updatedUser.id})"
+                )
+                _uiMessage.value = UiMessage.Success("PIN updated securely for ${updatedUser.name}. (Device-local; resets to default on fresh reinstall.)")
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error(err.message ?: "Failed to update PIN.")
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun setShopArchived(shop: ShopEntity, archived: Boolean) {
+        viewModelScope.launch {
+            val res = repository.setShopArchivedStatus(shop.id, archived)
+            res.onSuccess { updated ->
+                if (isFirebaseCloudSyncAllowed() && _isCloudEmailVerifiedForSync.value) {
+                    firestoreSyncManager.setShopArchivedStatusInFirestore(updated, updated.status)
+                }
+                logAdminCriticalActivity(
+                    action = if (archived) "SHOP_ARCHIVED" else "SHOP_RESTORED",
+                    targetType = "shop",
+                    targetId = shop.id,
+                    summary = "${if (archived) "Archived" else "Restored"} shop ${shop.name} (${shop.id})"
+                )
+                _uiMessage.value = UiMessage.Success(
+                    if (archived) "${shop.name} archived. Historical bills remain intact." else "${shop.name} restored to active shops."
+                )
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error(err.message ?: "Failed to update shop status.")
+            }
+        }
+    }
+
+    fun setProductArchived(product: ProductEntity, archived: Boolean) {
+        viewModelScope.launch {
+            val res = repository.setProductArchived(product.id, archived)
+            res.onSuccess { updated ->
+                if (isFirebaseCloudSyncAllowed() && _isCloudEmailVerifiedForSync.value) {
+                    firestoreSyncManager.setProductArchivedInFirestore(updated, archived)
+                }
+                logAdminCriticalActivity(
+                    action = if (archived) "PRODUCT_ARCHIVED" else "PRODUCT_RESTORED",
+                    targetType = "product",
+                    targetId = product.id,
+                    summary = "${if (archived) "Archived" else "Restored"} product ${product.name} (${product.id})"
+                )
+                _uiMessage.value = UiMessage.Success(
+                    if (archived) "${product.name} archived. Historical bills remain intact." else "${product.name} restored to active catalog."
+                )
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error(err.message ?: "Failed to update product archive status.")
+            }
+        }
+    }
+
+    suspend fun exportLocalBackupJsonString(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bundle = com.example.data.drive.AgencyBackupSerializer.serializeSnapshot(
+                database = database,
+                appVersionName = com.example.BuildConfig.VERSION_NAME
+            )
+            bundle.jsonContent
+        }
+    }
+
+    fun inspectLocalBackupJson(rawJson: String): Result<com.example.data.drive.LocalJsonBackupPreview> =
+        com.example.data.drive.AgencyBackupSerializer.inspectLocalBackupJson(rawJson)
+
+    fun importLocalBackupJson(rawJson: String, onResult: (Result<String>) -> Unit = {}) {
+        val admin = _activeAdminSession.value
+        if (admin == null) {
+            val err = IllegalStateException("Only Admin can import local JSON backups.")
+            _uiMessage.value = UiMessage.Error(err.message!!)
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                com.example.data.drive.AgencyBackupSerializer.importLocalBackupJsonSafely(
+                    database = database,
+                    rawJson = rawJson,
+                    actorId = admin.id,
+                    actorName = admin.name
+                )
+            }
+            res.onSuccess { report ->
+                val msg = "Imported ${report.shopsRestored} shops, ${report.productsRestored} products, ${report.ordersRestored} orders safely."
+                logAdminCriticalActivity(
+                    action = "LOCAL_JSON_IMPORT",
+                    targetType = "backup",
+                    targetId = "saf_json",
+                    summary = msg
+                )
+                _uiMessage.value = UiMessage.Success(msg)
+                onResult(Result.success(msg))
+            }.onFailure { err ->
+                val msg = err.message ?: "JSON import failed."
+                _uiMessage.value = UiMessage.Error(msg)
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun dismissFreshInstallRestorePrompt() {
+        _showFreshInstallRestorePrompt.value = false
+    }
+
+    private fun checkFreshInstallRestorePrompt(user: UserEntity) {
+        val prefs = getApplication<Application>().getSharedPreferences("vj_restore_prefs", Context.MODE_PRIVATE)
+        val key = "last_restored_at_${user.role.name}_${user.id}"
+        val lastAt = prefs.getLong(key, 0L)
+        val lastSummary = prefs.getString("last_restored_summary_${user.role.name}_${user.id}", "Not restored yet").orEmpty()
+        _restoreStatus.value = com.example.data.firestore.RoleScopedRestoreStatus(
+            lastRestoredAtMs = lastAt,
+            summaryText = lastSummary,
+            selectedDateRange = _selectedRestoreDateRange.value
+        )
+        viewModelScope.launch {
+            val shopCount = withContext(Dispatchers.IO) { database.shopDao().getAllShopsList().size }
+            if (lastAt == 0L || shopCount == 0) {
+                _showFreshInstallRestorePrompt.value = true
+            }
+        }
+        refreshAppVersionPolicyOnce()
+    }
+
+    fun restoreRoleScopedDataNow() {
+        val activeUser = _activeAdminSession.value ?: _activeStaffSession.value
+        if (activeUser == null) {
+            _uiMessage.value = UiMessage.Error("Log in first to restore your data.")
+            return
+        }
+        if (!_isCloudEmailVerifiedForSync.value || !isFirebaseCloudSyncAllowed()) {
+            _uiMessage.value = UiMessage.Error("Connect your authorized Google account in Profile before restoring.")
+            return
+        }
+        if (!networkMonitor.isNetworkOnline.value) {
+            _uiMessage.value = UiMessage.Error("You are offline. Connect to internet to restore cloud data.")
+            return
+        }
+        if (_isRestoringFromCloud.value) return
+        _isRestoringFromCloud.value = true
+        _showFreshInstallRestorePrompt.value = false
+        val chosenRange = _selectedRestoreDateRange.value
+        viewModelScope.launch {
+            try {
+                val res = com.example.data.firestore.RoleScopedRestoreManager.restoreFromFirestore(
+                    db = com.google.firebase.firestore.FirebaseFirestore.getInstance(),
+                    database = database,
+                    role = activeUser.role,
+                    staffId = activeUser.id,
+                    route = activeUser.route,
+                    dateRange = chosenRange
+                )
+                val summary = com.example.data.firestore.RoleScopedRestorePlanner.formatRestoreSummary(res)
+                val prefs = getApplication<Application>().getSharedPreferences("vj_restore_prefs", Context.MODE_PRIVATE)
+                prefs.edit()
+                    .putLong("last_restored_at_${activeUser.role.name}_${activeUser.id}", res.restoredAtMs)
+                    .putString("last_restored_summary_${activeUser.role.name}_${activeUser.id}", summary)
+                    .apply()
+                _restoreStatus.value = com.example.data.firestore.RoleScopedRestoreStatus(
+                    lastRestoredAtMs = res.restoredAtMs,
+                    summaryText = summary,
+                    failedCollections = res.failedCollections,
+                    selectedDateRange = chosenRange
+                )
+                if (activeUser.role == UserRole.ADMIN) {
+                    logAdminCriticalActivity(
+                        action = "CLOUD_RESTORE",
+                        targetType = "firestore",
+                        targetId = chosenRange.name,
+                        summary = summary
+                    )
+                }
+                if (res.isPartialFailure) {
+                    _uiMessage.value = UiMessage.Info(summary)
+                } else {
+                    _uiMessage.value = UiMessage.Success(summary)
+                }
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Restore failed: ${e.localizedMessage ?: "Unknown error"}")
+            } finally {
+                _isRestoringFromCloud.value = false
+            }
+        }
+    }
+
+    fun backupPendingDataNow() {
+        if (!_isCloudEmailVerifiedForSync.value || !isFirebaseCloudSyncAllowed()) {
+            _uiMessage.value = UiMessage.Error("Connect your authorized Google account in Profile before backing up.")
+            return
+        }
+        triggerCloudSync()
+        _uiMessage.value = UiMessage.Info("Syncing pending local records to Cloud...")
+    }
+
     fun loginWithRoleAuth(
         identifier: String,
         pinOrPassword: String,
@@ -2984,22 +3568,31 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
+            val lockout = com.example.util.DeviceSecurityManager.getPinLockoutState(getApplication())
+            if (lockout.isLockedOut) {
+                val lockMsg = "Too many failed attempts. Try again in ${lockout.remainingSeconds}s."
+                _uiMessage.value = UiMessage.Error(lockMsg)
+                onError(lockMsg)
+                return@launch
+            }
             _authLoading.value = true
             try {
                 if (role == UserRole.ADMIN) {
                     val result = repository.authenticateAdmin(identifier, pinOrPassword)
                     result.onSuccess { admin ->
+                        com.example.util.DeviceSecurityManager.resetPinLockout(getApplication())
                         val adminEmail = admin.email.trim().lowercase()
                         val fbUser = if (isFirebaseCloudSyncAllowed()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
                         } else null
                         val fbEmail = fbUser?.email.orEmpty().trim().lowercase()
 
-                        // Prevent cross-user session leakage on shared phones
-                        if (fbUser != null && adminEmail.isNotBlank() && fbEmail != adminEmail) {
+                        // Never reuse an Employee Gmail or mismatched FirebaseAuth token for Admin
+                        if (fbUser != null && (adminEmail.isBlank() || fbEmail != adminEmail)) {
                             signOutFirebaseAuthSession()
                         }
 
+                        _currentAdminSessionId.value = UUID.randomUUID().toString()
                         _activeAdminSession.value = admin
                         _activeStaffSession.value = null
                         _currentUser.value = admin
@@ -3009,7 +3602,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         val validFbUser = if (isFirebaseCloudSyncAllowed()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
                         } else null
-                        if (validFbUser != null) {
+                        val validFbEmail = validFbUser?.email.orEmpty().trim().lowercase()
+                        if (validFbUser != null && adminEmail.isNotBlank() && validFbEmail == adminEmail) {
                             firebaseRoleStore.saveRoleBinding(validFbUser.uid, validFbUser.email.orEmpty(), UserRole.ADMIN, admin.id)
                             _isCloudEmailVerifiedForSync.value = true
                             _firebaseAuthRoleState.value = _firebaseAuthRoleState.value.copy(
@@ -3025,23 +3619,34 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                             startAdminDirectorySyncChannel(admin)
                             startCloudRealtimeSyncChannels()
                             ensureAdminOrdersSnapshotListenerActive()
+                            registerAndObserveCloudAdminSession(admin, validFbEmail)
                             launch {
                                 withContext(Dispatchers.IO) { repository.ensureCsvCatalogComplete() }
                                 firestoreSyncManager.syncCatalogReplacementToFirestore(repository.getAllProductsSnapshot())
                                 firestoreSyncManager.syncAllCategoriesToFirestore(repository.getAllCategoriesList())
                             }
+                        } else {
+                            // PIN-only Admin mode until Admin explicitly signs in with Google inside Admin Profile
+                            _isCloudEmailVerifiedForSync.value = false
+                            _isFirestoreConnected.value = false
                         }
                         syncOrdersWithGoogleSheetSilentlyIfReady()
                         _uiMessage.value = UiMessage.Success("Admin session authorized: ${admin.name}")
                         onSuccess(admin)
                     }.onFailure { err ->
-                        val errorMsg = err.message ?: "Invalid credentials for selected role"
+                        val updated = com.example.util.DeviceSecurityManager.recordFailedPinAttempt(getApplication())
+                        val errorMsg = if (updated.isLockedOut) {
+                            "Too many wrong attempts. Locked for ${updated.remainingSeconds}s."
+                        } else {
+                            err.message ?: "Invalid credentials for selected role"
+                        }
                         _uiMessage.value = UiMessage.Error(errorMsg)
                         onError(errorMsg)
                     }
                 } else {
                     val result = repository.authenticateStaff(identifier, pinOrPassword)
                     result.onSuccess { staff ->
+                        com.example.util.DeviceSecurityManager.resetPinLockout(getApplication())
                         val staffEmail = staff.email.trim().lowercase()
                         val fbUser = if (isFirebaseCloudSyncAllowed()) {
                             runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -3131,7 +3736,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         _uiMessage.value = UiMessage.Success("Welcome, ${staff.name}! Route locked to: ${staff.route}")
                         onSuccess(staff)
                     }.onFailure { err ->
-                        val errorMsg = err.message ?: "Invalid credentials for selected role"
+                        val updated = com.example.util.DeviceSecurityManager.recordFailedPinAttempt(getApplication())
+                        val errorMsg = if (updated.isLockedOut) {
+                            "Too many wrong attempts. Locked for ${updated.remainingSeconds}s."
+                        } else {
+                            err.message ?: "Invalid credentials for selected role"
+                        }
                         _uiMessage.value = UiMessage.Error(errorMsg)
                         onError(errorMsg)
                     }
@@ -3302,32 +3912,31 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
      * Logs out Admin session. Admin & Inward will require re-authentication.
      */
     fun logoutAdmin() {
-        _activeAdminSession.value = null
-        if (_activeStaffSession.value == null) {
-            _currentUser.value = unauthenticatedUserPlaceholder
-            _isLoggedIn.value = false
-            clearPersistedSession()
-            signOutFirebaseAuthSession()
-        } else {
-            _activeStaffSession.value?.let { staff ->
-                _currentUser.value = staff
-                persistAuthenticatedSession(staff)
-                val fbEmail = runCatching { Firebase.auth.currentUser?.email }.getOrNull().orEmpty().trim().lowercase()
-                if (staff.email.isBlank() || fbEmail != staff.email.trim().lowercase()) {
-                    signOutFirebaseAuthSession()
-                }
+        val sid = _currentAdminSessionId.value
+        val actor = _firebaseUserEmail.value.trim().lowercase()
+        if (sid.isNotBlank() && actor.isNotBlank() && isFirebaseCloudSyncAllowed()) {
+            viewModelScope.launch {
+                runCatching { firestoreSyncManager.revokeAdminSession(sid, actor) }
             }
         }
-        clearNewInboundOrderAlert()
+        clearAdminSessionStateAndListeners()
+        signOutFirebaseAuthSession()
         _uiMessage.value = UiMessage.Info("Admin session closed securely.")
     }
 
     /**
-     * Logs out Staff session.
+     * Logs out Staff session and clears in-memory carts, drafts, and operational listeners.
      */
     fun logoutStaff() {
         _activeStaffSession.value = null
+        _cartItems.value = emptyList()
+        _selectedShopForOrder.value = null
+        clearNewInboundOrderAlert()
         if (_activeAdminSession.value == null) {
+            firestoreSyncManager.stopOperationalListeners()
+            stopRepositorySnapshotCollectors()
+            firestoreCashClosingRepository.stopObserving()
+            _isFirestoreConnected.value = false
             _currentUser.value = unauthenticatedUserPlaceholder
             _isLoggedIn.value = false
             clearPersistedSession()
@@ -3350,12 +3959,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun logout() {
+        clearAdminSessionStateAndListeners()
         _activeAdminSession.value = null
         _activeStaffSession.value = null
         _currentUser.value = unauthenticatedUserPlaceholder
         _isLoggedIn.value = false
         clearPersistedSession()
         _cartItems.value = emptyList()
+        _selectedShopForOrder.value = null
         clearNewInboundOrderAlert()
         signOutFirebaseAuthSession()
         _uiMessage.value = UiMessage.Info("Logged out safely from VJ Agency session.")
@@ -5919,6 +6530,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         startCloudRealtimeSyncChannels()
                     }
                     if (firebaseReady && networkMonitor.isNetworkOnline.value) {
+                        repository.retryFailedOutboxEvents()
                         LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "TRIGGER_CLOUD_SYNC")
                     }
                     val result = syncPendingOutboxWithFirestoreInternal()
@@ -7260,5 +7872,26 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         otaUpdateManager.release()
         firestoreCashClosingRepository.stopObserving()
         firestoreSyncManager.stopListeners()
+    }
+}
+
+object AdminInactivityLockEvaluator {
+    const val BACKGROUND_LOCK_MS = 2L * 60L * 1000L
+    const val IDLE_LOCK_MS = 5L * 60L * 1000L
+
+    fun shouldLockForBackground(
+        isPinOnlyAdmin: Boolean,
+        isGooglePickerActive: Boolean,
+        backgroundDurationMs: Long
+    ): Boolean {
+        return isPinOnlyAdmin && !isGooglePickerActive && backgroundDurationMs > BACKGROUND_LOCK_MS
+    }
+
+    fun shouldLockForIdle(
+        isPinOnlyAdmin: Boolean,
+        isGooglePickerActive: Boolean,
+        idleDurationMs: Long
+    ): Boolean {
+        return isPinOnlyAdmin && !isGooglePickerActive && idleDurationMs > IDLE_LOCK_MS
     }
 }

@@ -49,7 +49,8 @@ data class ProductEntity(
     val purchaseCost: Double, // Tray Purchase Rate from supplier (₹ per full tray, Hidden from Staff!)
     val updatedAt: Long = System.currentTimeMillis(),
     val packSize: String = "", // Product-specific quantity size e.g. "500ML", "200G", "75ML", "100ML"
-    val trayCount: Int = 1 // Product-specific pieces/units per tray e.g. 28, 24, 12, 61, 6, 108
+    val trayCount: Int = 1, // Product-specific pieces/units per tray e.g. 28, 24, 12, 61, 6, 108
+    val isArchived: Boolean = false
 ) {
     /** Safe positive pieces-per-tray divisor for all piece/tray conversions. */
     val safeTrayCount: Int

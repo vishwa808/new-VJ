@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
@@ -48,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.model.ShopEntity
-import com.example.data.service.OpenStreetMapService
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.AlertAmberBg
@@ -82,7 +83,9 @@ import com.example.ui.theme.WarmOffWhite
 import com.example.util.AppSoundEffectManager
 import com.example.util.GeminiBusinessAdvisorService
 import com.example.util.GeminiShopSuggestion
-import com.google.android.gms.location.LocationServices
+import com.example.util.GoogleMapsLinkParser
+import com.example.util.GpsAccuracyTier
+import com.example.util.LocationCaptureHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,100 +112,98 @@ fun AddShopDialog(
     var address by remember { mutableStateOf("") }
     var route by remember { mutableStateOf(initialRoute.ifEmpty { "Route 1: Central Bazaar & Station Beat" }) }
 
-    // GPS Current Location Detection & Embedded OpenStreetMap (Leaflet.js) Pin State
     val context = LocalContext.current
-    val osmService = remember(context) { OpenStreetMapService(context) }
     var isDetectingLocation by remember { mutableStateOf(false) }
     var locationStatusMessage by remember { mutableStateOf<String?>(null) }
     var locationCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var capturedAccuracyMeters by remember { mutableStateOf<Float?>(null) }
+    var capturedAccuracyTier by remember { mutableStateOf<GpsAccuracyTier?>(null) }
+    var showGpsDisabledDialog by remember { mutableStateOf(false) }
+    var mapsLinkInput by remember { mutableStateOf("") }
+    var isResolvingLink by remember { mutableStateOf(false) }
+    var showManualCoords by remember { mutableStateOf(false) }
+    var manualLatInput by remember { mutableStateOf("") }
+    var manualLngInput by remember { mutableStateOf("") }
     var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(LocationCaptureHelper.hasAnyLocationPermission(context))
     }
 
-    fun reverseGeocodeAndFillAddress(lat: Double, lng: Double, sourcePrefix: String) {
+    fun applyCapturedPin(
+        lat: Double,
+        lng: Double,
+        sourcePrefix: String,
+        accuracyMeters: Float? = null,
+        tier: GpsAccuracyTier? = null,
+        forceAddressUpdate: Boolean = false
+    ) {
+        if (!GoogleMapsLinkParser.isValidCoordinatePair(lat, lng)) {
+            locationStatusMessage = "Rejected invalid coordinates ($lat, $lng)."
+            isDetectingLocation = false
+            return
+        }
         locationCoords = Pair(lat, lng)
-        coroutineScope.launch(Dispatchers.IO) {
-            var detectedAddress: String? = null
-            // 1. Free OpenStreetMap Nominatim reverse geocoding first
-            try {
-                detectedAddress = osmService.reverseGeocode(lat, lng)?.shortAddress
-            } catch (e: Exception) {
-                Log.w("AddShopDialog", "Nominatim reverse geocode failed: ${e.message}")
-            }
-            // 2. Fallback to Android platform Geocoder if offline/rate-limited
-            if (detectedAddress.isNullOrBlank()) {
-                try {
-                    val geocoder = Geocoder(context, Locale.getDefault())
-                    @Suppress("DEPRECATION")
-                    val results = geocoder.getFromLocation(lat, lng, 1)
-                    if (!results.isNullOrEmpty()) {
-                        val a = results[0]
-                        val parts = mutableListOf<String>()
-                        if (!a.featureName.isNullOrBlank() && a.featureName != a.subThoroughfare) parts.add(a.featureName)
-                        if (!a.thoroughfare.isNullOrBlank()) parts.add(a.thoroughfare)
-                        if (!a.subLocality.isNullOrBlank()) parts.add(a.subLocality)
-                        if (!a.locality.isNullOrBlank()) parts.add(a.locality)
-                        if (!a.postalCode.isNullOrBlank()) parts.add(a.postalCode)
-                        detectedAddress = parts.filter { it.isNotBlank() }.joinToString(", ")
-                    }
-                } catch (e: Exception) {
-                    Log.w("AddShopDialog", "Geocoder failed: ${e.message}")
-                }
-            }
+        manualLatInput = String.format(Locale.US, "%.6f", lat)
+        manualLngInput = String.format(Locale.US, "%.6f", lng)
+        capturedAccuracyMeters = accuracyMeters
+        capturedAccuracyTier = tier
+        val coordLabel = String.format(Locale.US, "%.5f, %.5f", lat, lng)
+        locationStatusMessage = if (accuracyMeters != null) {
+            "$sourcePrefix: $coordLabel (±${accuracyMeters.toInt()}m)"
+        } else {
+            "$sourcePrefix: $coordLabel"
+        }
 
-            withContext(Dispatchers.Main) {
-                val coordLabel = String.format(Locale.US, "%.5f, %.5f", lat, lng)
-                if (!detectedAddress.isNullOrBlank()) {
-                    address = detectedAddress
-                    locationStatusMessage = "$sourcePrefix: $coordLabel"
-                } else {
-                    address = "GPS: $coordLabel"
-                    locationStatusMessage = "$sourcePrefix ($coordLabel)"
+        if (address.isBlank() || forceAddressUpdate) {
+            coroutineScope.launch {
+                val detected = LocationCaptureHelper.reverseGeocodeAddress(context, lat, lng)
+                if (!detected.isNullOrBlank() && (address.isBlank() || forceAddressUpdate)) {
+                    address = detected
                 }
-                isDetectingLocation = false
-                AppSoundEffectManager.playSuccess()
             }
         }
     }
 
     fun performLocationDetection() {
+        if (!LocationCaptureHelper.hasFineLocationPermission(context)) {
+            locationStatusMessage = "Approximate location only. Please grant Precise Location for accurate shop pinning."
+            return
+        }
+        if (!LocationCaptureHelper.isLocationEnabled(context)) {
+            showGpsDisabledDialog = true
+            locationStatusMessage = "Device GPS / Location Services are turned off."
+            return
+        }
         isDetectingLocation = true
-        locationStatusMessage = "Acquiring current GPS location for map pin..."
-        try {
-            val fusedClient = LocationServices.getFusedLocationProviderClient(context)
-            fusedClient.getCurrentLocation(
-                com.example.data.service.DistributionLocationTracker.BALANCED_POWER_PRIORITY,
-                null
+        locationStatusMessage = "Locking GPS..."
+        coroutineScope.launch {
+            val res = LocationCaptureHelper.captureHighAccuracyLocation(
+                context = context,
+                timeoutMs = 20_000L,
+                onProgress = { status, _ -> locationStatusMessage = status }
             )
-                .addOnSuccessListener { loc: Location? ->
-                    if (loc != null) {
-                        reverseGeocodeAndFillAddress(loc.latitude, loc.longitude, "Pinned from GPS")
-                    } else {
-                        fusedClient.lastLocation.addOnSuccessListener { lastLoc: Location? ->
-                            if (lastLoc != null) {
-                                reverseGeocodeAndFillAddress(lastLoc.latitude, lastLoc.longitude, "Pinned from last GPS")
-                            } else {
-                                locationStatusMessage = "GPS fix unavailable. Tap the map to drop a pin or enter address manually."
-                                isDetectingLocation = false
-                            }
-                        }.addOnFailureListener {
-                            locationStatusMessage = "Could not fetch GPS fix. Tap the map or enter manually."
-                            isDetectingLocation = false
-                        }
+            res.onSuccess { fix ->
+                applyCapturedPin(
+                    lat = fix.latitude,
+                    lng = fix.longitude,
+                    sourcePrefix = "GPS Pin",
+                    accuracyMeters = fix.accuracyMeters,
+                    tier = fix.tier
+                )
+                AppSoundEffectManager.playSuccess()
+            }.onFailure { err ->
+                when (err.message) {
+                    "GPS_DISABLED" -> {
+                        showGpsDisabledDialog = true
+                        locationStatusMessage = "Device GPS is off. Enable Location Services."
+                    }
+                    "PRECISE_LOCATION_REQUIRED" -> {
+                        locationStatusMessage = "Switch to Precise Location in permission settings for shop pin accuracy."
+                    }
+                    else -> {
+                        locationStatusMessage = err.message ?: "GPS fix unavailable. Paste a Google Maps link or enter manually."
                     }
                 }
-                .addOnFailureListener { e ->
-                    locationStatusMessage = "Location error: ${e.message ?: "Failed"}"
-                    isDetectingLocation = false
-                }
-        } catch (e: SecurityException) {
-            locationStatusMessage = "Location permission required"
-            isDetectingLocation = false
-        } catch (e: Exception) {
-            locationStatusMessage = "Location fetch failed: ${e.message}"
+            }
             isDetectingLocation = false
         }
     }
@@ -213,17 +214,12 @@ fun AddShopDialog(
         val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         hasLocationPermission = fineGranted || coarseGranted
-        if (hasLocationPermission) {
+        if (fineGranted) {
             performLocationDetection()
+        } else if (coarseGranted) {
+            locationStatusMessage = "Approximate location granted. Switch to Precise Location for shop pin accuracy."
         } else {
-            locationStatusMessage = "Location permission denied. Tap map to pin or enter address manually."
-        }
-    }
-
-    // Auto-pin current GPS location immediately when dialog opens if permission is already granted
-    LaunchedEffect(isOpen) {
-        if (isOpen && hasLocationPermission && locationCoords == null) {
-            performLocationDetection()
+            locationStatusMessage = "Location permission denied. Paste a Google Maps link or enter address manually."
         }
     }
 
@@ -551,58 +547,226 @@ fun AddShopDialog(
                     }
                 }
 
-                // Embedded OpenStreetMap (Leaflet.js) Pin Picker & Nominatim Address Auto-fill
+                // Google Maps Pin Picker & High-Accuracy GPS Location Card
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RetailerOsmMapPinCard(
-                        pinnedCoords = locationCoords,
-                        shopLabel = shopName.trim(),
-                        isDetectingLocation = isDetectingLocation,
-                        onRequestCurrentLocation = {
-                            AppSoundEffectManager.playMapPin()
-                            val hasFine = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.ACCESS_FINE_LOCATION
-                            ) == PackageManager.PERMISSION_GRANTED
-                            val hasCoarse = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.ACCESS_COARSE_LOCATION
-                            ) == PackageManager.PERMISSION_GRANTED
-                            hasLocationPermission = hasFine || hasCoarse
-                            if (hasLocationPermission) {
-                                performLocationDetection()
-                            } else {
-                                locationPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION
-                                    )
+                    Surface(
+                        color = CardSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("google_maps_pin_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Shop Location Pin (Google Maps)",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = PrimaryInk
                                 )
+                                val tier = capturedAccuracyTier
+                                if (tier != null) {
+                                    val badgeColor = when (tier) {
+                                        GpsAccuracyTier.GOOD -> ForestGreen
+                                        GpsAccuracyTier.FAIR -> AlertAmber
+                                        GpsAccuracyTier.WEAK -> CrimsonError
+                                    }
+                                    Surface(
+                                        color = badgeColor.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "${capturedAccuracyMeters?.toInt() ?: 0}m • ${tier.name}",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
                             }
-                        },
-                        onMapLocationPinned = { lat, lng ->
-                            AppSoundEffectManager.playMapPin()
-                            isDetectingLocation = true
-                            reverseGeocodeAndFillAddress(lat, lng, "Pin adjusted on OpenStreetMap")
-                        },
-                        onNominatimPlaceSelected = { place ->
-                            AppSoundEffectManager.playMapPin()
-                            locationCoords = Pair(place.latitude, place.longitude)
-                            address = place.shortAddress
-                            val coordLabel = String.format(Locale.US, "%.5f, %.5f", place.latitude, place.longitude)
-                            locationStatusMessage = "Located via Nominatim: $coordLabel"
-                            isDetectingLocation = false
-                        },
-                        onOpenExternalOsmMap = { lat, lng ->
-                            osmService.openExternalOsmLocation(
-                                lat = lat,
-                                lng = lng,
-                                label = shopName.trim().ifBlank { "New Retailer Shop" }
-                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        AppSoundEffectManager.playMapPin()
+                                        if (LocationCaptureHelper.hasFineLocationPermission(context)) {
+                                            performLocationDetection()
+                                        } else {
+                                            locationPermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        }
+                                    },
+                                    enabled = !isDetectingLocation,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_use_current_location")
+                                ) {
+                                    Text(
+                                        text = if (isDetectingLocation) "Locking GPS..." else "Use Current Location",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val lat = locationCoords?.first ?: 10.4812
+                                        val lng = locationCoords?.second ?: 77.7541
+                                        GoogleMapsLinkParser.launchGoogleMapsIntent(
+                                            context = context,
+                                            primaryUriString = GoogleMapsLinkParser.buildGoogleMapsPinUri(lat, lng, shopName.ifBlank { "Shop Pin" }),
+                                            fallbackBrowserUrl = GoogleMapsLinkParser.buildGoogleMapsBrowserUrl(lat, lng)
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_open_google_maps_picker")
+                                ) {
+                                    Text("Open Google Maps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = mapsLinkInput,
+                                    onValueChange = { mapsLinkInput = it },
+                                    label = { Text("Paste Google Maps Link or lat, lng") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = AgencyInputDefaults.inputColors(),
+                                    modifier = Modifier.weight(1f).testTag("input_google_maps_link")
+                                )
+                                Button(
+                                    onClick = {
+                                        isResolvingLink = true
+                                        coroutineScope.launch {
+                                            val res = GoogleMapsLinkParser.resolveAndParseGoogleMapsInput(mapsLinkInput)
+                                            res.onSuccess { parsed ->
+                                                applyCapturedPin(
+                                                    lat = parsed.latitude,
+                                                    lng = parsed.longitude,
+                                                    sourcePrefix = "Maps Link (${parsed.source})"
+                                                )
+                                                AppSoundEffectManager.playSuccess()
+                                            }.onFailure { err ->
+                                                locationStatusMessage = err.message ?: "Invalid Google Maps link."
+                                            }
+                                            isResolvingLink = false
+                                        }
+                                    },
+                                    enabled = mapsLinkInput.isNotBlank() && !isResolvingLink,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("btn_extract_maps_pin")
+                                ) {
+                                    Text(if (isResolvingLink) "..." else "Extract Pin", fontSize = 12.sp)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (locationCoords != null) {
+                                    TextButton(
+                                        onClick = {
+                                            val (lat, lng) = locationCoords ?: return@TextButton
+                                            applyCapturedPin(lat, lng, "Address Updated", forceAddressUpdate = true)
+                                        }
+                                    ) {
+                                        Text("Update Address from Pin", fontSize = 11.5.sp, color = ForestGreen)
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                TextButton(onClick = { showManualCoords = !showManualCoords }) {
+                                    Text(if (showManualCoords) "Hide Manual Coords" else "Manual Lat/Lng", fontSize = 11.5.sp)
+                                }
+                            }
+
+                            if (showManualCoords) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = manualLatInput,
+                                        onValueChange = { manualLatInput = it },
+                                        label = { Text("Latitude") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = manualLngInput,
+                                        onValueChange = { manualLngInput = it },
+                                        label = { Text("Longitude") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val lat = manualLatInput.trim().toDoubleOrNull()
+                                        val lng = manualLngInput.trim().toDoubleOrNull()
+                                        if (lat != null && lng != null && GoogleMapsLinkParser.isValidCoordinatePair(lat, lng)) {
+                                            applyCapturedPin(lat, lng, "Manual Pin")
+                                        } else {
+                                            locationStatusMessage = "Enter valid non-zero Latitude (-90..90) and Longitude (-180..180)."
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Apply Manual Coordinates", fontSize = 12.sp)
+                                }
+                            }
                         }
-                    )
+                    }
+
+                    if (showGpsDisabledDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showGpsDisabledDialog = false },
+                            title = { Text("Turn On Device GPS", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                            text = { Text("Location Services are turned off. Enable GPS in Settings for accurate shop pinning.") },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showGpsDisabledDialog = false
+                                        runCatching {
+                                            context.startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite)
+                                ) {
+                                    Text("Open GPS Settings")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showGpsDisabledDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
 
                     OutlinedTextField(
                         value = address,
