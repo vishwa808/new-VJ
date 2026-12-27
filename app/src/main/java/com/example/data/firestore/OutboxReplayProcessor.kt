@@ -167,10 +167,15 @@ object OutboxReplayProcessor {
                                 retriableFailures++
                             }
                             val rawMsg = err?.message?.takeIf { it.isNotBlank() } ?: "Firestore sync failed"
+                            val opPrefix = "[${event.eventType}/${event.entityId}]"
                             fsError = if (errCode != null && !rawMsg.contains(errCode, ignoreCase = true)) {
-                                "$errCode: $rawMsg"
+                                "$opPrefix $errCode: $rawMsg"
                             } else {
-                                rawMsg
+                                "$opPrefix $rawMsg"
+                            }
+                            Log.e("VJ_SYNC", "Outbox failure $fsError (code=$errCode)")
+                            if (errCode == "PERMISSION_DENIED" || errCode == "RESOURCE_EXHAUSTED") {
+                                com.example.data.service.CloudSyncTelemetryStore.tripAutoRetryBreaker(errCode, fsError)
                             }
                             lastFsFailure = fsError to errCode
                         }

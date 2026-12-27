@@ -79,7 +79,8 @@ data class LiveSyncTelemetryState(
     val lastSyncTriggerReason: String = "STANDBY",
     val lastError: String? = null,
     val lastErrorCode: String? = null,
-    val lastFailedCollection: String? = null
+    val lastFailedCollection: String? = null,
+    val hasServerConfirmedSnapshot: Boolean = false
 ) {
     val activeCoreListenerCount: Int
         get() = listOf(
@@ -132,7 +133,8 @@ object LiveSyncStatusRegistry {
                 old.ordersListenerError == new.ordersListenerError &&
                 old.retailersListenerError == new.retailersListenerError &&
                 old.lastErrorCode == new.lastErrorCode &&
-                old.lastFailedCollection == new.lastFailedCollection
+                old.lastFailedCollection == new.lastFailedCollection &&
+                old.hasServerConfirmedSnapshot == new.hasServerConfirmedSnapshot
         }
 
     private val _scopeConfig = MutableStateFlow(LiveSyncScopeConfig())
@@ -698,6 +700,44 @@ object CloudSyncTelemetryStore {
         _syncLogs.update { current -> (listOf(item) + current).take(60) }
     }
 
+    @Volatile
+    private var autoRetryHaltedUntilMs: Long = 0L
+
+    @Volatile
+    private var autoRetryHaltReasonCode: String? = null
+
+    private const val AUTO_RETRY_COOLDOWN_MS = 20L * 60L * 1000L // 20 minutes
+
+    fun tripAutoRetryBreaker(errorCode: String?, reason: String? = null, nowMs: Long = System.currentTimeMillis()) {
+        val normCode = errorCode?.trim()?.uppercase()
+        if (normCode == "PERMISSION_DENIED" || normCode == "RESOURCE_EXHAUSTED") {
+            autoRetryHaltedUntilMs = nowMs + AUTO_RETRY_COOLDOWN_MS
+            autoRetryHaltReasonCode = normCode
+            recordHealthTransition(
+                previousState = "RETRYING",
+                newState = "HALTED($normCode)",
+                reason = reason?.take(120) ?: "Auto-retries halted for 20m due to $normCode",
+                errorCode = normCode,
+                recoveryResult = "BREAKER_OPEN",
+                atMs = nowMs
+            )
+        }
+    }
+
+    fun isAutoRetryHalted(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = autoRetryHaltedUntilMs
+        return until > 0L && nowMs < until
+    }
+
+    fun autoRetryHaltCode(nowMs: Long = System.currentTimeMillis()): String? {
+        return if (isAutoRetryHalted(nowMs)) autoRetryHaltReasonCode else null
+    }
+
+    fun clearAutoRetryBreaker() {
+        autoRetryHaltedUntilMs = 0L
+        autoRetryHaltReasonCode = null
+    }
+
     fun resetForTest() {
         _snapshot.value = CloudTelemetrySnapshot()
         _hasServerConfirmedSnapshot.value = false
@@ -709,7 +749,61 @@ object CloudSyncTelemetryStore {
         _lastListenerErrorCode.value = null
         _syncLogs.value = defaultLogs
         _healthTransitions.value = emptyList()
+        clearAutoRetryBreaker()
     }
 }
+
+/**
+ * Rate-limiter for active `sync_probes` Firestore read/write checks.
+ * Periodic 15s/45s heartbeats are ALWAYS blocked (zero Spark quota burn).
+ * Only manual refresh, offline->online reconnect, or foreground resume are permitted,
+ * capped at 1 probe per 10 minutes and max 20 probes per rolling hour.
+ */
+object SyncProbeRateLimiter {
+    const val MIN_INTERVAL_MS = 10L * 60L * 1000L // 10 minutes
+    const val HOUR_WINDOW_MS = 60L * 60L * 1000L
+    const val MAX_PROBES_PER_HOUR = 20
+
+    private val allowedTriggers = setOf(
+        "MANUAL",
+        "MANUAL_REFRESH",
+        "NETWORK_RECONNECT",
+        "NETWORK_SWITCH",
+        "FOREGROUND_RESUME",
+        "RESUME"
+    )
+
+    private val probeTimestampsMs = ArrayDeque<Long>()
+
+    @Synchronized
+    fun shouldAllowActiveProbe(triggerReason: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val norm = triggerReason.trim().uppercase()
+        if (norm !in allowedTriggers) return false
+        if (CloudSyncTelemetryStore.isAutoRetryHalted(nowMs)) return false
+
+        while (probeTimestampsMs.isNotEmpty() && (nowMs - probeTimestampsMs.first()) >= HOUR_WINDOW_MS) {
+            probeTimestampsMs.removeFirst()
+        }
+        if (probeTimestampsMs.size >= MAX_PROBES_PER_HOUR) return false
+
+        val lastProbeAt = probeTimestampsMs.lastOrNull()
+        if (lastProbeAt != null && (nowMs - lastProbeAt) < MIN_INTERVAL_MS && norm != "MANUAL" && norm != "MANUAL_REFRESH") {
+            return false
+        }
+        if (lastProbeAt != null && (nowMs - lastProbeAt) < 5_000L) {
+            // Even manual taps are debounced within 5s to prevent double-tap quota spikes
+            return false
+        }
+
+        probeTimestampsMs.addLast(nowMs)
+        return true
+    }
+
+    @Synchronized
+    fun resetForTest() {
+        probeTimestampsMs.clear()
+    }
+}
+
 
 

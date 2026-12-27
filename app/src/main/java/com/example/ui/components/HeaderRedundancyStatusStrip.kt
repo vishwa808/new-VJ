@@ -839,7 +839,8 @@ fun LiveSyncHeartbeatStatusCard(
     }
     fun streamLabel(active: Boolean, err: String?): String = when {
         !err.isNullOrBlank() -> "ERR($err)"
-        active -> "LIVE"
+        active && liveSyncState.hasServerConfirmedSnapshot -> "LIVE"
+        active -> "SYNCING"
         else -> "OFF"
     }
 

@@ -421,37 +421,45 @@ class LiveSyncForegroundService : Service() {
             return
         }
 
-        val db = getSafeFirestore() ?: return
-        val startMs = System.currentTimeMillis()
-        try {
-            withTimeout(PING_TIMEOUT_MS) {
-                db.collection("products")
-                    .limit(1)
-                    .get(Source.SERVER)
-                    .await()
-            }
-            val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            isPingHealthy = true
-            consecutivePingFailures = 0
+        if (CloudSyncTelemetryStore.isAutoRetryHalted()) {
+            val haltCode = CloudSyncTelemetryStore.autoRetryHaltCode() ?: "HALTED"
+            isPingHealthy = false
             isReconnectingNow = false
-            CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = latencyMs)
+            updateSyncState(
+                reason = "AUTO_RETRY_HALTED_$haltCode",
+                pingHealthy = false,
+                reconnecting = false,
+                error = "Sync paused ($haltCode) — tap Sync Now or re-login to retry"
+            )
+            return
+        }
 
-            // Verify listeners are bound; heal if any core listener dropped
+        val db = getSafeFirestore() ?: return
+        try {
+            // Passive 15s check: zero Source.SERVER reads and zero sync_probes writes.
             if (!areAllCoreListenersBound()) {
                 rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = "HEARTBEAT_HEAL_LISTENERS")
             }
 
-            // Flush any lingering outbox items
-            if (pendingOutboxCount > 0) {
+            if (pendingOutboxCount > 0 && !CloudSyncTelemetryStore.isAutoRetryHalted()) {
                 flushOutboxNow(reason = "HEARTBEAT_FLUSH")
             }
+
+            val hasServerSnap = CloudSyncTelemetryStore.hasServerConfirmedSnapshot.value
+            val coreBound = areAllCoreListenersBound()
+            val passiveHealthy = coreBound && (hasServerSnap || isPingHealthy)
+            isPingHealthy = passiveHealthy
+            isReconnectingNow = false
+            val latencyMs = LiveSyncStatusRegistry.SyncStatusStateFlow.value.lastPingLatencyMs
+                .takeIf { it > 0L }
+                ?: CloudSyncTelemetryStore.snapshot.value.lastPingLatencyMs
 
             val resolvedStatus = LiveSyncStatusRegistry.resolveStatus(
                 isNetworkOnline = true,
                 pendingOutboxCount = pendingOutboxCount,
-                isPingHealthy = true,
+                isPingHealthy = passiveHealthy,
                 isReconnecting = false,
-                hasActiveListeners = areAllCoreListenersBound()
+                hasActiveListeners = coreBound
             )
             val nowElapsed = SystemClock.elapsedRealtime()
             val prevState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
@@ -467,6 +475,7 @@ class LiveSyncForegroundService : Service() {
                 prevState.productsListenerActive != prodActive ||
                 prevState.ordersListenerActive != ordersActive ||
                 prevState.retailersListenerActive != retailersActive ||
+                prevState.hasServerConfirmedSnapshot != hasServerSnap ||
                 prevState.lastError != null ||
                 prevState.heartbeatCount == 0L
 
@@ -485,23 +494,21 @@ class LiveSyncForegroundService : Service() {
                         productsListenerActive = prodActive,
                         ordersListenerActive = ordersActive,
                         retailersListenerActive = retailersActive,
+                        hasServerConfirmedSnapshot = hasServerSnap,
                         lastHeartbeatAtMs = System.currentTimeMillis(),
                         lastPingLatencyMs = latencyMs,
                         heartbeatCount = current.heartbeatCount + 1L,
-                        lastSyncTriggerReason = "HEARTBEAT_15S_OK",
+                        lastSyncTriggerReason = "HEARTBEAT_PASSIVE_OK",
                         lastError = null
                     )
                 }
                 refreshForegroundNotification()
             }
-        } catch (timeout: TimeoutCancellationException) {
-            Log.w(TAG, "15s heartbeat ping timed out (> ${PING_TIMEOUT_MS}ms) — force reinitializing listeners")
-            handleHeartbeatFailureAndReconnect("PING_TIMEOUT_4S", timeout)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Exception) {
-            Log.w(TAG, "15s heartbeat ping failed (${err.message}) — attempting self-healing reconnect")
-            handleHeartbeatFailureAndReconnect("PING_ERROR", err)
+            Log.w(TAG, "15s passive heartbeat check failed (${err.message})")
+            handleHeartbeatFailureAndReconnect("HEARTBEAT_CHECK_ERROR", err)
         }
     }
 
@@ -672,10 +679,11 @@ class LiveSyncForegroundService : Service() {
                 .addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val listenerCode = extractFirestoreErrorCode(error) ?: "UNKNOWN"
-                        Log.e("VJ_SYNC", "SnapshotListener[products] failed code=$listenerCode: ${error.localizedMessage ?: error.message}")
+                        Log.e("VJ_SYNC", "SnapshotListener[products] failed code=$listenerCode (admin=$isAdminScope, staff=$cleanStaffId, route=$cleanRoute): ${error.localizedMessage ?: error.message}")
                         productsListenerError = listenerCode
                         lastListenerErrorCode = listenerCode
                         lastFailedCollection = "products"
+                        CloudSyncTelemetryStore.tripAutoRetryBreaker(listenerCode, "[products] ${error.localizedMessage}")
                         CloudSyncTelemetryStore.markListenerError(
                             "[products] ${error.localizedMessage ?: error.message ?: "Products listener error"}",
                             listenerCode
@@ -753,10 +761,11 @@ class LiveSyncForegroundService : Service() {
                 ordersListenerReg = ordersQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val listenerCode = extractFirestoreErrorCode(error) ?: "UNKNOWN"
-                        Log.e("VJ_SYNC", "SnapshotListener[orders] failed code=$listenerCode: ${error.localizedMessage ?: error.message}")
+                        Log.e("VJ_SYNC", "SnapshotListener[orders] failed code=$listenerCode (admin=$isAdminScope, staff=$cleanStaffId, route=$cleanRoute): ${error.localizedMessage ?: error.message}")
                         ordersListenerError = listenerCode
                         lastListenerErrorCode = listenerCode
                         lastFailedCollection = "orders"
+                        CloudSyncTelemetryStore.tripAutoRetryBreaker(listenerCode, "[orders] ${error.localizedMessage}")
                         CloudSyncTelemetryStore.markListenerError(
                             "[orders] ${error.localizedMessage ?: error.message ?: "Orders listener error"}",
                             listenerCode
@@ -829,10 +838,11 @@ class LiveSyncForegroundService : Service() {
                 retailersListenerReg = shopsQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val listenerCode = extractFirestoreErrorCode(error) ?: "UNKNOWN"
-                        Log.e("VJ_SYNC", "SnapshotListener[shops] failed code=$listenerCode: ${error.localizedMessage ?: error.message}")
+                        Log.e("VJ_SYNC", "SnapshotListener[shops] failed code=$listenerCode (admin=$isAdminScope, staff=$cleanStaffId, route=$cleanRoute): ${error.localizedMessage ?: error.message}")
                         retailersListenerError = listenerCode
                         lastListenerErrorCode = listenerCode
                         lastFailedCollection = "shops"
+                        CloudSyncTelemetryStore.tripAutoRetryBreaker(listenerCode, "[shops] ${error.localizedMessage}")
                         CloudSyncTelemetryStore.markListenerError(
                             "[shops] ${error.localizedMessage ?: error.message ?: "Shops listener error"}",
                             listenerCode
@@ -1015,6 +1025,7 @@ class LiveSyncForegroundService : Service() {
         val retErr = retailersListenerError
         val activeErrCode = lastListenerErrorCode
         val activeFailedCol = lastFailedCollection
+        val hasServerSnap = CloudSyncTelemetryStore.hasServerConfirmedSnapshot.value
         val prev = LiveSyncStatusRegistry.SyncStatusStateFlow.value
         val hasMaterialChange = prev.status != resolvedStatus ||
             prev.pendingOutboxCount != pendingOutboxCount ||
@@ -1031,6 +1042,7 @@ class LiveSyncForegroundService : Service() {
             prev.retailersListenerError != retErr ||
             prev.lastErrorCode != activeErrCode ||
             prev.lastFailedCollection != activeFailedCol ||
+            prev.hasServerConfirmedSnapshot != hasServerSnap ||
             prev.lastError != error
 
         if (stopRequestedExplicitly || isServiceDestroyed) return
@@ -1054,7 +1066,8 @@ class LiveSyncForegroundService : Service() {
                 lastSyncTriggerReason = reason,
                 lastError = error,
                 lastErrorCode = activeErrCode,
-                lastFailedCollection = activeFailedCol
+                lastFailedCollection = activeFailedCol,
+                hasServerConfirmedSnapshot = hasServerSnap
             )
         }
         refreshForegroundNotification()

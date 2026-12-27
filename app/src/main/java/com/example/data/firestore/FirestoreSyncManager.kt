@@ -341,7 +341,7 @@ class FirestoreSyncManager(private val context: Context) {
         )
     }
 
-    suspend fun measureFirestorePingLatency(): Long = withContext(Dispatchers.IO) {
+    suspend fun measureFirestorePingLatency(allowServerFallbackToDefault: Boolean = true): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         if (!isFirebaseInitialized() || isPlaceholderGoogleServices(context)) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
@@ -368,31 +368,55 @@ class FirestoreSyncManager(private val context: Context) {
             return@withContext elapsed
         }
         try {
-            db.collection("products")
-                .limit(1)
-                .get(Source.SERVER)
-                .await()
+            val snap = try {
+                kotlinx.coroutines.withTimeout(4_000L) {
+                    db.collection("products")
+                        .limit(1)
+                        .get(Source.SERVER)
+                        .await()
+                }
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                val code = extractFirestoreErrorCode(serverErr)
+                if (allowServerFallbackToDefault && code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
+                    Log.w("VJ_SYNC", "[products/ping] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    db.collection("products")
+                        .limit(1)
+                        .get(Source.DEFAULT)
+                        .await()
+                } else {
+                    throw serverErr
+                }
+            }
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(12L)
-            CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = elapsed)
-            logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Verified server roundtrip to Cloud Firestore (default)", elapsed, true)
+            val fromCache = snap.metadata.isFromCache
+            if (!fromCache) {
+                CloudSyncTelemetryStore.recordPingResult(ok = true, latencyMs = elapsed)
+                logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Verified server roundtrip to Cloud Firestore (default)", elapsed, true)
+            } else {
+                logSyncEvent("PING_TEST", "FIRESTORE_LIVE", "Local cache reachable (Source.DEFAULT fallback)", elapsed, true)
+            }
             elapsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(25L)
             val errCode = extractFirestoreErrorCode(e)
-            val errMsg = e.localizedMessage ?: "Server ping failed"
+            val rawMsg = e.localizedMessage ?: "Server ping failed"
+            val prefixedMsg = "[products/ping] $rawMsg"
+            Log.e("VJ_SYNC", "Ping failed [$errCode] $prefixedMsg")
+            CloudSyncTelemetryStore.tripAutoRetryBreaker(errCode, prefixedMsg)
             CloudSyncTelemetryStore.recordPingResult(
                 ok = false,
                 latencyMs = elapsed,
-                errorMessage = errMsg,
+                errorMessage = prefixedMsg,
                 errorCode = errCode
             )
             handleFirestoreError(e, OperationType.LIST, "products")
             logSyncEvent(
                 "PING_TEST",
                 "FIRESTORE_LIVE",
-                "Server ping unreachable (${errCode ?: "ERR"}): ${errMsg.take(60)}",
+                "Server ping unreachable (${errCode ?: "ERR"}): ${prefixedMsg.take(60)}",
                 elapsed,
                 false
             )
@@ -407,7 +431,8 @@ class FirestoreSyncManager(private val context: Context) {
      */
     suspend fun runServerReadWriteProbe(
         email: String = "",
-        roleLabel: String = ""
+        roleLabel: String = "",
+        triggerReason: String = "MANUAL_REFRESH"
     ): CloudServerProbeResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         if (!isFirebaseInitialized() || isPlaceholderGoogleServices(context)) {
@@ -496,12 +521,15 @@ class FirestoreSyncManager(private val context: Context) {
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(20L)
             val errCode = extractFirestoreErrorCode(e)
+            val opPrefix = if (readOk) "[sync_probes/$uid/probe_write]" else "[products/probe_read]"
             val baseMsg = e.localizedMessage ?: "Firestore probe failed"
             val detailedMsg = if (readOk && errCode == "PERMISSION_DENIED") {
-                "PERMISSION_DENIED writing sync_probes/$uid — deploy updated firestore.rules in Firebase Console"
+                "$opPrefix PERMISSION_DENIED — deploy updated firestore.rules in Firebase Console"
             } else {
-                baseMsg
+                "$opPrefix $baseMsg"
             }
+            Log.e("VJ_SYNC", "Server probe failed ($errCode) $detailedMsg (trigger=$triggerReason)")
+            CloudSyncTelemetryStore.tripAutoRetryBreaker(errCode, detailedMsg)
             handleFirestoreError(e, if (readOk) OperationType.WRITE else OperationType.GET, if (readOk) "sync_probes/$uid" else "products")
             CloudSyncTelemetryStore.recordProbeResult(
                 readOk = readOk,
@@ -1732,7 +1760,18 @@ class FirestoreSyncManager(private val context: Context) {
         }
 
         val authObs = try {
-            val snap = db.collection("authorized_emails").document(emailKey).get(Source.SERVER).await()
+            val snap = try {
+                db.collection("authorized_emails").document(emailKey).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                val code = extractFirestoreErrorCode(serverErr)
+                if (code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
+                    Log.w("VJ_SYNC", "[authorized_emails/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    db.collection("authorized_emails").document(emailKey).get(Source.DEFAULT).await()
+                } else {
+                    throw serverErr
+                }
+            }
             if (!snap.metadata.isFromCache) markServerRead(true)
             if (snap.exists()) {
                 val roleStr = snap.getString("role")?.trim()?.uppercase().orEmpty()
@@ -1756,13 +1795,24 @@ class FirestoreSyncManager(private val context: Context) {
             DirectoryDocObservation(
                 docExists = false,
                 record = null,
-                error = e.localizedMessage ?: "Failed fetching authorized_emails",
+                error = "[authorized_emails/$emailKey] ${e.localizedMessage ?: "Failed fetching authorized_emails"}",
                 errorCode = extractFirestoreErrorCode(e)
             )
         }
 
         val userObs = try {
-            val snap = db.collection("users").document(emailKey).get(Source.SERVER).await()
+            val snap = try {
+                db.collection("users").document(emailKey).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                val code = extractFirestoreErrorCode(serverErr)
+                if (code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
+                    Log.w("VJ_SYNC", "[users/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    db.collection("users").document(emailKey).get(Source.DEFAULT).await()
+                } else {
+                    throw serverErr
+                }
+            }
             if (!snap.metadata.isFromCache) markServerRead(true)
             if (snap.exists()) {
                 val roleRaw = snap.getString("role")?.trim()?.lowercase().orEmpty()
@@ -1786,7 +1836,7 @@ class FirestoreSyncManager(private val context: Context) {
             DirectoryDocObservation(
                 docExists = false,
                 record = null,
-                error = e.localizedMessage ?: "Failed fetching users profile",
+                error = "[users/$emailKey] ${e.localizedMessage ?: "Failed fetching users profile"}",
                 errorCode = extractFirestoreErrorCode(e)
             )
         }

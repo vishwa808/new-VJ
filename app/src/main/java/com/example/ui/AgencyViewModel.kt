@@ -1234,6 +1234,11 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val now = System.currentTimeMillis()
         val isManual = reason == "MANUAL"
+        if (isManual) {
+            com.example.data.service.CloudSyncTelemetryStore.clearAutoRetryBreaker()
+        } else if (com.example.data.service.CloudSyncTelemetryStore.isAutoRetryHalted(now)) {
+            return
+        }
         if (!isManual && !forceTokenRefresh && (now - lastCloudRecoveryAtMs) < 3_000L) {
             return
         }
@@ -1312,10 +1317,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (firebaseReady) {
                     flushLocalOrdersToFirestoreInternal()
-                    val completedAt = System.currentTimeMillis()
-                    val pingIsStale = (completedAt - _cloudWatchdogState.value.lastHeartbeatAtMs) >= 40_000L
-                    if (forcePing || pingIsStale || listenersWereIncomplete) {
-                        runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                    // Zero periodic Source.SERVER pings on 45s HEARTBEAT ticks; only ping on manual, reconnect, or listener rebind.
+                    if (forcePing || isManual || reason == "NETWORK_SWITCH" || listenersWereIncomplete) {
+                        runCatching { firestoreSyncManager.measureFirestorePingLatency(allowServerFallbackToDefault = true) }
                     }
                     _isFirestoreConnected.value = firestoreSyncManager.isConnected
                     if (reason == "NETWORK_SWITCH" || isManual) {
@@ -1578,9 +1582,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     private fun activeSyncScope(): Triple<Boolean, String, String> {
         val isAdmin = isAdminRoleActive()
         val authRole = _firebaseAuthRoleState.value
+        val dirRecord = _selfAuthorizedEmailRecord.value
         val activeUser = _activeAdminSession.value ?: _currentUser.value
-        val staffId = authRole.matchedUserId?.takeIf { it.isNotBlank() } ?: activeUser.id.trim()
-        val route = authRole.matchedRoute?.takeIf { it.isNotBlank() } ?: activeUser.route.trim()
+        val staffId = if (!isAdmin) {
+            dirRecord?.staffId?.takeIf { it.isNotBlank() }
+                ?: authRole.matchedUserId?.takeIf { it.isNotBlank() }
+                ?: activeUser.id.trim()
+        } else {
+            authRole.matchedUserId?.takeIf { it.isNotBlank() } ?: activeUser.id.trim()
+        }
+        val route = if (!isAdmin) {
+            dirRecord?.route?.takeIf { it.isNotBlank() }
+                ?: authRole.matchedRoute?.takeIf { it.isNotBlank() }
+                ?: activeUser.route.trim()
+        } else {
+            authRole.matchedRoute?.takeIf { it.isNotBlank() } ?: activeUser.route.trim()
+        }
         return Triple(isAdmin, staffId, route)
     }
 
@@ -1796,6 +1813,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+        Log.i(
+            "VJ_SYNC",
+            "startCloudRealtimeSyncChannels(isAdmin=$isAdminScope, role=${_firebaseAuthRoleState.value.role}, emailVerified=${_isFirebaseAccountEmailVerified.value}, staffId=$scopedStaffId, route=$scopedRoute)"
+        )
         LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
         val fgsRunning = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning
         if (!fgsRunning && isFirebaseCloudSyncAllowed()) {
@@ -6524,6 +6545,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val completed = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
                     val firebaseReady = isFirebaseCloudSyncAllowed()
+                    com.example.data.service.CloudSyncTelemetryStore.clearAutoRetryBreaker()
                     val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
                     LiveSyncStatusRegistry.updateScope(isAdminScope, scopedStaffId, scopedRoute)
                     if (firebaseReady && !firestoreSyncManager.isConnected) {
@@ -6534,7 +6556,9 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                         LiveSyncForegroundService.triggerForceReconnectAndFlush(getApplication(), "TRIGGER_CLOUD_SYNC")
                     }
                     val result = syncPendingOutboxWithFirestoreInternal()
-                    if (result.message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    if (result.message.contains("PERMISSION_DENIED", ignoreCase = true) ||
+                        result.message.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
+                    ) {
                         _lastFirestoreSyncError.value = result.message
                     } else if (result.failedCount == 0 && firebaseReady) {
                         _lastFirestoreSyncError.value = null
@@ -6542,21 +6566,27 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     if (firebaseReady) {
                         flushLocalOrdersToFirestoreInternal()
                         refetchProductCacheAuthoritative()
-                        runCatching { firestoreSyncManager.measureFirestorePingLatency() }
+                        runCatching { firestoreSyncManager.measureFirestorePingLatency(allowServerFallbackToDefault = true) }
                     }
                     _isFirestoreConnected.value = firebaseReady && firestoreSyncManager.isConnected
                     if (_activeAdminSession.value != null && _sheetWebhookUrl.value.isNotBlank()) {
                         syncOrdersWithGoogleSheetNowInternal(silent = true)
                     }
                     _lastSyncResult.value = result
-                    _uiMessage.value = when {
-                        result.message.contains("PERMISSION_DENIED", ignoreCase = true) ||
-                            com.example.data.firestore.isAppsScriptHtmlErrorMessage(result.message) ->
-                            UiMessage.Error(result.message)
-                        firebaseReady || _sheetWebhookUrl.value.isNotBlank() ->
-                            UiMessage.Success(result.message)
-                        else ->
-                            UiMessage.Info(result.message)
+                    val currentPendingCount = runCatching { repository.getPendingOutboxEvents().size }.getOrDefault(0) +
+                        failedOutboxEvents.value.size
+                    val decision = com.example.data.firestore.resolveSyncNowToastDecision(
+                        resultMessage = result.message,
+                        resultFailedCount = result.failedCount,
+                        pendingOutboxCount = currentPendingCount,
+                        cloudSyncHealth = cloudSyncHealth.value,
+                        isFirebaseReady = firebaseReady,
+                        hasWebhook = _sheetWebhookUrl.value.isNotBlank()
+                    )
+                    _uiMessage.value = when (decision.kind) {
+                        com.example.data.firestore.SyncNowToastKind.ERROR -> UiMessage.Error(decision.message)
+                        com.example.data.firestore.SyncNowToastKind.SUCCESS -> UiMessage.Success(decision.message)
+                        com.example.data.firestore.SyncNowToastKind.INFO -> UiMessage.Info(decision.message)
                     }
                 }
                 if (completed == null) {
