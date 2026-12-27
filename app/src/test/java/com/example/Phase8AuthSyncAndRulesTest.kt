@@ -574,7 +574,108 @@ class Phase8AuthSyncAndRulesTest {
         assertEquals("Synced", liveUi.pillLabel)
         assertTrue(liveUi.isPillLive)
     }
+
+    @Test
+    fun `SyncProbeRateLimiter blocks periodic 15s and 45s heartbeats and rate-limits active probes`() {
+        com.example.data.service.CloudSyncTelemetryStore.resetForTest()
+        com.example.data.service.SyncProbeRateLimiter.resetForTest()
+        val t0 = 1_700_000_000_000L
+
+        // Periodic heartbeat ticks must NEVER trigger sync_probes writes or Source.SERVER probes
+        assertFalse(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("PERIODIC_HEARTBEAT", t0))
+        assertFalse(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("HEARTBEAT", t0))
+        assertFalse(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("COLD_START", t0))
+
+        // Foreground resume / reconnect allowed once per 10 minutes
+        assertTrue(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("FOREGROUND_RESUME", t0))
+        assertFalse(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("NETWORK_RECONNECT", t0 + 60_000L))
+        assertTrue(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("NETWORK_RECONNECT", t0 + 11 * 60_000L))
+    }
+
+    @Test
+    fun `PERMISSION_DENIED and RESOURCE_EXHAUSTED halt auto-retries until manual reset`() {
+        com.example.data.service.CloudSyncTelemetryStore.resetForTest()
+        com.example.data.service.SyncProbeRateLimiter.resetForTest()
+        val t0 = 1_700_000_000_000L
+
+        assertFalse(com.example.data.service.CloudSyncTelemetryStore.isAutoRetryHalted(t0))
+        com.example.data.service.CloudSyncTelemetryStore.tripAutoRetryBreaker("RESOURCE_EXHAUSTED", "Quota exceeded", t0)
+        assertTrue(com.example.data.service.CloudSyncTelemetryStore.isAutoRetryHalted(t0 + 1_000L))
+        assertEquals("RESOURCE_EXHAUSTED", com.example.data.service.CloudSyncTelemetryStore.autoRetryHaltCode(t0 + 1_000L))
+        assertFalse(com.example.data.service.SyncProbeRateLimiter.shouldAllowActiveProbe("MANUAL_REFRESH", t0 + 1_000L))
+
+        // Transient UNAVAILABLE does NOT trip the fatal breaker
+        com.example.data.service.CloudSyncTelemetryStore.clearAutoRetryBreaker()
+        com.example.data.service.CloudSyncTelemetryStore.tripAutoRetryBreaker("UNAVAILABLE", "Transient", t0 + 2_000L)
+        assertFalse(com.example.data.service.CloudSyncTelemetryStore.isAutoRetryHalted(t0 + 2_000L))
+
+        // PERMISSION_DENIED trips breaker
+        com.example.data.service.CloudSyncTelemetryStore.tripAutoRetryBreaker("PERMISSION_DENIED", "Denied", t0 + 3_000L)
+        assertTrue(com.example.data.service.CloudSyncTelemetryStore.isAutoRetryHalted(t0 + 5_000L))
+    }
+
+    @Test
+    fun `resolveSyncNowToastDecision suppresses synchronized toast when errors or pending queue exist`() {
+        val unavailableHealth = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "vjagencywork@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = true,
+            isNetworkOnline = true,
+            activeListenerCount = 3,
+            hasServerConfirmedSnapshot = false,
+            lastFailureReason = "[products/ping] UNAVAILABLE",
+            lastErrorCode = "UNAVAILABLE"
+        )
+        val decisionWithErr = com.example.data.firestore.resolveSyncNowToastDecision(
+            resultMessage = "All VJ local records are synchronized with live cloud backend.",
+            resultFailedCount = 0,
+            pendingOutboxCount = 0,
+            cloudSyncHealth = unavailableHealth,
+            isFirebaseReady = true,
+            hasWebhook = false
+        )
+        assertEquals(com.example.data.firestore.SyncNowToastKind.ERROR, decisionWithErr.kind)
+        assertFalse(decisionWithErr.message.contains("All VJ local records are synchronized"))
+        assertTrue(decisionWithErr.message.contains("UNAVAILABLE"))
+
+        val healthy = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "vjagencywork@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = true,
+            isNetworkOnline = true,
+            activeListenerCount = 3,
+            hasServerConfirmedSnapshot = true,
+            isCacheOnlySnapshot = false
+        )
+        val decisionWithQueue = com.example.data.firestore.resolveSyncNowToastDecision(
+            resultMessage = "All VJ local records are synchronized with live cloud backend.",
+            resultFailedCount = 0,
+            pendingOutboxCount = 2,
+            cloudSyncHealth = healthy,
+            isFirebaseReady = true,
+            hasWebhook = false
+        )
+        assertFalse(decisionWithQueue.kind == com.example.data.firestore.SyncNowToastKind.SUCCESS)
+        assertTrue(decisionWithQueue.message.contains("2 record(s) still queued"))
+
+        val decisionHealthy = com.example.data.firestore.resolveSyncNowToastDecision(
+            resultMessage = "All VJ local records are synchronized with live cloud backend.",
+            resultFailedCount = 0,
+            pendingOutboxCount = 0,
+            cloudSyncHealth = healthy,
+            isFirebaseReady = true,
+            hasWebhook = false
+        )
+        assertEquals(com.example.data.firestore.SyncNowToastKind.SUCCESS, decisionHealthy.kind)
+    }
 }
+
 
 
 

@@ -666,3 +666,66 @@ fun evaluateDashboardSyncUiState(
     )
 }
 
+enum class SyncNowToastKind { SUCCESS, ERROR, INFO }
+
+data class SyncNowToastDecision(
+    val kind: SyncNowToastKind,
+    val message: String
+)
+
+fun resolveSyncNowToastDecision(
+    resultMessage: String,
+    resultFailedCount: Int,
+    pendingOutboxCount: Int,
+    cloudSyncHealth: CloudSyncHealthSnapshot,
+    isFirebaseReady: Boolean,
+    hasWebhook: Boolean
+): SyncNowToastDecision {
+    val activeErrCode = cloudSyncHealth.errorCode?.takeIf { it.isNotBlank() }
+    val activeFailure = cloudSyncHealth.lastFailureReason?.takeIf { it.isNotBlank() }
+    val hasHealthError = activeErrCode != null ||
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.DEGRADED ||
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.OFFLINE ||
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.NOT_AUTHORIZED ||
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.SIGN_IN_REQUIRED ||
+        cloudSyncHealth.diagnosticState == CloudDiagnosticState.EMAIL_NOT_VERIFIED
+
+    if (resultMessage.contains("PERMISSION_DENIED", ignoreCase = true) ||
+        resultMessage.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+        isAppsScriptHtmlErrorMessage(resultMessage)
+    ) {
+        return SyncNowToastDecision(SyncNowToastKind.ERROR, resultMessage)
+    }
+
+    if (pendingOutboxCount > 0 || resultFailedCount > 0) {
+        val codePrefix = activeErrCode?.let { "$it: " }.orEmpty()
+        val detail = activeFailure ?: resultMessage
+        val msg = "$codePrefix$pendingOutboxCount record(s) still queued — ${detail.take(120)}"
+        val kind = if (activeErrCode == "PERMISSION_DENIED" || activeErrCode == "RESOURCE_EXHAUSTED") {
+            SyncNowToastKind.ERROR
+        } else {
+            SyncNowToastKind.INFO
+        }
+        return SyncNowToastDecision(kind, msg)
+    }
+
+    if (hasHealthError) {
+        val codePrefix = activeErrCode?.let { "$it: " }.orEmpty()
+        val detail = activeFailure ?: cloudSyncHealth.detail
+        val msg = if (codePrefix.isNotBlank()) "$codePrefix${detail.take(120)}" else detail.take(140)
+        val kind = if (activeErrCode != null || cloudSyncHealth.diagnosticState == CloudDiagnosticState.DEGRADED) {
+            SyncNowToastKind.ERROR
+        } else {
+            SyncNowToastKind.INFO
+        }
+        return SyncNowToastDecision(kind, msg)
+    }
+
+    return if (isFirebaseReady || hasWebhook) {
+        SyncNowToastDecision(SyncNowToastKind.SUCCESS, resultMessage)
+    } else {
+        SyncNowToastDecision(SyncNowToastKind.INFO, resultMessage)
+    }
+}
+
+

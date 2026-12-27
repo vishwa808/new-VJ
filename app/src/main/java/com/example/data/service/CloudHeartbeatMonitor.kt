@@ -147,7 +147,8 @@ object CloudHeartbeatRegistry {
 class CloudHeartbeatProber(
     private val context: Context,
     private val isNetworkAvailableProvider: () -> Boolean = { checkNetworkOnline(context) },
-    private val firebaseProbe: suspend () -> CloudServiceProbeResult = { defaultFirebaseProbe(context) },
+    private var currentTriggerReason: String = "PERIODIC_HEARTBEAT",
+    private val firebaseProbe: suspend () -> CloudServiceProbeResult = { defaultFirebaseProbe(context, currentTriggerReason) },
     private val workspaceTokenProvider: (suspend (Boolean) -> String?)? = null,
     private val sheetsTokenProvider: suspend (Boolean) -> String? = { forceRefresh ->
         workspaceTokenProvider?.invoke(forceRefresh)
@@ -175,6 +176,7 @@ class CloudHeartbeatProber(
         triggerReason: String = "PERIODIC_HEARTBEAT",
         forceTokenRefresh: Boolean = false
     ): CloudHeartbeatSnapshot = withContext(Dispatchers.IO) {
+        currentTriggerReason = triggerReason
         CloudHeartbeatRegistry.setProbingNow(probing = true, reason = triggerReason)
         val now = System.currentTimeMillis()
         try {
@@ -301,7 +303,10 @@ class CloudHeartbeatProber(
             }.getOrDefault(false)
         }
 
-        private suspend fun defaultFirebaseProbe(context: Context): CloudServiceProbeResult {
+        private suspend fun defaultFirebaseProbe(
+            context: Context,
+            triggerReason: String = "PERIODIC_HEARTBEAT"
+        ): CloudServiceProbeResult {
             val now = System.currentTimeMillis()
             val firebaseConfigured = runCatching {
                 com.google.firebase.FirebaseApp.getApps(context.applicationContext).isNotEmpty()
@@ -331,10 +336,51 @@ class CloudHeartbeatProber(
                 )
             }
 
+            // Passive mode for periodic heartbeats or when rate-limited / breaker-halted:
+            // ZERO Source.SERVER reads and ZERO sync_probes writes!
+            if (!SyncProbeRateLimiter.shouldAllowActiveProbe(triggerReason, now)) {
+                val telemetry = CloudSyncTelemetryStore.snapshot.value
+                val liveState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+                val haltCode = CloudSyncTelemetryStore.autoRetryHaltCode(now)
+                val latency = liveState.lastPingLatencyMs.takeIf { it > 0L }
+                    ?: telemetry.lastPingLatencyMs.takeIf { it > 0L }
+                return when {
+                    haltCode != null -> CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.DEGRADED,
+                        latencyMs = latency,
+                        detail = "Paused ($haltCode) — tap Sync Now to retry",
+                        checkedAtMs = now
+                    )
+                    telemetry.lastListenerError != null -> CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.DEGRADED,
+                        latencyMs = latency,
+                        detail = listOfNotNull(telemetry.lastListenerErrorCode, telemetry.lastListenerError)
+                            .joinToString(": ").take(90),
+                        checkedAtMs = now
+                    )
+                    telemetry.hasServerConfirmedSnapshot || liveState.status == LiveSyncHealthStatus.LIVE_SYNCED -> CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.ONLINE,
+                        latencyMs = latency,
+                        detail = "Cloud Firestore (default) passive listener stream active",
+                        checkedAtMs = now
+                    )
+                    else -> CloudServiceProbeResult(
+                        serviceName = "Firebase",
+                        status = CloudServiceProbeStatus.STANDBY,
+                        latencyMs = latency,
+                        detail = "Awaiting listener server snapshot",
+                        checkedAtMs = now
+                    )
+                }
+            }
+
             val syncManager = FirestoreSyncManager(context.applicationContext)
             val networkReady = syncManager.ensureNetworkEnabled()
             val start = System.currentTimeMillis()
-            val probe = syncManager.runServerReadWriteProbe()
+            val probe = syncManager.runServerReadWriteProbe(triggerReason = triggerReason)
             val latencyMs = probe.latencyMs.coerceAtLeast(1L)
 
             return when {
