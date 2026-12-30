@@ -674,7 +674,44 @@ class Phase8AuthSyncAndRulesTest {
         )
         assertEquals(com.example.data.firestore.SyncNowToastKind.SUCCESS, decisionHealthy.kind)
     }
+
+    @Test
+    fun `firestore_rules covers every collection referenced in app and firestore_indexes_json`() {
+        val cwd = java.io.File(System.getProperty("user.dir") ?: ".")
+        val repoRoot = if (java.io.File(cwd, "firestore.rules").exists()) cwd else cwd.parentFile
+        val rulesFile = java.io.File(repoRoot, "firestore.rules")
+        val indexesFile = java.io.File(repoRoot, "firestore.indexes.json")
+        val srcRoot = java.io.File(repoRoot, "app/src/main/java")
+        assertTrue("firestore.rules must exist", rulesFile.exists())
+        assertTrue("firestore.indexes.json must exist", indexesFile.exists())
+
+        val rulesText = rulesFile.readText()
+        val ruleCollections = Regex("""match\s+/([a-zA-Z0-9_]+)/\{""")
+            .findAll(rulesText)
+            .map { it.groupValues[1] }
+            .toSet()
+
+        val appCollections = srcRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file ->
+                Regex("""\.collection\("([^"]+)"\)""")
+                    .findAll(file.readText())
+                    .map { it.groupValues[1] }
+            }
+            .toSet()
+
+        val missingInRules = appCollections - ruleCollections
+        assertTrue("Collections missing from firestore.rules: $missingInRules", missingInRules.isEmpty())
+
+        val indexesJson = org.json.JSONObject(indexesFile.readText())
+        val indexesArray = indexesJson.getJSONArray("indexes")
+        for (i in 0 until indexesArray.length()) {
+            val colGroup = indexesArray.getJSONObject(i).getString("collectionGroup")
+            assertTrue("Index collectionGroup '$colGroup' missing from firestore.rules", colGroup in ruleCollections)
+        }
+    }
 }
+
 
 
 
