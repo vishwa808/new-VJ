@@ -586,16 +586,17 @@ class LiveSyncForegroundService : Service() {
         }
 
         try {
-            if (forceReconnectNetwork) {
-                runCatching { db.disableNetwork().await() }
-            }
             runCatching { db.enableNetwork().await() }
 
-            // Re-bind real-time SnapshotListeners so sockets are never stuck in a zombie state
-            rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
+            // Re-bind SnapshotListeners only if any core listener dropped or errored
+            if (!areAllCoreListenersBound()) {
+                rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
+            }
 
-            // Flush outbox immediately on the fresh network channel
-            flushOutboxNow(reason = reason)
+            // Flush outbox immediately on the network channel
+            if (!CloudSyncTelemetryStore.isAutoRetryHalted()) {
+                flushOutboxNow(reason = reason)
+            }
 
             // Do not mark ping healthy purely from local rebind; wait for server-confirmed snapshot/ping.
             isReconnectingNow = false

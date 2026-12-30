@@ -267,6 +267,7 @@ class FirestoreSyncManager(private val context: Context) {
         val colPrefix = collectionName?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
         val formattedMsg = "${colPrefix}${message.orEmpty().ifBlank { "Listener error" }}"
         Log.e("VJ_SYNC", "Firestore listener error $colPrefix(code=${resolvedCode ?: "UNKNOWN"}): ${message.orEmpty()}")
+        CloudSyncTelemetryStore.tripAutoRetryBreaker(resolvedCode, formattedMsg)
         CloudSyncTelemetryStore.markListenerError(
             message = formattedMsg,
             errorCode = resolvedCode
@@ -4814,10 +4815,19 @@ class FirestoreSyncManager(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
         try {
-            val doc = db.collection("agency_config")
-                .document("app_version_policy")
-                .get(com.google.firebase.firestore.Source.SERVER)
-                .await()
+            val docRef = db.collection("agency_config").document("app_version_policy")
+            val doc = try {
+                docRef.get(com.google.firebase.firestore.Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                val code = extractFirestoreErrorCode(serverErr)
+                if (code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
+                    Log.w("VJ_SYNC", "[agency_config/app_version_policy] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    docRef.get(com.google.firebase.firestore.Source.DEFAULT).await()
+                } else {
+                    throw serverErr
+                }
+            }
             if (!doc.exists()) return@withContext Result.success(null)
             val minVer = (doc.get("minSupportedVersionCode") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
             val latestVer = (doc.get("latestVersionCode") as? Number)?.toInt()?.coerceAtLeast(minVer) ?: minVer
