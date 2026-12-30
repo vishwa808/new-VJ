@@ -117,9 +117,9 @@ class FirestoreLiveSnapshotRepository(
         }
 
         val query = if (isAdminScope) {
-            db.collection("orders")
+            db.collection("orders").limit(300)
         } else {
-            db.collection("orders").whereEqualTo("staffId", cleanStaffId)
+            db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
         }
 
         return callbackFlow {

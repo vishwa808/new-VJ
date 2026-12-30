@@ -6599,6 +6599,46 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun buildFullSyncReport(): String {
+        val (isAdminScope, scopedStaffId, scopedRoute) = activeSyncScope()
+        val dirRecord = _selfAuthorizedEmailRecord.value
+        val scopeSource = when {
+            isAdminScope -> "admin-all"
+            dirRecord != null && (dirRecord.staffId.isNotBlank() || dirRecord.route.isNotBlank()) -> "firestore"
+            else -> "room-fallback"
+        }
+        val liveState = LiveSyncStatusRegistry.SyncStatusStateFlow.value
+        val telemetry = com.example.data.service.CloudSyncTelemetryStore.snapshot.value
+        val haltCode = com.example.data.service.CloudSyncTelemetryStore.autoRetryHaltCode()
+        val rateNote = if (haltCode != null) {
+            "Blocked ($haltCode)"
+        } else {
+            "Passive heartbeats (active probes max 1/10m, 20/hr)"
+        }
+        return com.example.data.firestore.SyncDiagnosticsReportBuilder.buildPlainTextReport(
+            com.example.data.firestore.SyncDiagnosticsReportInput(
+                versionName = com.example.BuildConfig.VERSION_NAME,
+                versionCode = com.example.BuildConfig.VERSION_CODE,
+                generatedAtMs = System.currentTimeMillis(),
+                isNetworkOnline = networkMonitor.isNetworkOnline.value,
+                networkTransport = liveState.networkTransport,
+                activeEmail = _firebaseUserEmail.value.trim().lowercase(),
+                roleLabel = _firebaseAuthRoleState.value.role.name,
+                isEmailVerified = _isFirebaseAccountEmailVerified.value,
+                scopedStaffId = scopedStaffId,
+                scopedRoute = scopedRoute,
+                scopeSource = scopeSource,
+                cloudSyncHealth = cloudSyncHealth.value,
+                liveSyncState = liveState,
+                telemetrySnapshot = telemetry,
+                outboxEvents = outboxEvents.value,
+                autoRetryHaltCode = haltCode,
+                lastSyncNowResult = _lastSyncResult.value?.message,
+                probeRateLimitNote = rateNote
+            )
+        )
+    }
+
     /**
      * Pull-to-refresh handler for AdminDashboardScreen:
      * Re-evaluates stock & alert monitors, refreshes connectivity, drains/pulls Firestore

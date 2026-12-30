@@ -182,24 +182,24 @@ class FirestoreCashClosingRepository(private val context: Context) {
         }
 
         val ordersQuery = if (activeIsAdminScope) {
-            db.collection("orders")
+            db.collection("orders").limit(300)
         } else {
-            db.collection("orders").whereEqualTo("staffId", cleanStaffId)
+            db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
         }
         val paymentsQuery = if (activeIsAdminScope) {
-            db.collection("payments")
+            db.collection("payments").limit(300)
         } else {
-            db.collection("payments").whereEqualTo("staffId", cleanStaffId)
+            db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(200)
         }
         val expensesQuery = if (activeIsAdminScope) {
-            db.collection("expenses")
+            db.collection("expenses").limit(300)
         } else {
-            db.collection("expenses").whereEqualTo("staffId", cleanStaffId)
+            db.collection("expenses").whereEqualTo("staffId", cleanStaffId).limit(200)
         }
         val closingsQuery = if (activeIsAdminScope) {
-            db.collection("daily_closings")
+            db.collection("daily_closings").limit(300)
         } else {
-            db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId)
+            db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId).limit(200)
         }
 
         ordersReg = ordersQuery

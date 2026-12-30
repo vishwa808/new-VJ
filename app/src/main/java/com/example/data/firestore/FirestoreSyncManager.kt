@@ -606,9 +606,9 @@ class FirestoreSyncManager(private val context: Context) {
             try {
                 var isInitialOrdersSnapshot = true
                 val ordersQuery = if (isAdminScope) {
-                    db.collection("orders")
+                    db.collection("orders").limit(300)
                 } else {
-                    db.collection("orders").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
                 }
                 ordersListenerReg = ordersQuery
                     .addSnapshotListener { snapshots, error ->
@@ -902,6 +902,7 @@ class FirestoreSyncManager(private val context: Context) {
         if (isAdminScope) {
             try {
                 inwardPurchasesListenerReg = db.collection("supplier_inward_purchases")
+                    .limit(300)
                     .addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
@@ -990,9 +991,9 @@ class FirestoreSyncManager(private val context: Context) {
         if (isAdminScope || cleanStaffId.isNotBlank()) {
             try {
                 val cashQuery = if (isAdminScope) {
-                    db.collection("cash_collections")
+                    db.collection("cash_collections").limit(300)
                 } else {
-                    db.collection("cash_collections").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("cash_collections").whereEqualTo("staffId", cleanStaffId).limit(200)
                 }
                 cashCollectionsListenerReg = cashQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1051,9 +1052,9 @@ class FirestoreSyncManager(private val context: Context) {
             // 6. Instant Order Payment Settlement Channel
             try {
                 val paymentsQuery = if (isAdminScope) {
-                    db.collection("payments")
+                    db.collection("payments").limit(300)
                 } else {
-                    db.collection("payments").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(200)
                 }
                 paymentsListenerReg = paymentsQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1086,9 +1087,9 @@ class FirestoreSyncManager(private val context: Context) {
             // 7. Instant Van Dispatch Manifests Channel (Admin -> Employee)
             try {
                 val dispatchQuery = if (isAdminScope) {
-                    db.collection("van_dispatches")
+                    db.collection("van_dispatches").limit(300)
                 } else {
-                    db.collection("van_dispatches").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("van_dispatches").whereEqualTo("staffId", cleanStaffId).limit(200)
                 }
                 vanDispatchesListenerReg = dispatchQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1200,9 +1201,9 @@ class FirestoreSyncManager(private val context: Context) {
             // 9. Instant Return & Replacement Requests Channel (Employee <-> Admin)
             try {
                 val repQuery = if (isAdminScope) {
-                    db.collection("return_replacements")
+                    db.collection("return_replacements").limit(300)
                 } else {
-                    db.collection("return_replacements").whereEqualTo("requestedByStaffId", cleanStaffId)
+                    db.collection("return_replacements").whereEqualTo("requestedByStaffId", cleanStaffId).limit(200)
                 }
                 replacementsListenerReg = repQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -2446,7 +2447,13 @@ class FirestoreSyncManager(private val context: Context) {
         if (!hasVerifiedAuth()) {
             return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         }
-        val targets = sessionsToRevoke.filter { it.sessionId != currentSessionId && it.status == "ACTIVE" }
+        val cleanRevoker = revokedBy.trim().lowercase()
+        val isPrimary = cleanRevoker == "capvishwavs360d@gmail.com"
+        val targets = sessionsToRevoke.filter {
+            it.sessionId != currentSessionId &&
+                it.status == "ACTIVE" &&
+                (isPrimary || it.adminEmail.trim().lowercase() == cleanRevoker)
+        }
         if (targets.isEmpty()) return@withContext Result.success(0)
         val now = System.currentTimeMillis()
         try {
@@ -2563,6 +2570,10 @@ class FirestoreSyncManager(private val context: Context) {
         val uid = requireAuthenticatedUid()
         if (uid == null || emailKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Verified Admin email or Firebase Auth not available"))
+        }
+        if (emailKey != "capvishwavs360d@gmail.com") {
+            // Co-Admin is provisioned by Primary Admin; firestore.rules restricts admin_registry & ADMIN writes to Primary Admin.
+            return@withContext Result.success(Unit)
         }
         val now = System.currentTimeMillis()
         try {
