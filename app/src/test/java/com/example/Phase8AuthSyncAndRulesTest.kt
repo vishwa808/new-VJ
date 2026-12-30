@@ -710,7 +710,138 @@ class Phase8AuthSyncAndRulesTest {
             assertTrue("Index collectionGroup '$colGroup' missing from firestore.rules", colGroup in ruleCollections)
         }
     }
+
+    @Test
+    fun `upsertStreamedProduct and upsertStreamedShop do not overwrite pending local outbox changes`() = runBlocking {
+        val localProd = com.example.data.model.ProductEntity(
+            id = "PROD-CONFLICT-1",
+            name = "Milk 500ml",
+            sku = "MILK-500",
+            category = "Milk",
+            unit = "Tray",
+            sellingPrice = 30.0,
+            mrp = 32.0,
+            purchaseCost = 26.0,
+            stockQty = 45,
+            updatedAt = 2_000L
+        )
+        database.productDao().upsertProduct(localProd)
+        database.syncOutboxDao().insertEvent(
+            com.example.data.model.SyncOutboxEntity(
+                id = "OUTBOX-PROD-1",
+                eventType = "PRODUCT_STOCK_UPDATED",
+                entityId = "PROD-CONFLICT-1",
+                idempotencyKey = "IDEM-PROD-1",
+                payloadJson = "{}",
+                status = "PENDING",
+                firestoreStatus = "PENDING",
+                createdAt = 2_000L
+            )
+        )
+
+        // Incoming stale cloud snapshot must NOT overwrite local pending stock (45)
+        repository.upsertStreamedProduct(localProd.copy(stockQty = 99, updatedAt = 2_500L))
+        val after = database.productDao().getProductById("PROD-CONFLICT-1")
+        assertEquals(45, after!!.stockQty)
+
+        val localShop = com.example.data.model.ShopEntity(
+            id = "SHOP-CONFLICT-1",
+            name = "Local Edited Shop",
+            ownerName = "Owner",
+            phone = "9999999999",
+            address = "Addr",
+            route = "Line 1",
+            registeredByStaffId = "USR-STAFF-01",
+            registeredByStaffName = "Vijay"
+        )
+        database.shopDao().upsertShop(localShop)
+        database.syncOutboxDao().insertEvent(
+            com.example.data.model.SyncOutboxEntity(
+                id = "OUTBOX-SHOP-1",
+                eventType = "SHOP_UPSERT",
+                entityId = "SHOP-CONFLICT-1",
+                idempotencyKey = "IDEM-SHOP-1",
+                payloadJson = "{}",
+                status = "PENDING",
+                firestoreStatus = "PENDING",
+                createdAt = 2_000L
+            )
+        )
+        repository.upsertStreamedShop(localShop.copy(name = "Stale Cloud Shop"))
+        val shopAfter = database.shopDao().getShopById("SHOP-CONFLICT-1")
+        assertEquals("Local Edited Shop", shopAfter!!.name)
+    }
+
+    @Test
+    fun `SyncDiagnosticsReportBuilder redacts secrets and includes scope, listeners, and failed outbox`() {
+        val health = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "vjagencywork@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = true,
+            isNetworkOnline = true,
+            activeListenerCount = 3,
+            hasServerConfirmedSnapshot = true,
+            isCacheOnlySnapshot = false
+        )
+        val report = com.example.data.firestore.SyncDiagnosticsReportBuilder.buildPlainTextReport(
+            com.example.data.firestore.SyncDiagnosticsReportInput(
+                versionName = "2.1.26",
+                versionCode = 26,
+                generatedAtMs = 1_700_000_010_000L,
+                isNetworkOnline = true,
+                networkTransport = "WIFI",
+                activeEmail = "vjagencywork@gmail.com",
+                roleLabel = "EMPLOYEE",
+                isEmailVerified = true,
+                scopedStaffId = "USR-STAFF-01",
+                scopedRoute = "Line 1",
+                scopeSource = "firestore",
+                cloudSyncHealth = health,
+                liveSyncState = com.example.data.service.LiveSyncTelemetryState(
+                    productsListenerActive = true,
+                    ordersListenerActive = true,
+                    retailersListenerActive = true,
+                    ordersListenerError = "PERMISSION_DENIED",
+                    hasServerConfirmedSnapshot = true,
+                    lastError = "Bearer secret_token_abc token=xyz123 AIzaSyDummyKey12345678901234567890"
+                ),
+                telemetrySnapshot = com.example.data.service.CloudTelemetrySnapshot(
+                    lastServerReadAtMs = 1_700_000_000_000L
+                ),
+                outboxEvents = listOf(
+                    com.example.data.model.SyncOutboxEntity(
+                        id = "OUT-1",
+                        eventType = "ORDER_CREATED",
+                        entityId = "ORD-1",
+                        idempotencyKey = "IDEM-ORD-1",
+                        payloadJson = "{}",
+                        status = "FAILED",
+                        firestoreStatus = "FAILED",
+                        lastError = "PERMISSION_DENIED pin=1234",
+                        createdAt = 1_700_000_000_000L
+                    )
+                ),
+                autoRetryHaltCode = "PERMISSION_DENIED",
+                lastSyncNowResult = "PERMISSION_DENIED",
+                probeRateLimitNote = "Blocked (PERMISSION_DENIED)"
+            )
+        )
+        assertTrue(report.contains("2.1.26 (26)"))
+        assertTrue(report.contains("source=firestore"))
+        assertTrue(report.contains("products: LIVE"))
+        assertTrue(report.contains("orders: ERR(PERMISSION_DENIED)"))
+        assertTrue(report.contains("[ORDER_CREATED/ORD-1]"))
+        assertFalse(report.contains("AIzaSyDummyKey"))
+        assertFalse(report.contains("secret_token_abc"))
+        assertFalse(report.contains("xyz123"))
+        assertFalse(report.contains("1234"))
+        assertTrue(report.contains("[REDACTED]"))
+    }
 }
+
 
 
 

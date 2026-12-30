@@ -499,6 +499,9 @@ class AgencyRepository(private val database: AppDatabase) {
 
     suspend fun upsertStreamedProduct(product: ProductEntity) = withContext(Dispatchers.IO) {
         if (product.id.startsWith("PROD-ARO-") || product.id.startsWith("PROD-HAT-")) return@withContext
+        if (syncOutboxDao.countPendingForEntity(product.id) > 0) return@withContext
+        val existing = productDao.getProductById(product.id)
+        if (existing != null && product.updatedAt > 0L && existing.updatedAt > product.updatedAt) return@withContext
         productDao.upsertProduct(product)
     }
 
@@ -1474,6 +1477,7 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     suspend fun upsertStreamedShop(shop: ShopEntity) {
+        if (syncOutboxDao.countPendingForEntity(shop.id) > 0) return
         shopDao.upsertShop(shop)
     }
 
@@ -2300,6 +2304,7 @@ class AgencyRepository(private val database: AppDatabase) {
     }
 
     suspend fun upsertStreamedOrder(order: OrderEntity, items: List<OrderItemEntity> = emptyList()) {
+        if (syncOutboxDao.countPendingForEntity(order.id) > 0) return
         database.withTransaction {
             orderDao.upsertOrder(order)
             if (items.isNotEmpty() && orderDao.getItemsForOrder(order.id).isEmpty()) {

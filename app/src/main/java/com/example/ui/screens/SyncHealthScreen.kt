@@ -325,6 +325,33 @@ fun SyncHealthScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+                val screenContext = androidx.compose.ui.platform.LocalContext.current
+                OutlinedButton(
+                    onClick = {
+                        AppSoundEffectManager.playClick()
+                        val report = viewModel.buildFullSyncReport()
+                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(report))
+                        android.widget.Toast.makeText(
+                            screenContext,
+                            "Full Sync Report copied to clipboard",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("btn_copy_full_sync_report")
+                ) {
+                    Text(
+                        text = "Copy Full Sync Report",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForestGreen
+                    )
+                }
             }
         }
 

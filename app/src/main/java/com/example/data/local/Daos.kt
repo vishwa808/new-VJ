@@ -338,6 +338,9 @@ interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox WHERE status = 'PENDING' OR status = 'RETRY' ORDER BY createdAt ASC")
     suspend fun getPendingEvents(): List<SyncOutboxEntity>
 
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE entityId = :entityId AND (firestoreStatus IN ('PENDING', 'RETRY', 'FAILED') OR status IN ('PENDING', 'RETRY'))")
+    suspend fun countPendingForEntity(entityId: String): Int
+
     @Query("SELECT * FROM sync_outbox WHERE sheetsStatus = 'PENDING' OR sheetsStatus = 'RETRY' ORDER BY createdAt ASC")
     suspend fun getPendingSheetsEvents(): List<SyncOutboxEntity>
 

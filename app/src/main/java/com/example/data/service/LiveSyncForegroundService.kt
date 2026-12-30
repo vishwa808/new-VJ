@@ -755,9 +755,9 @@ class LiveSyncForegroundService : Service() {
             try {
                 var isInitialOrdersSnapshot = true
                 val ordersQuery = if (isAdminScope) {
-                    db.collection("orders")
+                    db.collection("orders").limit(300)
                 } else {
-                    db.collection("orders").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
                 }
                 ordersListenerReg = ordersQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
