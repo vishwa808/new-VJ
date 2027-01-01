@@ -3065,16 +3065,21 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             lastSeenAtLong = System.currentTimeMillis()
         )
         viewModelScope.launch {
-            firestoreSyncManager.upsertAdminSession(session)
-        }
-        firestoreSyncManager.observeOwnAdminSession(sid) {
-            forceLogoutRevokedAdminSession(sid)
-        }
-        firestoreSyncManager.observeActiveAdminSessions(
-            isPrimaryAdmin = isPrimary,
-            currentEmail = cleanEmail
-        ) { list ->
-            _activeAdminSessions.value = list
+            val upsertRes = firestoreSyncManager.upsertAdminSession(session)
+            if (_activeAdminSession.value == null || _currentAdminSessionId.value != sid) return@launch
+            if (upsertRes.isSuccess) {
+                firestoreSyncManager.observeOwnAdminSession(sid) {
+                    forceLogoutRevokedAdminSession(sid)
+                }
+                firestoreSyncManager.observeActiveAdminSessions(
+                    isPrimaryAdmin = isPrimary,
+                    currentEmail = cleanEmail
+                ) { list ->
+                    _activeAdminSessions.value = list
+                }
+            } else {
+                android.util.Log.w("VJ_SYNC", "registerAndObserveCloudAdminSession failed for $cleanEmail: ${upsertRes.exceptionOrNull()?.message}")
+            }
         }
     }
 
@@ -3215,7 +3220,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             if (updated.role == UserRole.ADMIN && isFirebaseCloudSyncAllowed() && _isCloudEmailVerifiedForSync.value) {
                 val res = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(updated)
                 if (res.isFailure) {
-                    val msg = "Saved locally; cloud sync note: ${res.exceptionOrNull()?.message}"
+                    val errDetail = res.exceptionOrNull()?.message ?: "Unknown error"
+                    val msg = "Saved locally; cloud sync note [staff_directory/users/authorized_emails]: $errDetail"
                     _uiMessage.value = UiMessage.Info(msg)
                     onSuccess()
                     return@launch
