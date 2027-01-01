@@ -6069,10 +6069,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 val savedUser = res.getOrThrow()
-                if (isFirebaseCloudSyncAllowed()) {
-                    firestoreSyncManager.syncStaffProfileAndEmailToFirestore(savedUser)
-                }
                 val emailMsg = if (savedUser.email.isNotBlank()) " • Gmail '${savedUser.email}' linked" else ""
+                if (isFirebaseCloudSyncAllowed()) {
+                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(savedUser)
+                    if (cloudRes.isFailure) {
+                        val cloudErr = cloudRes.exceptionOrNull()?.message ?: "Cloud sync failed"
+                        val err = "Employee '${savedUser.name}' saved locally, but cloud authorization failed: $cloudErr"
+                        _uiMessage.value = UiMessage.Error(err)
+                        onError(err)
+                        return@launch
+                    }
+                } else if (savedUser.email.isNotBlank()) {
+                    val err = "Employee '${savedUser.name}' saved locally, but Google Cloud Sync is not connected on this Admin device. Connect Google in Admin Profile and retry."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
+                }
                 _uiMessage.value = UiMessage.Success("Employee '${savedUser.name}' registered for ${savedUser.route}$emailMsg")
                 onSuccess()
             } catch (e: Exception) {
@@ -6110,18 +6122,28 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 val (updatedUser, previousEmail) = result.getOrThrow()
-                var cloudSuffix = ""
                 if (isFirebaseCloudSyncAllowed()) {
                     val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(
                         user = updatedUser,
                         previousEmail = previousEmail
                     )
-                    cloudSuffix = if (cloudRes.isSuccess) " & synced to Cloud" else " (saved locally)"
+                    if (cloudRes.isFailure) {
+                        val cloudErr = cloudRes.exceptionOrNull()?.message ?: "Firestore write failed"
+                        val err = "Saved locally for ${updatedUser.name}, but cloud authorization failed: $cloudErr"
+                        _uiMessage.value = UiMessage.Error(err)
+                        onError(err)
+                        return@launch
+                    }
+                } else {
+                    val err = "Saved locally for ${updatedUser.name}, but Google Cloud Sync is not connected on this Admin device. Connect Google in Admin Profile to authorize in Cloud."
+                    _uiMessage.value = UiMessage.Error(err)
+                    onError(err)
+                    return@launch
                 }
                 val msg = if (updatedUser.email.isBlank()) {
-                    "Revoked Google Sync Gmail for ${updatedUser.name}$cloudSuffix"
+                    "Revoked Google Sync Gmail for ${updatedUser.name} & synced to Cloud"
                 } else {
-                    "Linked '${updatedUser.email}' to ${updatedUser.name}$cloudSuffix"
+                    "Linked '${updatedUser.email}' to ${updatedUser.name} & synced to Cloud"
                 }
                 _uiMessage.value = UiMessage.Success(msg)
                 onSuccess()
@@ -6727,7 +6749,15 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.createStaffAccount(newUser, admin)
             if (result.isSuccess) {
                 if (isFirebaseCloudSyncAllowed()) {
-                    firestoreSyncManager.syncStaffProfileAndEmailToFirestore(newUser)
+                    val cloudRes = firestoreSyncManager.syncStaffProfileAndEmailToFirestore(newUser)
+                    if (cloudRes.isFailure) {
+                        val cloudErr = cloudRes.exceptionOrNull()?.message ?: "Cloud sync failed"
+                        _uiMessage.value = UiMessage.Error("Staff '${newUser.name}' saved locally, but cloud authorization failed: $cloudErr")
+                        return@launch
+                    }
+                } else if (newUser.email.isNotBlank()) {
+                    _uiMessage.value = UiMessage.Error("Staff '${newUser.name}' saved locally, but Google Cloud Sync is not connected on this Admin device.")
+                    return@launch
                 }
                 _uiMessage.value = UiMessage.Success("Staff account created for ${newUser.name}")
             } else {

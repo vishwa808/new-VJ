@@ -585,8 +585,10 @@ fun SyncStatusModalSheet(
             } else {
                 heartbeatSnapshot
             }
+            val haltCode = liveSyncState?.autoRetryHaltCode?.takeIf { it.isNotBlank() }
             val pillLabel = when {
                 isLiveSynced -> "LIVE_SYNCED"
+                haltCode != null -> "PAUSED ($haltCode)"
                 cloudSyncHealth?.diagnosticState == CloudDiagnosticState.DEGRADED ->
                     cloudSyncHealth.errorCode?.let { "ERROR ($it)" } ?: "SYNC ISSUE"
                 cloudSyncHealth?.diagnosticState == CloudDiagnosticState.SIGN_IN_REQUIRED ||
@@ -596,11 +598,13 @@ fun SyncStatusModalSheet(
             }
             val pillBg = when {
                 isLiveSynced -> SoftSage
+                haltCode != null -> CrimsonErrorBg
                 effectiveStatuses.firestore == HeaderNodeStatus.OFFLINE && liveSyncState?.isForegroundServiceRunning != true -> CrimsonErrorBg
                 else -> AlertAmberBg
             }
             val pillText = when {
                 isLiveSynced -> ForestGreen
+                haltCode != null -> CrimsonError
                 effectiveStatuses.firestore == HeaderNodeStatus.OFFLINE && liveSyncState?.isForegroundServiceRunning != true -> CrimsonError
                 else -> AlertAmber
             }
@@ -635,7 +639,8 @@ fun SyncStatusModalSheet(
                 )
             }
 
-            val diagCode = liveSyncState?.lastErrorCode?.takeIf { it.isNotBlank() }
+            val diagCode = haltCode
+                ?: liveSyncState?.lastErrorCode?.takeIf { it.isNotBlank() }
                 ?: cloudSyncHealth?.errorCode?.takeIf { it.isNotBlank() }
             val diagCollection = liveSyncState?.lastFailedCollection?.takeIf { it.isNotBlank() }
             val diagDetail = liveSyncState?.lastError?.takeIf { it.isNotBlank() }
@@ -643,13 +648,20 @@ fun SyncStatusModalSheet(
             if (!isLiveSynced && (diagCode != null || diagDetail != null)) {
                 val colLabel = diagCollection?.let { " on $it" }.orEmpty()
                 val header = if (diagCode != null) "Sync Error: $diagCode$colLabel" else "Sync Issue$colLabel"
+                val signedInLower = cloudSyncHealth?.signedInEmail?.trim()?.lowercase().orEmpty()
+                val authHint = if (diagCode == "PERMISSION_DENIED" && signedInLower.isNotBlank()) {
+                    "Ask Admin to authorize '$signedInLower' in authorized_emails, then tap Sync Now."
+                } else null
                 Surface(
                     color = CrimsonErrorBg,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
                             text = header,
                             fontSize = 12.sp,
@@ -663,6 +675,14 @@ fun SyncStatusModalSheet(
                                 color = PrimaryInk,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!authHint.isNullOrBlank()) {
+                            Text(
+                                text = authHint,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = CrimsonError
                             )
                         }
                     }
@@ -827,9 +847,19 @@ fun LiveSyncHeartbeatStatusCard(
     modifier: Modifier = Modifier,
     fallbackLatencyMs: Long = 0L
 ) {
-    val isLive = liveSyncState.status == LiveSyncHealthStatus.LIVE_SYNCED
-    val accentColor = if (isLive) ForestGreen else AlertAmber
-    val containerColor = if (isLive) SoftSage else AlertAmberBg
+    val isLive = liveSyncState.status == LiveSyncHealthStatus.LIVE_SYNCED &&
+        liveSyncState.autoRetryHaltCode.isNullOrBlank()
+    val isHalted = !liveSyncState.autoRetryHaltCode.isNullOrBlank()
+    val accentColor = when {
+        isLive -> ForestGreen
+        isHalted -> CrimsonError
+        else -> AlertAmber
+    }
+    val containerColor = when {
+        isLive -> SoftSage
+        isHalted -> CrimsonErrorBg
+        else -> AlertAmberBg
+    }
     val displayLatencyMs = liveSyncState.lastPingLatencyMs.takeIf { it > 0L }
         ?: fallbackLatencyMs.takeIf { it > 0L }
     val latencyLabel = when {
@@ -837,8 +867,16 @@ fun LiveSyncHeartbeatStatusCard(
         isLive -> "Live"
         else -> "--"
     }
+    fun compactStreamErrorTag(err: String): String = when (err.trim().uppercase()) {
+        "PERMISSION_DENIED" -> "PERM"
+        "RESOURCE_EXHAUSTED" -> "QUOTA"
+        "UNAVAILABLE" -> "NET"
+        "FAILED_PRECONDITION" -> "IDX"
+        "UNAUTHENTICATED" -> "AUTH"
+        else -> err.trim().take(8)
+    }
     fun streamLabel(active: Boolean, err: String?): String = when {
-        !err.isNullOrBlank() -> "ERR($err)"
+        !err.isNullOrBlank() -> "ERR(${compactStreamErrorTag(err)})"
         active && liveSyncState.hasServerConfirmedSnapshot -> "LIVE"
         active -> "SYNCING"
         else -> "OFF"
@@ -847,7 +885,7 @@ fun LiveSyncHeartbeatStatusCard(
     Surface(
         color = WarmOffWhite,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (isLive) ForestGreen.copy(alpha = 0.28f) else AlertAmber.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (isLive) 0.28f else 0.35f)),
         modifier = modifier
             .fillMaxWidth()
             .testTag("live_sync_telemetry_card")
@@ -902,7 +940,7 @@ fun LiveSyncHeartbeatStatusCard(
                 text = "Streams: products (${streamLabel(liveSyncState.productsListenerActive, liveSyncState.productsListenerError)}) • orders (${streamLabel(liveSyncState.ordersListenerActive, liveSyncState.ordersListenerError)}) • shops (${streamLabel(liveSyncState.retailersListenerActive, liveSyncState.retailersListenerError)})",
                 fontSize = 10.5.sp,
                 color = SecondaryMuted,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

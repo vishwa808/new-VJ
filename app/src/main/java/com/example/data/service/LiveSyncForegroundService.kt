@@ -499,7 +499,8 @@ class LiveSyncForegroundService : Service() {
                         lastPingLatencyMs = latencyMs,
                         heartbeatCount = current.heartbeatCount + 1L,
                         lastSyncTriggerReason = "HEARTBEAT_PASSIVE_OK",
-                        lastError = null
+                        lastError = null,
+                        autoRetryHaltCode = null
                     )
                 }
                 refreshForegroundNotification()
@@ -1026,6 +1027,11 @@ class LiveSyncForegroundService : Service() {
         val retErr = retailersListenerError
         val activeErrCode = lastListenerErrorCode
         val activeFailedCol = lastFailedCollection
+        val activeHaltCode = if (CloudSyncTelemetryStore.isAutoRetryHalted()) {
+            CloudSyncTelemetryStore.autoRetryHaltCode() ?: "HALTED"
+        } else {
+            null
+        }
         val hasServerSnap = CloudSyncTelemetryStore.hasServerConfirmedSnapshot.value
         val prev = LiveSyncStatusRegistry.SyncStatusStateFlow.value
         val hasMaterialChange = prev.status != resolvedStatus ||
@@ -1044,6 +1050,7 @@ class LiveSyncForegroundService : Service() {
             prev.lastErrorCode != activeErrCode ||
             prev.lastFailedCollection != activeFailedCol ||
             prev.hasServerConfirmedSnapshot != hasServerSnap ||
+            prev.autoRetryHaltCode != activeHaltCode ||
             prev.lastError != error
 
         if (stopRequestedExplicitly || isServiceDestroyed) return
@@ -1068,7 +1075,8 @@ class LiveSyncForegroundService : Service() {
                 lastError = error,
                 lastErrorCode = activeErrCode,
                 lastFailedCollection = activeFailedCol,
-                hasServerConfirmedSnapshot = hasServerSnap
+                hasServerConfirmedSnapshot = hasServerSnap,
+                autoRetryHaltCode = activeHaltCode
             )
         }
         refreshForegroundNotification()

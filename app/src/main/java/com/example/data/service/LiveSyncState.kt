@@ -80,7 +80,8 @@ data class LiveSyncTelemetryState(
     val lastError: String? = null,
     val lastErrorCode: String? = null,
     val lastFailedCollection: String? = null,
-    val hasServerConfirmedSnapshot: Boolean = false
+    val hasServerConfirmedSnapshot: Boolean = false,
+    val autoRetryHaltCode: String? = null
 ) {
     val activeCoreListenerCount: Int
         get() = listOf(
@@ -90,17 +91,19 @@ data class LiveSyncTelemetryState(
         ).count { it }
 
     val statusDisplayLabel: String
-        get() = when (status) {
-            LiveSyncHealthStatus.LIVE_SYNCED -> "LIVE_SYNCED"
-            LiveSyncHealthStatus.RECONNECTING -> "RECONNECTING"
-            LiveSyncHealthStatus.OFFLINE_QUEUE -> "OFFLINE_QUEUE($pendingOutboxCount)"
+        get() = when {
+            !autoRetryHaltCode.isNullOrBlank() -> "PAUSED ($autoRetryHaltCode)"
+            status == LiveSyncHealthStatus.LIVE_SYNCED -> "LIVE_SYNCED"
+            status == LiveSyncHealthStatus.RECONNECTING -> "RECONNECTING"
+            else -> "OFFLINE_QUEUE($pendingOutboxCount)"
         }
 
     val compactStatusLabel: String
-        get() = when (status) {
-            LiveSyncHealthStatus.LIVE_SYNCED -> "Live Synced"
-            LiveSyncHealthStatus.RECONNECTING -> "Reconnecting"
-            LiveSyncHealthStatus.OFFLINE_QUEUE -> "Queue ($pendingOutboxCount)"
+        get() = when {
+            !autoRetryHaltCode.isNullOrBlank() -> "PAUSED ($autoRetryHaltCode)"
+            status == LiveSyncHealthStatus.LIVE_SYNCED -> "Live Synced"
+            status == LiveSyncHealthStatus.RECONNECTING -> "Reconnecting"
+            else -> "Queue ($pendingOutboxCount)"
         }
 }
 
@@ -134,7 +137,8 @@ object LiveSyncStatusRegistry {
                 old.retailersListenerError == new.retailersListenerError &&
                 old.lastErrorCode == new.lastErrorCode &&
                 old.lastFailedCollection == new.lastFailedCollection &&
-                old.hasServerConfirmedSnapshot == new.hasServerConfirmedSnapshot
+                old.hasServerConfirmedSnapshot == new.hasServerConfirmedSnapshot &&
+                old.autoRetryHaltCode == new.autoRetryHaltCode
         }
 
     private val _scopeConfig = MutableStateFlow(LiveSyncScopeConfig())

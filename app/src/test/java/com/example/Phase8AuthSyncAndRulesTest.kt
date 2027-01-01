@@ -840,6 +840,79 @@ class Phase8AuthSyncAndRulesTest {
         assertFalse(report.contains("1234"))
         assertTrue(report.contains("[REDACTED]"))
     }
+
+    @Test
+    fun `halted LiveSyncTelemetryState displays PAUSED instead of Reconnecting`() {
+        val halted = com.example.data.service.LiveSyncTelemetryState(
+            status = com.example.data.service.LiveSyncHealthStatus.RECONNECTING,
+            autoRetryHaltCode = "PERMISSION_DENIED"
+        )
+        assertEquals("PAUSED (PERMISSION_DENIED)", halted.statusDisplayLabel)
+        assertEquals("PAUSED (PERMISSION_DENIED)", halted.compactStatusLabel)
+
+        val unhalted = halted.copy(autoRetryHaltCode = null)
+        assertEquals("RECONNECTING", unhalted.statusDisplayLabel)
+        assertEquals("Reconnecting", unhalted.compactStatusLabel)
+    }
+
+    @Test
+    fun `mergeDirectoryRecords preserves Co-Admin ADMIN role and lowercase email normalization`() {
+        val authAdmin = com.example.ui.auth.AuthorizedEmailRecord(
+            email = "mlsrivijay65@gmail.com",
+            role = com.example.data.model.UserRole.ADMIN,
+            isActive = true,
+            staffId = "USR-ADMIN-02",
+            route = "ALL",
+            displayName = "Vijay Antony07"
+        )
+        val mergedWithoutUserDoc = com.example.ui.auth.FirebaseAuthRoleResolver.mergeDirectoryRecords(
+            authorizedEmailRecord = authAdmin,
+            userProfileRecord = null
+        )
+        assertEquals(com.example.data.model.UserRole.ADMIN, mergedWithoutUserDoc?.role)
+        assertTrue(mergedWithoutUserDoc?.isActive == true)
+
+        val userAdmin = com.example.ui.auth.AuthorizedEmailRecord(
+            email = "mlsrivijay65@gmail.com",
+            role = com.example.data.model.UserRole.ADMIN,
+            isActive = true,
+            staffId = "USR-ADMIN-02",
+            route = "ALL",
+            displayName = "Vijay Antony07"
+        )
+        val mergedBoth = com.example.ui.auth.FirebaseAuthRoleResolver.mergeDirectoryRecords(
+            authorizedEmailRecord = authAdmin,
+            userProfileRecord = userAdmin
+        )
+        assertEquals(com.example.data.model.UserRole.ADMIN, mergedBoth?.role)
+        assertEquals("mlsrivijay65@gmail.com", mergedBoth?.email)
+    }
+
+    @Test
+    fun `resolveSyncNowToastDecision rejects synchronized toast when failed PERMISSION_DENIED outbox items remain`() {
+        val health = com.example.data.firestore.computeCloudSyncHealthSnapshot(
+            firebaseConfigured = true,
+            isPlaceholderConfig = false,
+            isGoogleSignedIn = true,
+            signedInEmail = "vjagencywork@gmail.com",
+            isEmailVerified = true,
+            isRoleAuthorized = true,
+            isNetworkOnline = true,
+            activeListenerCount = 3,
+            hasServerConfirmedSnapshot = true,
+            isCacheOnlySnapshot = false
+        )
+        val decision = com.example.data.firestore.resolveSyncNowToastDecision(
+            resultMessage = "[orders/ORDER_CONFIRMED] PERMISSION_DENIED",
+            resultFailedCount = 2,
+            pendingOutboxCount = 2,
+            cloudSyncHealth = health,
+            isFirebaseReady = true,
+            hasWebhook = false
+        )
+        assertEquals(com.example.data.firestore.SyncNowToastKind.ERROR, decision.kind)
+        assertFalse(decision.message.contains("All VJ local records are synchronized"))
+    }
 }
 
 
