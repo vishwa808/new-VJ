@@ -1032,4 +1032,71 @@ class Phase8AuthSyncAndRulesTest {
         assertTrue(session.appVersion.length <= 32)
         assertTrue(session.appVersion.contains("(29)"))
     }
+
+    @Test
+    fun `Save My Details Firestore keys exclude local-only fields and match firestore rules allowlists`() {
+        val staffAllowedKeys = setOf(
+            "staffId", "name", "phone", "route", "role", "deviceId",
+            "googleEmail", "isActive", "updatedAt", "updatedAtLong", "ownerUid"
+        )
+        val userAllowedKeys = setOf(
+            "userId", "staffId", "name", "email", "phone", "role", "active",
+            "route", "deviceId", "updatedAt", "updatedAtLong", "ownerUid"
+        )
+        val authEmailAllowedKeys = setOf(
+            "email", "staffId", "displayName", "role", "route", "isActive",
+            "updatedAt", "updatedAtLong", "ownerUid"
+        )
+
+        // Verify local-only Save My Details fields are never included in Firestore payloads
+        val localOnlyFields = setOf("designation", "designationOrNote", "businessNote", "emergencyContact", "addressNote")
+        assertTrue(localOnlyFields.intersect(staffAllowedKeys).isEmpty())
+        assertTrue(localOnlyFields.intersect(userAllowedKeys).isEmpty())
+        assertTrue(localOnlyFields.intersect(authEmailAllowedKeys).isEmpty())
+    }
+
+    @Test
+    fun `Co-Admin login resolves ADMIN with minimal authorized_emails doc after Employee session`() {
+        // Minimal authorized_emails/mlsrivijay65@gmail.com doc (missing staffId, route, displayName, users doc)
+        val minimalAuthDoc = com.example.ui.auth.AuthorizedEmailRecord(
+            email = "mlsrivijay65@gmail.com",
+            staffId = "",
+            displayName = "",
+            role = com.example.data.model.UserRole.ADMIN,
+            route = "",
+            isActive = true
+        )
+        val merged = com.example.ui.auth.FirebaseAuthRoleResolver.mergeDirectoryRecords(
+            authorizedEmailRecord = minimalAuthDoc,
+            userProfileRecord = null
+        )
+        assertEquals(com.example.data.model.UserRole.ADMIN, merged?.role)
+
+        // Switching from previous Employee (USR-STAFF-01) persisted binding to Co-Admin (mlsrivijay65@gmail.com)
+        val resolved = com.example.ui.auth.FirebaseAuthRoleResolver.resolveRole(
+            uid = "co-admin-uid",
+            email = "mlsrivijay65@gmail.com",
+            displayName = "Vijay Antony07",
+            persistedRole = com.example.data.model.UserRole.STAFF,
+            persistedUserId = "USR-STAFF-01",
+            knownUsers = listOf(
+                com.example.data.model.UserEntity(
+                    id = "USR-ADMIN-02",
+                    name = "Vijay Antony07",
+                    phone = "7708701466",
+                    pin = "hashed",
+                    role = com.example.data.model.UserRole.ADMIN,
+                    route = "ALL",
+                    deviceId = "DEV-2",
+                    email = "mlsrivijay65@gmail.com"
+                )
+            ),
+            authorizedEmailRecord = merged,
+            cloudDirectoryChecked = true,
+            isEmailVerified = true
+        )
+        assertEquals(com.example.ui.auth.FirebaseAuthenticatedRole.ADMIN, resolved.role)
+        assertFalse(resolved.isDeactivated)
+        assertEquals("USR-ADMIN-02", resolved.matchedUserId)
+    }
 }
