@@ -14,7 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.components.AgencyTabletNavigationRail
-import com.example.ui.components.DeviceCompatibilityHealthCard
+import com.example.ui.components.SyncDiagnosticsUtilityRow
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.AdaptiveLayoutSpec
@@ -104,18 +104,20 @@ class TabletCompatibilityAndAdaptiveLayoutTest {
     }
 
     @Test
-    fun deviceCompatibilityHealthCard_displaysStatusAndExpandsOlderTabletTroubleshooting() {
+    fun syncDiagnosticsUtilityRow_displaysRefreshAndCopyInfoWithoutCompatibilityCard() {
         composeTestRule.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalAdaptiveLayoutSpec provides AdaptiveLayoutSpec.fromWidth(720.dp)) {
-                    DeviceCompatibilityHealthCard()
+                    SyncDiagnosticsUtilityRow()
                 }
             }
         }
 
-        composeTestRule.onNodeWithTag("device_compatibility_health_card").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Medium Tablet").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("btn_compat_install_guide").performClick()
-        composeTestRule.onNodeWithText("Galaxy Tab 3 V", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sync_diagnostics_utility_row").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_compat_refresh").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_compat_copy").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("Copied").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("device_compatibility_health_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_compat_install_guide").assertDoesNotExist()
     }
 }

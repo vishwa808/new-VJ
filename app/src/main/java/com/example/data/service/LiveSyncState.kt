@@ -30,10 +30,21 @@ enum class LiveSyncHealthStatus {
 data class LiveSyncScopeConfig(
     val isAdminScope: Boolean = true,
     val scopedStaffId: String = "",
-    val scopedRoute: String = ""
+    val scopedRoute: String = "",
+    val isScopeConfirmed: Boolean = false
 ) {
-    val scopeKey: String get() = "$isAdminScope|${scopedStaffId.trim()}|${scopedRoute.trim()}"
+    val scopeKey: String get() = "$isAdminScope|${scopedStaffId.trim()}|${scopedRoute.trim()}|$isScopeConfirmed"
 }
+
+/**
+ * Prevents cold-start / boot listeners from attaching with the default Admin scope before
+ * [com.example.ui.AgencyViewModel] has confirmed the active user's role/route scope and auth readiness.
+ */
+fun canBindCloudListeners(
+    hasVerifiedAuth: Boolean,
+    isScopeConfirmed: Boolean,
+    isAutoRetryHalted: Boolean
+): Boolean = hasVerifiedAuth && isScopeConfirmed && !isAutoRetryHalted
 
 /**
  * Lightweight product/cart change event emitted by [LiveSyncForegroundService] after Room commit
@@ -160,7 +171,8 @@ object LiveSyncStatusRegistry {
         val next = LiveSyncScopeConfig(
             isAdminScope = isAdminScope,
             scopedStaffId = scopedStaffId.trim(),
-            scopedRoute = scopedRoute.trim()
+            scopedRoute = scopedRoute.trim(),
+            isScopeConfirmed = true
         )
         if (_scopeConfig.value != next) {
             _scopeConfig.value = next

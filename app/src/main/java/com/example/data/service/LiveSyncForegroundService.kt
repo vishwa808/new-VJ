@@ -571,15 +571,25 @@ class LiveSyncForegroundService : Service() {
             updateSyncState(reason = reason, pingHealthy = false, reconnecting = false)
             return
         }
-        if (db == null || !verifiedAuth) {
+        val scope = LiveSyncStatusRegistry.scopeConfig.value
+        val canBind = canBindCloudListeners(
+            hasVerifiedAuth = verifiedAuth,
+            isScopeConfirmed = scope.isScopeConfirmed,
+            isAutoRetryHalted = CloudSyncTelemetryStore.isAutoRetryHalted()
+        )
+        if (db == null || !verifiedAuth || !scope.isScopeConfirmed) {
             stopAllListeners()
-            if (webhookConfigured && pendingOutboxCount > 0) {
+            if (webhookConfigured && pendingOutboxCount > 0 && scope.isScopeConfirmed) {
                 flushOutboxNow(reason = reason)
             }
             isPingHealthy = false
             isReconnectingNow = false
             updateSyncState(
-                reason = if (db == null) reason else "AUTH_REQUIRED_STANDBY",
+                reason = when {
+                    db == null -> reason
+                    !verifiedAuth -> "AUTH_REQUIRED_STANDBY"
+                    else -> "SCOPE_PENDING_STANDBY"
+                },
                 pingHealthy = false,
                 reconnecting = false
             )
@@ -590,8 +600,8 @@ class LiveSyncForegroundService : Service() {
             runCatching { db.enableNetwork().await() }
 
             // Re-bind SnapshotListeners only if any core listener dropped or errored
-            if (!areAllCoreListenersBound()) {
-                rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
+            if (canBind && !areAllCoreListenersBound()) {
+                rebindSnapshotListeners(scope, reason = reason)
             }
 
             // Flush outbox immediately on the network channel
@@ -638,8 +648,16 @@ class LiveSyncForegroundService : Service() {
     }
 
     private fun ensureListenersBound(reason: String) {
-        if (!areAllCoreListenersBound() && isFirebaseConfigured() && hasVerifiedAuth()) {
-            rebindSnapshotListeners(LiveSyncStatusRegistry.scopeConfig.value, reason = reason)
+        val scope = LiveSyncStatusRegistry.scopeConfig.value
+        if (!areAllCoreListenersBound() &&
+            isFirebaseConfigured() &&
+            canBindCloudListeners(
+                hasVerifiedAuth = hasVerifiedAuth(),
+                isScopeConfirmed = scope.isScopeConfirmed,
+                isAutoRetryHalted = CloudSyncTelemetryStore.isAutoRetryHalted()
+            )
+        ) {
+            rebindSnapshotListeners(scope, reason = reason)
         }
     }
 
@@ -660,10 +678,14 @@ class LiveSyncForegroundService : Service() {
 
         val db = getSafeFirestore() ?: return
         val uid = getSignedInUid()
-        if (uid == null) {
+        if (uid == null || !scope.isScopeConfirmed) {
             isPingHealthy = false
             isReconnectingNow = false
-            updateSyncState(reason = "AUTH_REQUIRED_SKIP_LISTENERS", pingHealthy = false, reconnecting = false)
+            updateSyncState(
+                reason = if (uid == null) "AUTH_REQUIRED_SKIP_LISTENERS" else "SCOPE_PENDING_SKIP_LISTENERS",
+                pingHealthy = false,
+                reconnecting = false
+            )
             return
         }
         val isAdminScope = scope.isAdminScope

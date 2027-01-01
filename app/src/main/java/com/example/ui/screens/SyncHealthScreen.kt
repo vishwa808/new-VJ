@@ -289,7 +289,9 @@ fun SyncHealthScreen(
                         val errCode = cloudSyncHealth.errorCode?.takeIf { it.isNotBlank() }
                         val syncIssueDetail = failedOutboxEvents.firstOrNull()?.lastError?.takeIf { it.isNotBlank() }
                             ?: cloudSyncHealth.lastFailureReason?.takeIf { it.isNotBlank() }
-                        val formattedErr = listOfNotNull(errCode, syncIssueDetail).distinct().joinToString(": ")
+                        val formattedErr = com.example.data.firestore.deduplicateFirestoreErrorPrefix(
+                            listOfNotNull(errCode, syncIssueDetail).distinct().joinToString(": ")
+                        )
                         if (formattedErr.isNotBlank() && !isFirestoreConnected) {
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
