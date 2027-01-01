@@ -1099,4 +1099,10 @@ class Phase8AuthSyncAndRulesTest {
         assertFalse(resolved.isDeactivated)
         assertEquals("USR-ADMIN-02", resolved.matchedUserId)
     }
+
+    @Test
+    fun `shouldApplyVanInventoryUpdate handles legacy v2_1_28 missing or zero updatedAtLong`() {
+        assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 0L, 1000L))
+        assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 0L, 0L))
+    }
 }
