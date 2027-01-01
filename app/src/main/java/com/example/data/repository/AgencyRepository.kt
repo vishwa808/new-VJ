@@ -2096,10 +2096,10 @@ class AgencyRepository(private val database: AppDatabase) {
             }
         }
 
-        val totalAmount = cartItems.sumOf { it.lineTotal }
-        val totalRetailerMargin = cartItems.sumOf { it.lineRetailerMargin }
-        val totalPurchaseCost = cartItems.sumOf { it.linePurchaseCost }
-        val totalNetProfit = cartItems.sumOf { it.lineNetProfit }
+        val totalAmount = com.example.util.CurrencyMath.sumRupees(cartItems.map { it.lineTotal })
+        val totalRetailerMargin = com.example.util.CurrencyMath.sumRupees(cartItems.map { it.lineRetailerMargin })
+        val totalPurchaseCost = com.example.util.CurrencyMath.sumRupees(cartItems.map { it.linePurchaseCost })
+        val totalNetProfit = com.example.util.CurrencyMath.sumRupees(cartItems.map { it.lineNetProfit })
         val normalizedCustomerType = if (customerType.equals("Customer", ignoreCase = true)) "Customer" else "Retailer"
 
         val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
@@ -2483,7 +2483,8 @@ class AgencyRepository(private val database: AppDatabase) {
 
     // Mandatory Daily Cash Closing with Variance Explanation Guard & Two-Step Handover
     suspend fun recordDailyClosing(closing: DailyClosingEntity, staff: UserEntity): Result<DailyClosingEntity> {
-        val hasVariance = kotlin.math.abs(closing.variance) >= 1.0
+        val roundedVariance = com.example.util.CurrencyMath.roundRupees(closing.variance)
+        val hasVariance = kotlin.math.abs(roundedVariance) >= 1.0
         if (hasVariance && closing.notes.trim().length < 8) {
             return Result.failure(
                 IllegalArgumentException(

@@ -2570,6 +2570,10 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     isEmailVerified = user.isEmailVerified
                 )
                 _firebaseAuthRoleState.value = resolvedNow
+                resolvedNow.directoryMismatchMessage?.let { mismatch ->
+                    _lastFirestoreSyncError.value = mismatch
+                    _uiMessage.value = UiMessage.Error(mismatch)
+                }
             }
             val role = _firebaseAuthRoleState.value.role
             val canRunOperationalSync = role == FirebaseAuthenticatedRole.ADMIN ||
@@ -3053,7 +3057,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
             deviceId = deviceUuid,
             deviceName = deviceName,
             androidVersion = "Android ${android.os.Build.VERSION.RELEASE}",
-            appVersion = com.example.BuildConfig.VERSION_NAME,
+            appVersion = "${com.example.BuildConfig.VERSION_NAME} (${com.example.BuildConfig.VERSION_CODE})".take(32),
             role = if (isPrimary) "ADMIN" else "CO_ADMIN",
             adminEmail = cleanEmail,
             status = "ACTIVE",
