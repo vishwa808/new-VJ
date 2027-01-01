@@ -450,290 +450,90 @@ fun <T> AdaptiveChunkedRow(
 }
 
 /**
- * In-app Device Compatibility & Health diagnostics card displayed inside the Sync & Cloud Status
- * sheet so admins and staff can verify tablet readiness, Play Services, WebView, and install tips.
+ * Compact 2-button utility row (`Refresh` + `Copy Info`) for the Cloud Sync & System Status sheet.
+ * Preserves full OS, Play Services, WebView, RAM, and app-version metadata inside the copied report
+ * without rendering the legacy Device Compatibility or Older Tablet Troubleshooting cards.
  */
 @Composable
-fun DeviceCompatibilityHealthCard(
-    modifier: Modifier = Modifier
+fun SyncDiagnosticsUtilityRow(
+    modifier: Modifier = Modifier,
+    onRefresh: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val adaptiveSpec = LocalAdaptiveLayoutSpec.current
     var refreshTick by remember { mutableIntStateOf(0) }
     var copiedNotice by remember { mutableStateOf(false) }
-    var showInstallGuide by remember { mutableStateOf(false) }
 
     val info = remember(context, adaptiveSpec.layoutClass, refreshTick) {
         DeviceCompatibilityChecker.inspect(context, adaptiveSpec.layoutClass)
     }
 
-    val gmsBg = when (info.playServicesHealth) {
-        PlayServicesHealth.READY -> SoftSage
-        PlayServicesHealth.UPDATE_REQUIRED -> AlertAmberBg
-        PlayServicesHealth.UNAVAILABLE -> CrimsonErrorBg
-        PlayServicesHealth.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val gmsInk = when (info.playServicesHealth) {
-        PlayServicesHealth.READY -> MaterialTheme.colorScheme.primary
-        PlayServicesHealth.UPDATE_REQUIRED -> AlertAmber
-        PlayServicesHealth.UNAVAILABLE -> CrimsonError
-        PlayServicesHealth.UNKNOWN -> SecondaryMuted
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("device_compatibility_health_card")
+            .testTag("sync_diagnostics_utility_row"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
+        OutlinedButton(
+            onClick = {
+                copiedNotice = false
+                refreshTick++
+                onRefresh()
+            },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("btn_compat_refresh")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Devices,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Device Compatibility",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    color = SoftSage,
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = info.layoutClassLabel,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                CompatibilityKeyValueRow(
-                    label = "Android OS",
-                    value = "Android ${info.androidRelease} (API ${info.apiLevel}) • ${info.appVersionLabel}"
-                )
-                CompatibilityKeyValueRow(
-                    label = "Play Services",
-                    value = info.playServicesHealth.label,
-                    badgeBg = gmsBg,
-                    badgeInk = gmsInk
-                )
-                CompatibilityKeyValueRow(
-                    label = "Map WebView",
-                    value = if (info.webViewAvailable) "Ready (${info.webViewVersion})" else "Native Fallback Active",
-                    badgeBg = if (info.webViewAvailable) SoftSage else AlertAmberBg,
-                    badgeInk = if (info.webViewAvailable) MaterialTheme.colorScheme.primary else AlertAmber
-                )
-                CompatibilityKeyValueRow(
-                    label = "Memory",
-                    value = info.memoryTierLabel
-                )
-            }
-
-            if (info.playServicesHealth != PlayServicesHealth.READY) {
-                Text(
-                    text = info.playServicesMessage,
-                    fontSize = 11.sp,
-                    color = AlertAmber,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            TextButton(
-                onClick = { showInstallGuide = !showInstallGuide },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("btn_compat_install_guide")
-            ) {
-                Text(
-                    text = "Older Tablet & Install Troubleshooting",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = if (showInstallGuide) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (showInstallGuide) "Collapse guide" else "Expand guide",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            AnimatedVisibility(visible = showInstallGuide) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "• Minimum OS: Android 7.0 (API 24) or newer is required for Jetpack Compose, Firebase Cloud Sync, and Google Sign-In. Legacy Android 4.4.4 (KitKat) tablets such as Galaxy Tab 3 V cannot install modern APKs.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 15.sp
-                    )
-                    Text(
-                        text = "• 'Package conflicts' error: Uninstall any older debug or test build of VJ Agency first, then install the fresh APK cleanly.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 15.sp
-                    )
-                    Text(
-                        text = "• Wi-Fi-only tablets: GPS and SIM hardware are optional; route maps automatically fall back to safe native coordinates if Android System WebView is unavailable.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 15.sp
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        copiedNotice = false
-                        refreshTick++
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_compat_refresh")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Refresh",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("VJ Agency Diagnostics", info.toDiagnosticReport()))
-                            copiedNotice = true
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_compat_copy")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (copiedNotice) "Copied" else "Copy Info",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompatibilityKeyValueRow(
-    label: String,
-    value: String,
-    badgeBg: Color? = null,
-    badgeInk: Color? = null
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = SecondaryMuted,
-            maxLines = 1,
-            softWrap = false
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        if (badgeBg != null && badgeInk != null) {
-            Surface(color = badgeBg, shape = RoundedCornerShape(6.dp)) {
-                Text(
-                    text = value,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeInk,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        } else {
+            Icon(
+                imageVector = Icons.Outlined.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = value,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = PrimaryInk,
+                text = "Refresh",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("VJ Agency Diagnostics", info.toDiagnosticReport()))
+                    copiedNotice = true
+                }
+            },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("btn_compat_copy")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (copiedNotice) "Copied" else "Copy Info",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

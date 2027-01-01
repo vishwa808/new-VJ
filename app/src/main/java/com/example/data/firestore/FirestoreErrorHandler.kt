@@ -305,6 +305,13 @@ fun recommendedActionForDiagnostic(
         "Cross-device real-time synchronization is healthy."
 }
 
+fun deduplicateFirestoreErrorPrefix(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    // Collapse repeated "<CODE>: <CODE>: ..." (e.g., "PERMISSION_DENIED: PERMISSION_DENIED: ...")
+    return trimmed.replace(Regex("^([A-Z_]{3,32}):\\s+\\1:\\s*"), "$1: ")
+}
+
 fun computeCloudSyncHealthSnapshot(
     firebaseConfigured: Boolean,
     isPlaceholderConfig: Boolean,
@@ -338,7 +345,7 @@ fun computeCloudSyncHealthSnapshot(
     sheetsIntegrationStatus: OptionalIntegrationStatus = OptionalIntegrationStatus.OPTIONAL_STANDBY,
     sheetsDetail: String = "Optional — Webhook/Workbook not configured"
 ): CloudSyncHealthSnapshot {
-    val cleanError = lastFailureReason?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanError = deduplicateFirestoreErrorPrefix(lastFailureReason).takeIf { it.isNotEmpty() }
     val resolvedErrorCode = lastErrorCode?.trim()?.takeIf { it.isNotEmpty() }
         ?: extractErrorCodeFromMessage(cleanError)
     val level: CloudSyncHealthLevel

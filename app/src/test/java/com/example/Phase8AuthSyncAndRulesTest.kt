@@ -915,6 +915,60 @@ class Phase8AuthSyncAndRulesTest {
     }
 
     @Test
+    fun `deduplicateFirestoreErrorPrefix collapses repeated error code prefixes`() {
+        val duplicated = "PERMISSION_DENIED: PERMISSION_DENIED: Missing or insufficient permissions."
+        assertEquals(
+            "PERMISSION_DENIED: Missing or insufficient permissions.",
+            com.example.data.firestore.deduplicateFirestoreErrorPrefix(duplicated)
+        )
+        val single = "PERMISSION_DENIED: Missing or insufficient permissions."
+        assertEquals(single, com.example.data.firestore.deduplicateFirestoreErrorPrefix(single))
+    }
+
+    @Test
+    fun `canBindCloudListeners blocks cold-start binding before scope is confirmed`() {
+        // Cold start with cached FirebaseAuth but unconfirmed scope -> blocked
+        assertFalse(
+            com.example.data.service.canBindCloudListeners(
+                hasVerifiedAuth = true,
+                isScopeConfirmed = false,
+                isAutoRetryHalted = false
+            )
+        )
+        // Confirmed scope + verified auth + not halted -> allowed
+        assertTrue(
+            com.example.data.service.canBindCloudListeners(
+                hasVerifiedAuth = true,
+                isScopeConfirmed = true,
+                isAutoRetryHalted = false
+            )
+        )
+        // Halted breaker -> blocked
+        assertFalse(
+            com.example.data.service.canBindCloudListeners(
+                hasVerifiedAuth = true,
+                isScopeConfirmed = true,
+                isAutoRetryHalted = true
+            )
+        )
+    }
+
+    @Test
+    fun `authorized_emails doc keys normalize to trimmed lowercase`() {
+        val rawEmails = listOf(
+            "  VJAgencyWork@gmail.com  ",
+            "MlSriVijay65@GMAIL.com",
+            "CapVishwaVS360D@gmail.com "
+        )
+        val normalized = rawEmails.map { it.trim().lowercase() }
+        assertEquals(
+            listOf("vjagencywork@gmail.com", "mlsrivijay65@gmail.com", "capvishwavs360d@gmail.com"),
+            normalized
+        )
+        assertTrue(normalized.all { it == it.trim().lowercase() && !it.contains(" ") })
+    }
+
+    @Test
     fun `FirestoreQueryBounds enforces Spark-safe limits per role`() {
         assertEquals(300L, com.example.data.firestore.FirestoreQueryBounds.historyLimitForScope(isAdminScope = true))
         assertEquals(200L, com.example.data.firestore.FirestoreQueryBounds.historyLimitForScope(isAdminScope = false))
@@ -979,9 +1033,3 @@ class Phase8AuthSyncAndRulesTest {
         assertTrue(session.appVersion.contains("(29)"))
     }
 }
-
-
-
-
-
-

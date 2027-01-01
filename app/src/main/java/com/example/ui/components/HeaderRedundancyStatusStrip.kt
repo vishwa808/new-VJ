@@ -643,8 +643,10 @@ fun SyncStatusModalSheet(
                 ?: liveSyncState?.lastErrorCode?.takeIf { it.isNotBlank() }
                 ?: cloudSyncHealth?.errorCode?.takeIf { it.isNotBlank() }
             val diagCollection = liveSyncState?.lastFailedCollection?.takeIf { it.isNotBlank() }
-            val diagDetail = liveSyncState?.lastError?.takeIf { it.isNotBlank() }
+            val rawDiagDetail = liveSyncState?.lastError?.takeIf { it.isNotBlank() }
                 ?: cloudSyncHealth?.lastFailureReason?.takeIf { it.isNotBlank() }
+            val diagDetail = com.example.data.firestore.deduplicateFirestoreErrorPrefix(rawDiagDetail)
+                .takeIf { it.isNotBlank() }
             if (!isLiveSynced && (diagCode != null || diagDetail != null)) {
                 val colLabel = diagCollection?.let { " on $it" }.orEmpty()
                 val header = if (diagCode != null) "Sync Error: $diagCode$colLabel" else "Sync Issue$colLabel"
@@ -765,7 +767,7 @@ fun SyncStatusModalSheet(
                 }
             }
 
-            DeviceCompatibilityHealthCard()
+            SyncDiagnosticsUtilityRow(onRefresh = onSyncNow)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
