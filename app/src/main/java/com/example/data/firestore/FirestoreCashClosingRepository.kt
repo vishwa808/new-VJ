@@ -325,25 +325,26 @@ class FirestoreCashClosingRepository(private val context: Context) {
             return@withContext Result.success(buildMergedSummaries())
         }
         try {
+            val queryLimit = FirestoreQueryBounds.historyLimitForScope(activeIsAdminScope)
             val ordersSnap = if (activeIsAdminScope) {
-                db.collection("orders").get().await()
+                db.collection("orders").limit(queryLimit).get().await()
             } else {
-                db.collection("orders").whereEqualTo("staffId", cleanStaffId).get().await()
+                db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
             }
             val paymentsSnap = if (activeIsAdminScope) {
-                db.collection("payments").get().await()
+                db.collection("payments").limit(queryLimit).get().await()
             } else {
-                db.collection("payments").whereEqualTo("staffId", cleanStaffId).get().await()
+                db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
             }
             val expensesSnap = if (activeIsAdminScope) {
-                db.collection("expenses").get().await()
+                db.collection("expenses").limit(queryLimit).get().await()
             } else {
-                db.collection("expenses").whereEqualTo("staffId", cleanStaffId).get().await()
+                db.collection("expenses").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
             }
             val closingsSnap = if (activeIsAdminScope) {
-                db.collection("daily_closings").get().await()
+                db.collection("daily_closings").limit(queryLimit).get().await()
             } else {
-                db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId).get().await()
+                db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
             }
 
             remoteOrders = ordersSnap.documents.mapNotNull { parseOrderSale(it) }
@@ -763,18 +764,20 @@ class FirestoreCashClosingRepository(private val context: Context) {
                     .sortedByDescending { it.createdAtMillis }
                 val dayClosings = closings.filter { it.dateStr == date }
 
-                val orderSalesTotal = dayOrders.sumOf { it.totalAmount }
-                val standalonePaymentTotal = standalonePayments.sumOf { it.totalAmount }
-                val totalSales = orderSalesTotal + standalonePaymentTotal
+                val orderSalesTotal = com.example.util.CurrencyMath.sumRupees(dayOrders.map { it.totalAmount })
+                val standalonePaymentTotal = com.example.util.CurrencyMath.sumRupees(standalonePayments.map { it.totalAmount })
+                val totalSales = com.example.util.CurrencyMath.sumRupees(listOf(orderSalesTotal, standalonePaymentTotal))
 
-                val cashSales = dayOrders
-                    .filter { it.paymentMode.equals("CASH", ignoreCase = true) }
-                    .sumOf { it.cashCollected } +
-                    standalonePayments.sumOf { it.cashCollected }
-                val nonCashSales = (totalSales - cashSales).coerceAtLeast(0.0)
+                val cashSales = com.example.util.CurrencyMath.sumRupees(
+                    dayOrders
+                        .filter { it.paymentMode.equals("CASH", ignoreCase = true) }
+                        .map { it.cashCollected } +
+                        standalonePayments.map { it.cashCollected }
+                )
+                val nonCashSales = com.example.util.CurrencyMath.subtractRupees(totalSales, cashSales).coerceAtLeast(0.0)
 
-                val totalExpenses = dayExpenses.sumOf { it.amount }
-                val netCash = totalSales - totalExpenses
+                val totalExpenses = com.example.util.CurrencyMath.sumRupees(dayExpenses.map { it.amount })
+                val netCash = com.example.util.CurrencyMath.subtractRupees(totalSales, totalExpenses)
 
                 val lockedClosing = dayClosings.maxByOrNull { it.closedAt }
 

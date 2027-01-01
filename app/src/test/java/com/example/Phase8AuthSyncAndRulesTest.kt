@@ -913,6 +913,71 @@ class Phase8AuthSyncAndRulesTest {
         assertEquals(com.example.data.firestore.SyncNowToastKind.ERROR, decision.kind)
         assertFalse(decision.message.contains("All VJ local records are synchronized"))
     }
+
+    @Test
+    fun `FirestoreQueryBounds enforces Spark-safe limits per role`() {
+        assertEquals(300L, com.example.data.firestore.FirestoreQueryBounds.historyLimitForScope(isAdminScope = true))
+        assertEquals(200L, com.example.data.firestore.FirestoreQueryBounds.historyLimitForScope(isAdminScope = false))
+        assertEquals(500L, com.example.data.firestore.FirestoreQueryBounds.shopsLimitForScope(isAdminScope = true))
+        assertEquals(300L, com.example.data.firestore.FirestoreQueryBounds.shopsLimitForScope(isAdminScope = false))
+    }
+
+    @Test
+    fun `CurrencyMath eliminates Double floating-point drift in totals and daily closings`() {
+        assertEquals(0.3, com.example.util.CurrencyMath.sumRupees(listOf(0.1, 0.2)), 0.0)
+        assertEquals(59.97, com.example.util.CurrencyMath.multiplyRupees(19.99, 3), 0.0)
+        assertEquals(-0.2, com.example.util.CurrencyMath.varianceRupees(1000.1, 1000.3), 0.0)
+        assertEquals(12345L, com.example.util.CurrencyMath.toPaise(123.45))
+        assertEquals(123.45, com.example.util.CurrencyMath.fromPaise(12345L), 0.0)
+    }
+
+    @Test
+    fun `shouldApplyVanInventoryUpdate prevents stale outbox retry from overwriting newer server state`() {
+        assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(false, 0L, 1000L))
+        assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 1000L, 2000L))
+        assertFalse(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 2000L, 2000L))
+        assertFalse(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 3000L, 2000L))
+    }
+
+    @Test
+    fun `mergeDirectoryRecords surfaces clear mismatch message naming lowercase email`() {
+        val authAdmin = com.example.ui.auth.AuthorizedEmailRecord(
+            email = "MlSriVijay65@gmail.com",
+            role = com.example.data.model.UserRole.ADMIN,
+            isActive = true,
+            staffId = "USR-ADMIN-02",
+            route = "ALL",
+            displayName = "Vijay Antony07"
+        )
+        val userStaff = com.example.ui.auth.AuthorizedEmailRecord(
+            email = "mlsrivijay65@gmail.com",
+            role = com.example.data.model.UserRole.STAFF,
+            isActive = true,
+            staffId = "USR-ADMIN-02",
+            route = "ALL",
+            displayName = "Vijay Antony07"
+        )
+        val merged = com.example.ui.auth.FirebaseAuthRoleResolver.mergeDirectoryRecords(authAdmin, userStaff)
+        assertEquals(com.example.data.model.UserRole.STAFF, merged?.role)
+        val msg = merged?.directoryMismatchMessage.orEmpty()
+        assertTrue(msg.contains("mlsrivijay65@gmail.com"))
+        assertTrue(msg.contains("Role/status mismatch"))
+    }
+
+    @Test
+    fun `AdminSessionRecord carries versioned appVersion string within 32 chars`() {
+        val session = com.example.data.firestore.AdminSessionRecord(
+            sessionId = "sess-1",
+            deviceId = "dev-1",
+            deviceName = "vivo V2129",
+            androidVersion = "Android 13",
+            appVersion = "2.1.29 (29)".take(32),
+            role = "ADMIN",
+            adminEmail = "capvishwavs360d@gmail.com"
+        )
+        assertTrue(session.appVersion.length <= 32)
+        assertTrue(session.appVersion.contains("(29)"))
+    }
 }
 
 

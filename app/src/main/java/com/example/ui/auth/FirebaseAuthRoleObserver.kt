@@ -31,7 +31,8 @@ data class AuthorizedEmailRecord(
     val displayName: String,
     val role: UserRole,
     val route: String,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val directoryMismatchMessage: String? = null
 )
 
 /**
@@ -48,7 +49,8 @@ data class FirebaseAuthRoleState(
     val matchedUserName: String? = null,
     val matchedRoute: String? = null,
     val resolutionSource: String = "UNAUTHENTICATED",
-    val isDeactivated: Boolean = false
+    val isDeactivated: Boolean = false,
+    val directoryMismatchMessage: String? = null
 )
 
 /**
@@ -158,13 +160,22 @@ object FirebaseAuthRoleResolver {
         } else {
             UserRole.STAFF
         }
+        val mismatchMsg = if (authRec.role != userRec.role || authRec.isActive != userRec.isActive) {
+            "Role/status mismatch for '$mergedEmail': authorized_emails=${authRec.role.name}(active=${authRec.isActive}) vs users=${userRec.role.name}(active=${userRec.isActive}). Ask Primary Admin to re-save this account."
+        } else {
+            null
+        }
+        if (mismatchMsg != null) {
+            runCatching { android.util.Log.w("VJ_SYNC", mismatchMsg) }
+        }
         return AuthorizedEmailRecord(
             email = mergedEmail,
             staffId = authRec.staffId.ifBlank { userRec.staffId },
             displayName = authRec.displayName.ifBlank { userRec.displayName },
             role = mergedRole,
             route = authRec.route.ifBlank { userRec.route },
-            isActive = mergedActive
+            isActive = mergedActive,
+            directoryMismatchMessage = mismatchMsg
         )
     }
 
@@ -319,7 +330,8 @@ object FirebaseAuthRoleResolver {
             matchedUserName = resolvedMatchedUserName,
             matchedRoute = resolvedMatchedRoute,
             resolutionSource = resolvedPair.second,
-            isDeactivated = isExplicitlyDeactivated
+            isDeactivated = isExplicitlyDeactivated,
+            directoryMismatchMessage = authorizedEmailRecord?.directoryMismatchMessage
         )
     }
 

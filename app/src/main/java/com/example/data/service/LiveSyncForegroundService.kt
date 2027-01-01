@@ -833,9 +833,11 @@ class LiveSyncForegroundService : Service() {
         if (isAdminScope || cleanRoute.isNotBlank()) {
             try {
                 val shopsQuery = if (isAdminScope) {
-                    db.collection("shops")
+                    db.collection("shops").limit(com.example.data.firestore.FirestoreQueryBounds.ADMIN_SHOPS_LIMIT)
                 } else {
-                    db.collection("shops").whereEqualTo("route", cleanRoute)
+                    db.collection("shops")
+                        .whereEqualTo("route", cleanRoute)
+                        .limit(com.example.data.firestore.FirestoreQueryBounds.STAFF_SHOPS_LIMIT)
                 }
                 retailersListenerReg = shopsQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {

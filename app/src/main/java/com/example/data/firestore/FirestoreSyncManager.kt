@@ -137,6 +137,26 @@ data class CloudServerProbeResult(
         get() = readOk && writeOk
 }
 
+object FirestoreQueryBounds {
+    const val ADMIN_HISTORY_LIMIT = 300L
+    const val STAFF_HISTORY_LIMIT = 200L
+    const val ADMIN_SHOPS_LIMIT = 500L
+    const val STAFF_SHOPS_LIMIT = 300L
+    const val CATALOG_LIMIT = 500L
+
+    fun historyLimitForScope(isAdminScope: Boolean): Long =
+        if (isAdminScope) ADMIN_HISTORY_LIMIT else STAFF_HISTORY_LIMIT
+
+    fun shopsLimitForScope(isAdminScope: Boolean): Long =
+        if (isAdminScope) ADMIN_SHOPS_LIMIT else STAFF_SHOPS_LIMIT
+
+    fun shouldApplyVanInventoryUpdate(
+        remoteExists: Boolean,
+        remoteUpdatedAtLong: Long,
+        localUpdatedAtLong: Long
+    ): Boolean = !(remoteExists && remoteUpdatedAtLong >= localUpdatedAtLong && localUpdatedAtLong > 0L)
+}
+
 data class DirectoryDocObservation(
     val docExists: Boolean = false,
     val record: AuthorizedEmailRecord? = null,
@@ -832,9 +852,11 @@ class FirestoreSyncManager(private val context: Context) {
         if (!skipShopsChannel && (isAdminScope || cleanRoute.isNotBlank())) {
             try {
                 val shopsQuery = if (isAdminScope) {
-                    db.collection("shops")
+                    db.collection("shops").limit(FirestoreQueryBounds.ADMIN_SHOPS_LIMIT)
                 } else {
-                    db.collection("shops").whereEqualTo("route", cleanRoute)
+                    db.collection("shops")
+                        .whereEqualTo("route", cleanRoute)
+                        .limit(FirestoreQueryBounds.STAFF_SHOPS_LIMIT)
                 }
                 shopsListenerReg = shopsQuery
                     .addSnapshotListener { snapshots, error ->
@@ -1151,9 +1173,11 @@ class FirestoreSyncManager(private val context: Context) {
             if (!skipManagedSnapshotChannels) {
             try {
                 val vanInvQuery = if (isAdminScope) {
-                    db.collection("van_inventory")
+                    db.collection("van_inventory").limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("van_inventory").whereEqualTo("staffId", cleanStaffId)
+                    db.collection("van_inventory")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 vanInventoryListenerReg = vanInvQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1353,6 +1377,7 @@ class FirestoreSyncManager(private val context: Context) {
         // 12. Shared Customer Orders Register Channel (Bidirectional Admin <-> Staff)
         try {
             customerOrdersListenerReg = db.collection("customer_orders")
+                .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 .addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
@@ -2396,6 +2421,41 @@ class FirestoreSyncManager(private val context: Context) {
             )
             db.collection("admin_sessions").document(cleanSessionId).set(payload).await()
             markServerWrite()
+
+            // Clean up stale ACTIVE sessions on the same device (e.g. after an APK upgrade from 2.1.24)
+            val cleanDeviceId = session.deviceId.trim().take(128)
+            if (cleanDeviceId.isNotBlank()) {
+                runCatching {
+                    val staleSnap = db.collection("admin_sessions")
+                        .whereEqualTo("adminEmail", cleanEmail)
+                        .whereEqualTo("status", "ACTIVE")
+                        .get()
+                        .await()
+                    val staleDocs = staleSnap.documents.filter { doc ->
+                        val sid = doc.getString("sessionId") ?: doc.id
+                        val dev = doc.getString("deviceId").orEmpty().trim()
+                        sid.isNotBlank() && sid != cleanSessionId && dev == cleanDeviceId
+                    }
+                    if (staleDocs.isNotEmpty()) {
+                        val batch = db.batch()
+                        staleDocs.forEach { doc ->
+                            batch.set(
+                                doc.reference,
+                                mapOf(
+                                    "status" to "REVOKED",
+                                    "revokedBy" to cleanEmail,
+                                    "revokedAt" to FieldValue.serverTimestamp(),
+                                    "revokedAtLong" to now,
+                                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                                    "lastSeenAtLong" to now
+                                ),
+                                SetOptions.merge()
+                            )
+                        }
+                        batch.commit().await()
+                    }
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -4526,28 +4586,37 @@ class FirestoreSyncManager(private val context: Context) {
             ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
         if (entries.isEmpty()) return@withContext Result.success(Unit)
         try {
-            val batch = db.batch()
+            var writtenCount = 0
             for (entry in entries) {
                 val entryId = "${entry.staffId}__${entry.productId}"
-                val payload = mutableMapOf<String, Any>(
-                    "entryId" to entryId,
-                    "staffId" to entry.staffId.take(128),
-                    "productId" to entry.productId.take(128),
-                    "productName" to entry.productName.take(200),
-                    "trayStock" to entry.trayStock.coerceAtLeast(0),
-                    "pieceStock" to entry.pieceStock.coerceAtLeast(0),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "updatedAtLong" to entry.updatedAt,
-                    "ownerUid" to uid
-                )
-                if (route.trim().isNotBlank()) {
-                    payload["route"] = route.trim().take(160)
-                }
-                batch.set(db.collection("van_inventory").document(entryId), payload, SetOptions.merge())
+                val docRef = db.collection("van_inventory").document(entryId)
+                val wrote = db.runTransaction { tx ->
+                    val snap = tx.get(docRef)
+                    val remoteUpdatedAt = snap.getLong("updatedAtLong") ?: 0L
+                    if (!FirestoreQueryBounds.shouldApplyVanInventoryUpdate(snap.exists(), remoteUpdatedAt, entry.updatedAt)) {
+                        return@runTransaction false
+                    }
+                    val payload = mutableMapOf<String, Any>(
+                        "entryId" to entryId,
+                        "staffId" to entry.staffId.take(128),
+                        "productId" to entry.productId.take(128),
+                        "productName" to entry.productName.take(200),
+                        "trayStock" to entry.trayStock.coerceAtLeast(0),
+                        "pieceStock" to entry.pieceStock.coerceAtLeast(0),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtLong" to entry.updatedAt,
+                        "ownerUid" to uid
+                    )
+                    if (route.trim().isNotBlank()) {
+                        payload["route"] = route.trim().take(160)
+                    }
+                    tx.set(docRef, payload, SetOptions.merge())
+                    true
+                }.await()
+                if (wrote) writtenCount++
             }
-            batch.commit().await()
             markServerWrite()
-            logSyncEvent("OUTBOUND_VAN_STOCK", "FIRESTORE_LIVE", "Updated ${entries.size} live van stock entries", 14L, true)
+            logSyncEvent("OUTBOUND_VAN_STOCK", "FIRESTORE_LIVE", "Committed $writtenCount/${entries.size} live van stock entries", 14L, true)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
