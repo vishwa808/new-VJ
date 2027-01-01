@@ -1991,8 +1991,14 @@ class FirestoreSyncManager(private val context: Context) {
             batch.set(db.collection("staff_directory").document(user.id), staffPayload)
 
             if (cleanOldEmail.isNotBlank() && cleanOldEmail != cleanNewEmail) {
-                batch.delete(db.collection("authorized_emails").document(cleanOldEmail))
-                batch.delete(db.collection("users").document(cleanOldEmail))
+                val oldAuthRef = db.collection("authorized_emails").document(cleanOldEmail)
+                if (runCatching { oldAuthRef.get().await().exists() }.getOrDefault(false)) {
+                    batch.delete(oldAuthRef)
+                }
+                val oldUserRef = db.collection("users").document(cleanOldEmail)
+                if (runCatching { oldUserRef.get().await().exists() }.getOrDefault(false)) {
+                    batch.delete(oldUserRef)
+                }
             }
             val userDocId = cleanNewEmail.ifBlank { user.id }.take(128)
             val userRoleLabel = if (user.role == UserRole.ADMIN) "admin" else "employee"
@@ -2012,8 +2018,11 @@ class FirestoreSyncManager(private val context: Context) {
             )
             batch.set(db.collection("users").document(userDocId), userProfilePayload)
             if (cleanNewEmail.isNotBlank() && userDocId != user.id) {
-                // Clean up any legacy staffId-keyed /users doc once migrated to email key
-                batch.delete(db.collection("users").document(user.id))
+                // Clean up any legacy staffId-keyed /users doc ONLY if it actually exists (avoids rules Null error on delete)
+                val legacyUserRef = db.collection("users").document(user.id)
+                if (runCatching { legacyUserRef.get().await().exists() }.getOrDefault(false)) {
+                    batch.delete(legacyUserRef)
+                }
             }
             if (cleanNewEmail.isNotBlank()) {
                 val authEmailPayload = mapOf(
@@ -2553,9 +2562,7 @@ class FirestoreSyncManager(private val context: Context) {
                 .document(cleanSessionId)
                 .addSnapshotListener { doc, error ->
                     if (error != null) {
-                        if (error.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                            onRevoked()
-                        }
+                        Log.w(tag, "Own admin_sessions listener error for $cleanSessionId: ${error.code} ${error.message}")
                         return@addSnapshotListener
                     }
                     if (doc != null && doc.exists()) {

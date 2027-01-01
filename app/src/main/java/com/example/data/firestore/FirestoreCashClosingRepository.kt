@@ -181,25 +181,46 @@ class FirestoreCashClosingRepository(private val context: Context) {
             return
         }
 
+        val queryLimit = FirestoreQueryBounds.historyLimitForScope(activeIsAdminScope)
         val ordersQuery = if (activeIsAdminScope) {
-            db.collection("orders").limit(300)
+            db.collection("orders")
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         } else {
-            db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
+            db.collection("orders")
+                .whereEqualTo("staffId", cleanStaffId)
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         }
         val paymentsQuery = if (activeIsAdminScope) {
-            db.collection("payments").limit(300)
+            db.collection("payments")
+                .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         } else {
-            db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(200)
+            db.collection("payments")
+                .whereEqualTo("staffId", cleanStaffId)
+                .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         }
         val expensesQuery = if (activeIsAdminScope) {
-            db.collection("expenses").limit(300)
+            db.collection("expenses")
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         } else {
-            db.collection("expenses").whereEqualTo("staffId", cleanStaffId).limit(200)
+            db.collection("expenses")
+                .whereEqualTo("staffId", cleanStaffId)
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         }
         val closingsQuery = if (activeIsAdminScope) {
-            db.collection("daily_closings").limit(300)
+            db.collection("daily_closings")
+                .orderBy("closedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         } else {
-            db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId).limit(200)
+            db.collection("daily_closings")
+                .whereEqualTo("staffId", cleanStaffId)
+                .orderBy("closedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(queryLimit)
         }
 
         ordersReg = ordersQuery
