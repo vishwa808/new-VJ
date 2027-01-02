@@ -94,7 +94,6 @@ import com.example.ui.AgencyViewModel
 import com.example.ui.components.AppleCard
 import com.example.ui.components.AppleIconBadge
 import com.example.ui.components.AppleStatusPill
-import com.example.ui.components.ThermalReceiptPreviewDialog
 import com.example.ui.components.buildDynamicStaffFilterTabs
 import com.example.ui.components.isOrderOnDate
 import com.example.ui.theme.AgencyInputDefaults
@@ -114,7 +113,6 @@ import com.example.ui.theme.agencyColors
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.theme.WarmOffWhite
 import com.example.util.AppSoundEffectManager
-import com.example.util.ThermalReceiptPrinter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -157,7 +155,6 @@ fun LiveOrdersScreen(
     var showTodayOnly by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var inspectedOrder by remember { mutableStateOf<OrderEntity?>(null) }
-    var thermalReceiptOrder by remember { mutableStateOf<OrderEntity?>(null) }
 
     // Pulsing animation for Realtime live indicator
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
@@ -619,8 +616,7 @@ fun LiveOrdersScreen(
                             shop = matchingShop,
                             isSheetSynced = order.id in syncedSheetOrderIds,
                             viewModel = viewModel,
-                            onInspect = { inspectedOrder = order },
-                            onPrintReceipt = { thermalReceiptOrder = order }
+                            onInspect = { inspectedOrder = order }
                         )
                     }
                 }
@@ -635,33 +631,8 @@ fun LiveOrdersScreen(
             order = order,
             shop = matchingShop,
             viewModel = viewModel,
-            onDismiss = { inspectedOrder = null },
-            onPrintReceipt = {
-                thermalReceiptOrder = order
-                inspectedOrder = null
-            }
+            onDismiss = { inspectedOrder = null }
         )
-    }
-
-    // Thermal Receipt Preview Dialog
-    thermalReceiptOrder?.let { order ->
-        var orderItems by remember { mutableStateOf<List<OrderItemEntity>>(emptyList()) }
-        val matchingShop = shops.find { it.id == order.shopId }
-
-        LaunchedEffect(order.id) {
-            orderItems = viewModel.getOrderItems(order.id)
-        }
-
-        if (orderItems.isNotEmpty() && matchingShop != null) {
-            val validShop = matchingShop
-            val formattedReceipt = remember(order, orderItems, validShop) {
-                ThermalReceiptPrinter.formatOrderReceipt(order, orderItems, validShop)
-            }
-            ThermalReceiptPreviewDialog(
-                receipt = formattedReceipt,
-                onDismiss = { thermalReceiptOrder = null }
-            )
-        }
     }
 }
 
@@ -674,8 +645,7 @@ private fun LiveOrderItemCard(
     shop: ShopEntity?,
     isSheetSynced: Boolean,
     viewModel: AgencyViewModel,
-    onInspect: () -> Unit,
-    onPrintReceipt: () -> Unit
+    onInspect: () -> Unit
 ) {
     val context = LocalContext.current
     var isExpanded by remember { mutableStateOf(false) }
@@ -992,24 +962,6 @@ private fun LiveOrderItemCard(
                 Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
 
-            OutlinedButton(
-                onClick = onPrintReceipt,
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = CardSurface,
-                    contentColor = PrimaryInk
-                ),
-                border = BorderStroke(1.dp, HairlineBorder),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Print Bill", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            }
-
             Button(
                 onClick = onInspect,
                 colors = ButtonDefaults.buttonColors(containerColor = ForestGreen, contentColor = PureWhite),
@@ -1034,8 +986,7 @@ private fun LiveOrderDetailDialog(
     order: OrderEntity,
     shop: ShopEntity?,
     viewModel: AgencyViewModel,
-    onDismiss: () -> Unit,
-    onPrintReceipt: () -> Unit
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var orderItems by remember { mutableStateOf<List<OrderItemEntity>>(emptyList()) }
@@ -1282,17 +1233,6 @@ private fun LiveOrderDetailDialog(
                     Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("WhatsApp", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                Button(
-                    onClick = onPrintReceipt,
-                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreenDark, contentColor = PureWhite),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Outlined.Receipt, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Receipt", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         },

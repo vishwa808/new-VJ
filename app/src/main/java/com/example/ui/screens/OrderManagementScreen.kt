@@ -120,7 +120,6 @@ import com.example.ui.AgencyViewModel
 import com.example.ui.components.AddShopDialog
 import com.example.ui.components.ProductPackagingImage
 import com.example.ui.components.ProductQuantityTypeSelectionDialog
-import com.example.ui.components.ThermalReceiptPreviewDialog
 import androidx.compose.material3.MaterialTheme
 import com.example.ui.theme.AgencyInputDefaults
 import com.example.ui.theme.AlertAmber
@@ -166,7 +165,6 @@ fun OrderManagementScreen(
     val roomCategories by viewModel.categories.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
-    val activePrintedReceipt by viewModel.activePrintedReceipt.collectAsStateWithLifecycle()
     val isSunlightModeEnabled by viewModel.isSunlightModeEnabled.collectAsStateWithLifecycle()
     val activeSettlementOrder by viewModel.activeSettlementOrder.collectAsStateWithLifecycle()
     val liveSnapshotStatus by viewModel.liveSnapshotStatus.collectAsStateWithLifecycle()
@@ -506,19 +504,7 @@ fun OrderManagementScreen(
             onSendBusinessWhatsApp = {
                 viewModel.resendOrderWhatsApp(order, context, sendToBusinessHq = true)
                 selectedOrderForDetails = null
-            },
-            onPrintThermal = {
-                val shop = shops.find { it.id == order.shopId }
-                viewModel.printThermalReceiptForOrder(order, orderDetailsItems, shop)
             }
-        )
-    }
-
-    // Mobile ESC/POS Thermal Receipt Preview Dialog
-    activePrintedReceipt?.let { receipt ->
-        ThermalReceiptPreviewDialog(
-            receipt = receipt,
-            onDismiss = { viewModel.dismissPrintedReceipt() }
         )
     }
 
@@ -2000,13 +1986,6 @@ private fun AuthorizedBillsView(
                 order = order,
                 onRequestReplacement = { onRequestReplacementForOrder(order) },
                 onViewBill = { onViewBill(order) },
-                onPrint = {
-                    val shop = viewModel.shops.value.find { it.id == order.shopId }
-                    billScope.launch {
-                        val items = viewModel.getOrderItems(order.id)
-                        viewModel.printThermalReceiptForOrder(order, items, shop)
-                    }
-                },
                 onSendWhatsApp = { viewModel.resendOrderWhatsApp(order, context) }
             )
         }
@@ -2323,7 +2302,6 @@ fun MobileAuthorizedBillCard(
     order: OrderEntity,
     onRequestReplacement: () -> Unit,
     onViewBill: () -> Unit,
-    onPrint: () -> Unit,
     onSendWhatsApp: () -> Unit
 ) {
     AppleCard(
@@ -2456,29 +2434,6 @@ fun MobileAuthorizedBillCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onPrint,
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("print_bill_${order.id}")
-                ) {
-                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(15.dp), tint = ForestGreen)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Print",
-                        fontSize = 12.sp,
-                        color = ForestGreen,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
                 Button(
                     onClick = onSendWhatsApp,
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
@@ -2516,8 +2471,7 @@ private fun InvoiceDetailsDialog(
     items: List<OrderItemEntity>,
     onDismiss: () -> Unit,
     onSendWhatsApp: () -> Unit,
-    onSendBusinessWhatsApp: () -> Unit = {},
-    onPrintThermal: () -> Unit = {}
+    onSendBusinessWhatsApp: () -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2607,15 +2561,6 @@ private fun InvoiceDetailsDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedButton(
-                    onClick = onPrintThermal,
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier.testTag("dialog_print_thermal_btn")
-                ) {
-                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(14.dp), tint = ForestGreen)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Print", fontSize = 11.5.sp, color = ForestGreen, fontWeight = FontWeight.SemiBold)
-                }
                 OutlinedButton(
                     onClick = onSendBusinessWhatsApp,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestGreen),
@@ -3042,24 +2987,6 @@ fun SettlementClosingView(
                     ) {
                         Text("VJ Agency HQ ↗", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ForestGreen)
                     }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        AppSoundEffectManager.playClick()
-                        val targetShop = viewModel.shops.value.find { it.id == order.shopId }
-                        viewModel.printThermalReceiptForOrder(order, orderItems, targetShop)
-                    },
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_settlement_thermal_print")
-                ) {
-                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp), tint = PrimaryInk)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Thermal Print Receipt (58mm)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = PrimaryInk)
                 }
             }
         }
