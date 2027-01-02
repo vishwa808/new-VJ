@@ -92,8 +92,8 @@ class DownscalingSizeCapInterceptor(
                     height = Dimension.Pixels(min(heightPx, safeCap))
                 )
                 else -> {
-                    val w = widthPx!!
-                    val h = heightPx!!
+                    val w = widthPx ?: safeCap
+                    val h = heightPx ?: safeCap
                     if (w <= safeCap && h <= safeCap) {
                         size
                     } else {

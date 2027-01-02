@@ -156,8 +156,6 @@ object RoleScopedRestorePlanner {
             val local = byId[remote.id]
             if (local == null || (remote.createdAt >= local.createdAt && local.name.isBlank())) {
                 byId[remote.id] = remote
-            } else if (local == null) {
-                byId[remote.id] = remote
             } else {
                 // Preserve non-blank local phone/name edits if newer; fill missing fields from cloud
                 byId[remote.id] = local.copy(

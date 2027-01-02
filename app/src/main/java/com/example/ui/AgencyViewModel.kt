@@ -3092,7 +3092,12 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     _activeAdminSessions.value = list
                 }
             } else {
-                android.util.Log.w("VJ_SYNC", "registerAndObserveCloudAdminSession failed for $cleanEmail: ${upsertRes.exceptionOrNull()?.message}")
+                android.util.Log.w(
+                    "VJ_SYNC",
+                    com.example.util.CrashReporter.redactPii(
+                        "registerAndObserveCloudAdminSession failed for $cleanEmail: ${upsertRes.exceptionOrNull()?.message}"
+                    )
+                )
             }
         }
     }
@@ -3481,7 +3486,7 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         val admin = _activeAdminSession.value
         if (admin == null) {
             val err = IllegalStateException("Only Admin can import local JSON backups.")
-            _uiMessage.value = UiMessage.Error(err.message!!)
+            _uiMessage.value = UiMessage.Error(err.message ?: "Only Admin can import local JSON backups.")
             onResult(Result.failure(err))
             return
         }

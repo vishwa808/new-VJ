@@ -1764,7 +1764,7 @@ class FirestoreSyncManager(private val context: Context) {
                     onResult(record)
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Failed observing authorized_emails/$emailKey: ${e.message}")
+            Log.e(tag, com.example.util.CrashReporter.redactPii("Failed observing authorized_emails/$emailKey: ${e.message}"))
             onError(e.localizedMessage ?: "Failed observing authorized_emails", extractFirestoreErrorCode(e))
             onResult(null)
         }
@@ -1795,7 +1795,7 @@ class FirestoreSyncManager(private val context: Context) {
                         if (!activeUid.isNullOrBlank()) {
                             handleFirestoreError(error, OperationType.GET, "users/$emailKey")
                         }
-                        Log.w(tag, "Self users/$emailKey listener error: ${error.message}")
+                        Log.w(tag, com.example.util.CrashReporter.redactPii("Self users/$emailKey listener error: ${error.message}"))
                         onError(error.localizedMessage ?: "Unable to read users profile", extractFirestoreErrorCode(error))
                         onResult(null)
                         return@addSnapshotListener
@@ -1821,7 +1821,7 @@ class FirestoreSyncManager(private val context: Context) {
                     onResult(record)
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Failed observing users/$emailKey: ${e.message}")
+            Log.e(tag, com.example.util.CrashReporter.redactPii("Failed observing users/$emailKey: ${e.message}"))
             onError(e.localizedMessage ?: "Failed observing users profile", extractFirestoreErrorCode(e))
             onResult(null)
         }
@@ -1844,7 +1844,7 @@ class FirestoreSyncManager(private val context: Context) {
                 if (serverErr is CancellationException) throw serverErr
                 val code = extractFirestoreErrorCode(serverErr)
                 if (code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
-                    Log.w("VJ_SYNC", "[authorized_emails/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    Log.w("VJ_SYNC", com.example.util.CrashReporter.redactPii("[authorized_emails/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT"))
                     db.collection("authorized_emails").document(emailKey).get(Source.DEFAULT).await()
                 } else {
                     throw serverErr
@@ -1885,7 +1885,7 @@ class FirestoreSyncManager(private val context: Context) {
                 if (serverErr is CancellationException) throw serverErr
                 val code = extractFirestoreErrorCode(serverErr)
                 if (code != "PERMISSION_DENIED" && code != "UNAUTHENTICATED") {
-                    Log.w("VJ_SYNC", "[users/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT")
+                    Log.w("VJ_SYNC", com.example.util.CrashReporter.redactPii("[users/$emailKey] Source.SERVER failed ($code), falling back to Source.DEFAULT"))
                     db.collection("users").document(emailKey).get(Source.DEFAULT).await()
                 } else {
                     throw serverErr
@@ -2286,7 +2286,7 @@ class FirestoreSyncManager(private val context: Context) {
                     )
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Failed observing access_requests/$cleanEmail: ${e.message}")
+            Log.e(tag, com.example.util.CrashReporter.redactPii("Failed observing access_requests/$cleanEmail: ${e.message}"))
         }
     }
 
