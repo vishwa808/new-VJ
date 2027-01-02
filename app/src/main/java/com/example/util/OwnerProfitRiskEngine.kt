@@ -182,8 +182,7 @@ object OwnerProfitRiskEngine {
             (lastOrderTime != null && lastOrderTime < silentCutoffMs) ||
                 (lastOrderTime == null && orders.isNotEmpty())
         }
-        if (silentShops.isNotEmpty()) {
-            val topSilent = silentShops.first()
+        silentShops.firstOrNull()?.let { topSilent ->
             val extraCount = (silentShops.size - 1).coerceAtLeast(0)
             val suffix = if (extraCount > 0) " + $extraCount more" else ""
             alerts.add(

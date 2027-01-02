@@ -260,8 +260,8 @@ fun DualPrimaryStatusDashboardCard(
 
             if (failingNodes.isNotEmpty() || effectiveOutboxCount > 0) {
                 Spacer(modifier = Modifier.height(10.dp))
-                val issueText = if (failingNodes.isNotEmpty()) {
-                    val primaryIssue = failingNodes.first()
+                val primaryIssue = failingNodes.firstOrNull()
+                val issueText = if (primaryIssue != null) {
                     "${primaryIssue.displayName}: ${primaryIssue.detailMessage}"
                 } else {
                     "$effectiveOutboxCount mutation(s) waiting in local Room outbox for auto-replay."

@@ -1540,8 +1540,8 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             shops.collect { list ->
-                if (_selectedShopForOrder.value == null && list.isNotEmpty()) {
-                    _selectedShopForOrder.value = list.first()
+                if (_selectedShopForOrder.value == null) {
+                    list.firstOrNull()?.let { _selectedShopForOrder.value = it }
                 }
             }
         }
