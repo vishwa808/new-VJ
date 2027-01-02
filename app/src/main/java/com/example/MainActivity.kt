@@ -1103,6 +1103,23 @@ fun AgencyApp(
         }
     }
 
+    val remoteConfigSnapshot by com.example.data.config.AppRemoteConfigManager.snapshot.collectAsStateWithLifecycle()
+    if (remoteConfigSnapshot.maintenanceBannerEnabled && remoteConfigSnapshot.maintenanceBannerText.isNotBlank()) {
+        androidx.compose.material3.Surface(
+            color = androidx.compose.ui.graphics.Color(0xFFFEF3C7),
+            modifier = androidx.compose.ui.Modifier.fillMaxWidth()
+        ) {
+            androidx.compose.material3.Text(
+                text = remoteConfigSnapshot.maintenanceBannerText,
+                color = androidx.compose.ui.graphics.Color(0xFF92400E),
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                modifier = androidx.compose.ui.Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+    }
+
     if (otaUpdateUiState !is OtaUpdateUiState.Hidden) {
         OtaUpdateDialog(
             uiState = otaUpdateUiState,

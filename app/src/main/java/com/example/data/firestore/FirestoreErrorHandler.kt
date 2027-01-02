@@ -599,6 +599,14 @@ fun handleFirestoreError(
 
     val jsonString = errorInfoJson.toString()
     val fsCode = (rootError as? FirebaseFirestoreException)?.code?.name ?: "UNKNOWN"
+    val collectionName = path?.trim()?.trimStart('/')?.substringBefore('/')?.ifBlank { "unknown" } ?: "unknown"
+    com.example.util.CrashReporter.recordNonFatal(
+        throwable = rootError,
+        role = if (currentUser != null) "AUTHENTICATED" else "UNAUTHENTICATED",
+        collection = collectionName,
+        operation = operationType.value,
+        errorCode = fsCode
+    )
     Log.e("VJ_SYNC", "Firestore Error [$fsCode] op=${operationType.value} path=$path: ${rootError.message}")
     Log.e("FirestoreError", "Firestore Error: $jsonString")
     return jsonString

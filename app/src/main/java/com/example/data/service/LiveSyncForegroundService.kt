@@ -629,6 +629,7 @@ class LiveSyncForegroundService : Service() {
     }
 
     private suspend fun flushOutboxNow(reason: String) {
+        if (com.example.data.config.AppRemoteConfigManager.isSyncKillSwitchEnabled()) return
         if (!networkMonitor.isOnline.value) return
         if (!isFirebaseConfigured() && !isWebhookConfigured()) return
         try {
@@ -669,6 +670,16 @@ class LiveSyncForegroundService : Service() {
     @Synchronized
     private fun rebindSnapshotListeners(scope: LiveSyncScopeConfig, reason: String) {
         stopAllListeners()
+        if (com.example.data.config.AppRemoteConfigManager.isSyncKillSwitchEnabled()) {
+            isPingHealthy = false
+            isReconnectingNow = false
+            updateSyncState(
+                reason = "REMOTE_CONFIG_KILL_SWITCH",
+                pingHealthy = false,
+                reconnecting = false
+            )
+            return
+        }
         productsListenerError = null
         ordersListenerError = null
         retailersListenerError = null
@@ -1145,6 +1156,13 @@ class LiveSyncForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (t: Throwable) {
+            com.example.util.CrashReporter.recordNonFatal(
+                throwable = t,
+                role = "FGS",
+                collection = "foreground_service",
+                operation = "startForeground",
+                errorCode = t.javaClass.simpleName
+            )
             Log.w(TAG, "startForeground failed: ${t.message}")
         }
     }
