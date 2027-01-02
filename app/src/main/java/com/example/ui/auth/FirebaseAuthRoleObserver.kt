@@ -151,8 +151,10 @@ object FirebaseAuthRoleResolver {
         if (authorizedEmailRecord == null && userProfileRecord != null) {
             return userProfileRecord.copy(email = userProfileRecord.email.trim().lowercase())
         }
-        val authRec = authorizedEmailRecord!!
-        val userRec = userProfileRecord!!
+        val authRec = authorizedEmailRecord
+            ?: return userProfileRecord?.copy(email = userProfileRecord.email.trim().lowercase())
+        val userRec = userProfileRecord
+            ?: return authRec.copy(email = authRec.email.trim().lowercase())
         val mergedEmail = authRec.email.trim().lowercase().ifBlank { userRec.email.trim().lowercase() }
         val mergedActive = authRec.isActive && userRec.isActive
         val mergedRole = if (authRec.role == UserRole.ADMIN && userRec.role == UserRole.ADMIN) {

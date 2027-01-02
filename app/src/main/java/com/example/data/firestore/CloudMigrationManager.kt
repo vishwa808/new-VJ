@@ -85,7 +85,7 @@ class CloudMigrationManager(
     private suspend fun verifyVerifiedAdminAccess(isAdminCaller: Boolean): Result<Unit> {
         verifiedAdminOverrideForTest?.let { override ->
             val res = override()
-            if (res.isFailure) return Result.failure(res.exceptionOrNull()!!)
+            if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: SecurityException("Verified Admin access check failed."))
             return if (res.getOrDefault(false)) {
                 Result.success(Unit)
             } else {
@@ -135,7 +135,7 @@ class CloudMigrationManager(
     ): Result<CloudMigrationPreviewSummary> = withContext(Dispatchers.IO) {
         val gate = verifyVerifiedAdminAccess(isAdminCaller)
         if (gate.isFailure) {
-            return@withContext Result.failure(gate.exceptionOrNull()!!)
+            return@withContext Result.failure(gate.exceptionOrNull() ?: SecurityException("Admin access verification failed."))
         }
         try {
             if (previewRemoteTimestampProvider == null) {
@@ -348,7 +348,8 @@ class CloudMigrationManager(
         val cashClosingRepo = FirestoreCashClosingRepository(appContext)
 
         for (step in stepsToRun) {
-            progressMap[step] = progressMap[step]!!.copy(status = "RUNNING", lastError = null)
+            val baseProgress = progressMap[step] ?: CollectionMigrationProgress(collectionName = step)
+            progressMap[step] = baseProgress.copy(status = "RUNNING", lastError = null)
             publishState(running = true, current = step)
 
             val stepProgress = try {

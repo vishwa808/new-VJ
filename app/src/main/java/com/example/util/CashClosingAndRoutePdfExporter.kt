@@ -761,8 +761,9 @@ object CashClosingAndRoutePdfExporter {
             }
             pageNumber++
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-            currentPage = pdfDoc.startPage(pageInfo)
-            canvas = currentPage!!.canvas
+            val startedPage = pdfDoc.startPage(pageInfo)
+            currentPage = startedPage
+            canvas = startedPage.canvas
             cursorY = MARGIN_TOP
 
             if (!isFirstPage) {

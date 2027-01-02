@@ -274,12 +274,38 @@ object OutboxReplayProcessor {
                 BackgroundOutboxSyncWorker.enqueueConnectedFlush(appContext)
             }
 
+            pruneSyncedOutboxIfDue(database)
+
             SyncResult(
                 totalProcessed = pendingEvents.size,
                 successCount = successCount,
                 failedCount = failedCount,
                 message = summaryMessage
             )
+        }
+    }
+
+    private const val SYNCED_PRUNE_RETENTION_MS = 14L * 24L * 60L * 60L * 1000L
+    private const val SYNCED_PRUNE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
+    @Volatile
+    private var lastSyncedPruneAtMs: Long = 0L
+
+    internal fun computeSyncedPruneCutoffMs(nowMs: Long = System.currentTimeMillis()): Long =
+        nowMs - SYNCED_PRUNE_RETENTION_MS
+
+    internal fun shouldRunSyncedPrune(lastPruneAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
+        lastPruneAtMs <= 0L || (nowMs - lastPruneAtMs) >= SYNCED_PRUNE_INTERVAL_MS
+
+    private suspend fun pruneSyncedOutboxIfDue(database: AppDatabase) {
+        val nowMs = System.currentTimeMillis()
+        if (!shouldRunSyncedPrune(lastSyncedPruneAtMs, nowMs)) return
+        runCatching {
+            val pruned = database.syncOutboxDao().pruneOldSyncedEvents(computeSyncedPruneCutoffMs(nowMs))
+            lastSyncedPruneAtMs = nowMs
+            if (pruned > 0) {
+                Log.i(TAG, "Pruned $pruned SYNCED outbox event(s) older than 14 days")
+            }
         }
     }
 

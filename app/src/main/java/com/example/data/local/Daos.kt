@@ -412,6 +412,9 @@ interface SyncOutboxDao {
 
     @Query("UPDATE sync_outbox SET status = 'RETRY', firestoreStatus = 'RETRY', retryCount = retryCount + 1 WHERE idempotencyKey = :idempotencyKey AND status != 'SYNCED'")
     suspend fun markForRetryByKey(idempotencyKey: String)
+
+    @Query("DELETE FROM sync_outbox WHERE status = 'SYNCED' AND COALESCE(syncedAt, createdAt) < :cutoffMs")
+    suspend fun pruneOldSyncedEvents(cutoffMs: Long): Int
 }
 
 @Dao
