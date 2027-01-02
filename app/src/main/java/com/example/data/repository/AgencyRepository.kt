@@ -1802,7 +1802,7 @@ class AgencyRepository(private val database: AppDatabase) {
         }
 
         val totalCrates = items.sumOf { it.quantityCrates }
-        val totalCost = items.sumOf { it.lineTotalCost }
+        val totalCost = com.example.util.CurrencyMath.sumRupees(items.map { it.lineTotalCost })
         val dateStr = invoiceDateOverride?.trim()?.takeIf { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
             ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val now = System.currentTimeMillis()

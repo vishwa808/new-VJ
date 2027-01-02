@@ -626,9 +626,14 @@ class FirestoreSyncManager(private val context: Context) {
             try {
                 var isInitialOrdersSnapshot = true
                 val ordersQuery = if (isAdminScope) {
-                    db.collection("orders").limit(300)
+                    db.collection("orders")
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
+                    db.collection("orders")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 ordersListenerReg = ordersQuery
                     .addSnapshotListener { snapshots, error ->
@@ -1013,9 +1018,14 @@ class FirestoreSyncManager(private val context: Context) {
         if (isAdminScope || cleanStaffId.isNotBlank()) {
             try {
                 val cashQuery = if (isAdminScope) {
-                    db.collection("cash_collections").limit(300)
+                    db.collection("cash_collections")
+                        .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("cash_collections").whereEqualTo("staffId", cleanStaffId).limit(200)
+                    db.collection("cash_collections")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 cashCollectionsListenerReg = cashQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1074,9 +1084,14 @@ class FirestoreSyncManager(private val context: Context) {
             // 6. Instant Order Payment Settlement Channel
             try {
                 val paymentsQuery = if (isAdminScope) {
-                    db.collection("payments").limit(300)
+                    db.collection("payments")
+                        .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(200)
+                    db.collection("payments")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 paymentsListenerReg = paymentsQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1109,9 +1124,14 @@ class FirestoreSyncManager(private val context: Context) {
             // 7. Instant Van Dispatch Manifests Channel (Admin -> Employee)
             try {
                 val dispatchQuery = if (isAdminScope) {
-                    db.collection("van_dispatches").limit(300)
+                    db.collection("van_dispatches")
+                        .orderBy("timestampLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("van_dispatches").whereEqualTo("staffId", cleanStaffId).limit(200)
+                    db.collection("van_dispatches")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .orderBy("timestampLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 vanDispatchesListenerReg = dispatchQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
@@ -1225,9 +1245,14 @@ class FirestoreSyncManager(private val context: Context) {
             // 9. Instant Return & Replacement Requests Channel (Employee <-> Admin)
             try {
                 val repQuery = if (isAdminScope) {
-                    db.collection("return_replacements").limit(300)
+                    db.collection("return_replacements")
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("return_replacements").whereEqualTo("requestedByStaffId", cleanStaffId).limit(200)
+                    db.collection("return_replacements")
+                        .whereEqualTo("requestedByStaffId", cleanStaffId)
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 replacementsListenerReg = repQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {

@@ -778,9 +778,14 @@ class LiveSyncForegroundService : Service() {
             try {
                 var isInitialOrdersSnapshot = true
                 val ordersQuery = if (isAdminScope) {
-                    db.collection("orders").limit(300)
+                    db.collection("orders")
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(com.example.data.firestore.FirestoreQueryBounds.ADMIN_HISTORY_LIMIT)
                 } else {
-                    db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
+                    db.collection("orders")
+                        .whereEqualTo("staffId", cleanStaffId)
+                        .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                        .limit(com.example.data.firestore.FirestoreQueryBounds.STAFF_HISTORY_LIMIT)
                 }
                 ordersListenerReg = ordersQuery.addSnapshotListener { snapshots, error ->
                     if (error != null) {
