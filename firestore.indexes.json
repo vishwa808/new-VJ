@@ -63,6 +63,22 @@
         { "fieldPath": "requestedByStaffId", "order": "ASCENDING" },
         { "fieldPath": "createdAtLong", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "shops",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "route", "order": "ASCENDING" },
+        { "fieldPath": "updatedAtLong", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "van_inventory",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "staffId", "order": "ASCENDING" },
+        { "fieldPath": "updatedAtLong", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
