@@ -155,6 +155,15 @@ object FirestoreQueryBounds {
         remoteUpdatedAtLong: Long,
         localUpdatedAtLong: Long
     ): Boolean = !(remoteExists && remoteUpdatedAtLong >= localUpdatedAtLong && localUpdatedAtLong > 0L)
+
+    fun resolveBackfillUpdatedAtLong(
+        existingUpdatedAtLong: Long?,
+        createdAtLong: Long?,
+        fallbackNowMs: Long = System.currentTimeMillis()
+    ): Long? {
+        if (existingUpdatedAtLong != null && existingUpdatedAtLong > 0L) return null
+        return createdAtLong?.takeIf { it > 0L } ?: fallbackNowMs
+    }
 }
 
 data class DirectoryDocObservation(
@@ -3876,6 +3885,7 @@ class FirestoreSyncManager(private val context: Context) {
                 "employeeId" to shop.registeredByStaffId.take(128),
                 "employeeName" to shop.registeredByStaffName.take(120),
                 "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to start,
                 "ownerUid" to uid
             )
             if (existing != null && existing.exists()) {
@@ -5057,6 +5067,7 @@ class FirestoreSyncManager(private val context: Context) {
                 "registeredByStaffName" to shop.registeredByStaffName.trim().take(120),
                 "createdAtLong" to shop.createdAt,
                 "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtLong" to System.currentTimeMillis(),
                 "ownerUid" to uid
             )
             db.collection("shops").document(shop.id).set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
@@ -5066,6 +5077,54 @@ class FirestoreSyncManager(private val context: Context) {
             throw ce
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun backfillLegacyUpdatedAtLong(): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val uid = requireAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Firebase Auth required."))
+        try {
+            var updatedCount = 0
+            var skippedCount = 0
+            val nowMs = System.currentTimeMillis()
+            for (collectionName in listOf("shops", "van_inventory")) {
+                val docs = db.collection(collectionName).get().await().documents
+                val pendingWrites = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+                for (doc in docs) {
+                    val existingUpdatedAt = doc.getLong("updatedAtLong")
+                    val createdAtLong = doc.getLong("createdAtLong")
+                    val resolved = FirestoreQueryBounds.resolveBackfillUpdatedAtLong(
+                        existingUpdatedAtLong = existingUpdatedAt,
+                        createdAtLong = createdAtLong,
+                        fallbackNowMs = nowMs
+                    )
+                    if (resolved == null) {
+                        skippedCount++
+                    } else {
+                        val patch = mapOf(
+                            "updatedAtLong" to resolved,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                            "ownerUid" to uid
+                        )
+                        pendingWrites.add(doc.reference to patch)
+                    }
+                }
+                for (chunk in pendingWrites.chunked(400)) {
+                    val batch = db.batch()
+                    for ((ref, patch) in chunk) {
+                        batch.set(ref, patch, SetOptions.merge())
+                    }
+                    batch.commit().await()
+                    updatedCount += chunk.size
+                }
+            }
+            if (updatedCount > 0) markServerWrite()
+            Result.success(updatedCount to skippedCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "shops/van_inventory")
             Result.failure(e)
         }
     }
