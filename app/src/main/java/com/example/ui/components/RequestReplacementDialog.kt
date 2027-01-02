@@ -65,9 +65,7 @@ fun RequestReplacementDialog(
 
     LaunchedEffect(order.id) {
         orderItems = viewModel.getOrderItems(order.id)
-        if (orderItems.isNotEmpty()) {
-            selectedItem = orderItems.first()
-        }
+        selectedItem = orderItems.firstOrNull()
     }
 
     AlertDialog(

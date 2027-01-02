@@ -488,13 +488,13 @@ fun SyncHealthScreen(
                     }
                 }
 
-                if (backupsListOpen && driveBackupRevisions.isNotEmpty()) {
-                    val latest = driveBackupRevisions.first()
+                val latestBackup = driveBackupRevisions.firstOrNull()
+                if (backupsListOpen && latestBackup != null) {
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = {
                             AppSoundEffectManager.playClick()
-                            viewModel.restoreBackupFromGoogleDrive(latest)
+                            viewModel.restoreBackupFromGoogleDrive(latestBackup)
                         },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
