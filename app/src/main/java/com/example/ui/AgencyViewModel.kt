@@ -40,7 +40,6 @@ import com.example.util.WhatsAppLaunchResult
 import com.example.util.AppSoundEffectManager
 import com.example.util.DeviceSecurityManager
 import com.example.util.DailyBackupManager
-import com.example.util.ThermalReceiptPrinter
 import com.example.ui.auth.AdminLiveOrderAlertState
 import com.example.ui.auth.AuthorizedEmailRecord
 import com.example.ui.auth.FirebaseAuthRoleResolver
@@ -178,10 +177,6 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     // Daylight High-Contrast Mode for dawn street deliveries
     private val _isSunlightModeEnabled = MutableStateFlow(false)
     val isSunlightModeEnabled: StateFlow<Boolean> = _isSunlightModeEnabled.asStateFlow()
-
-    // Mobile ESC/POS Thermal Receipt Print Preview & State
-    private val _activePrintedReceipt = MutableStateFlow<ThermalReceiptPrinter.FormattedReceipt?>(null)
-    val activePrintedReceipt: StateFlow<ThermalReceiptPrinter.FormattedReceipt?> = _activePrintedReceipt.asStateFlow()
 
     // Authentication State: Strict Admin vs Staff separate sessions (unauthenticated until explicit login)
     private val _isLoggedIn = MutableStateFlow(false)
@@ -4315,21 +4310,6 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
     fun applyQuickPieceIncrement(product: ProductEntity, piecesToAdd: Int = 1, variant: ProductVariantEntity? = null) {
         addToCart(product, piecesToAdd, unitType = "Piece", variant = variant)
         AppSoundEffectManager.playClick()
-    }
-
-    fun printThermalReceiptForOrder(order: OrderEntity, items: List<OrderItemEntity>, shop: ShopEntity?) {
-        viewModelScope.launch {
-            val formatted = withContext(Dispatchers.Default) {
-                ThermalReceiptPrinter.formatOrderReceipt(order, items, shop)
-            }
-            _activePrintedReceipt.value = formatted
-            AppSoundEffectManager.playCashDrawer()
-            _uiMessage.value = UiMessage.Success("Thermal Receipt generated for ${order.shopName} (UPI QR included)")
-        }
-    }
-
-    fun dismissPrintedReceipt() {
-        _activePrintedReceipt.value = null
     }
 
     /**

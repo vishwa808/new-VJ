@@ -15,7 +15,6 @@ import com.example.data.model.ShopEntity
 import com.example.ui.components.AddShopDialog
 import com.example.ui.components.LegalPrivacyNoticeDialog
 import com.example.ui.theme.MyApplicationTheme
-import com.example.util.ThermalReceiptPrinter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,64 +45,6 @@ class SecurityComplianceAndValidationTest {
         assertEquals("VJ Agency", appName)
         assertTrue("App name must be 30 chars or fewer", appName.length <= 30)
         assertFalse("App name must not be ALL CAPS", appName == appName.uppercase())
-    }
-
-    @Test
-    fun thermalReceiptPrinter_includesDeliveryChallanDisclaimer() {
-        val order = OrderEntity(
-            id = "ORD-AUDIT-001",
-            shopId = "SHOP-01",
-            shopName = "Sri Murugan Dairy Mart",
-            staffId = "USR-STAFF-01",
-            staffName = "Rajesh Kumar",
-            status = "DELIVERED_PAID",
-            totalAmount = 660.0,
-            totalRetailerMargin = 48.0,
-            paymentMode = "CASH",
-            cashReceived = 660.0,
-            idempotencyKey = "IDEMP-AUDIT-001",
-            createdAt = 1730000000000L
-        )
-        val items = listOf(
-            OrderItemEntity(
-                orderId = order.id,
-                productId = "PRD-01",
-                productName = "500ML MILK",
-                sku = "VJ-MLK-FC500",
-                unit = "Piece",
-                mrp = 29.5,
-                sellingPrice = 27.5,
-                quantity = 24,
-                lineTotal = 660.0,
-                lineRetailerMargin = 48.0
-            )
-        )
-        val shop = ShopEntity(
-            id = "SHOP-01",
-            name = "Sri Murugan Dairy Mart",
-            ownerName = "Murugan",
-            phone = "9840123456",
-            address = "12 Main Rd",
-            route = "Line 1",
-            registeredByStaffId = "USR-STAFF-01",
-            registeredByStaffName = "Rajesh Kumar"
-        )
-
-        val formatted = ThermalReceiptPrinter.formatOrderReceipt(
-            order = order,
-            items = items,
-            shop = shop
-        )
-
-        assertTrue(
-            "Receipt text must contain Delivery Challan / Estimate disclaimer",
-            formatted.receiptText.contains(ThermalReceiptPrinter.DELIVERY_CHALLAN_DISCLAIMER)
-        )
-        val escPosString = String(formatted.rawEscPosBytes, StandardCharsets.UTF_8)
-        assertTrue(
-            "ESC/POS raw bytes must contain Delivery Challan / Estimate disclaimer",
-            escPosString.contains("Not a Statutory GST Tax Invoice")
-        )
     }
 
     @Test

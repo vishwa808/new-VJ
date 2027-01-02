@@ -14,7 +14,6 @@ import com.example.data.model.UserRole
 import com.example.data.repository.AgencyRepository
 import com.example.data.repository.CartItem
 import com.example.ui.AgencyViewModel
-import com.example.util.ThermalReceiptPrinter
 import com.example.util.WhatsAppHelper
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -298,9 +297,5 @@ class ProductVariantTest {
         val whatsappMsg = WhatsAppHelper.generateStructuredOrderSummary(order, orderItems, testShop)
         assertTrue(whatsappMsg.contains("Color: Gold Pack"))
         assertTrue(whatsappMsg.contains("ARO-CURD-GLD"))
-
-        val receipt = ThermalReceiptPrinter.formatOrderReceipt(order, orderItems, testShop)
-        assertTrue(receipt.receiptText.contains("Color: Gold Pack"))
-        assertTrue(receipt.receiptText.contains("ARO-CURD-GLD"))
     }
 }

@@ -42,7 +42,6 @@ import com.example.ui.theme.CardSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryMuted
 import com.example.ui.theme.WarmOffWhite
-import com.example.util.ThermalReceiptPrinter
 
 /**
  * Compact in-app Privacy, Data Safety & Legal Notice modal.
@@ -97,8 +96,8 @@ fun LegalPrivacyNoticeDialog(
                 NoticeSectionCard(
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     iconTint = AlertAmber,
-                    title = "Billing & Thermal Receipt Disclaimer",
-                    body = "${ThermalReceiptPrinter.DELIVERY_CHALLAN_DISCLAIMER}. Receipts generated via Bluetooth ESC/POS or WhatsApp serve as daily delivery dispatch challans and cash collection acknowledgements."
+                    title = "Billing & Delivery Challan Disclaimer",
+                    body = "Delivery Challan / Estimate — Not a Statutory GST Tax Invoice. Receipts generated via WhatsApp serve as daily delivery dispatch challans and cash collection acknowledgements."
                 )
 
                 Text(
