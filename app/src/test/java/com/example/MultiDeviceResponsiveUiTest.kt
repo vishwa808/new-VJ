@@ -300,7 +300,6 @@ class MultiDeviceResponsiveUiTest {
                         order = sampleOrder,
                         onRequestReplacement = {},
                         onViewBill = {},
-                        onPrint = {},
                         onSendWhatsApp = {}
                     )
                 }
@@ -311,16 +310,14 @@ class MultiDeviceResponsiveUiTest {
         val badgeBounds = composeRule.onNodeWithTag("bill_badge_VJ-ORD-320-001").assertIsDisplayed().getUnclippedBoundsInRoot()
         val returnBounds = composeRule.onNodeWithTag("cold_chain_return_VJ-ORD-320-001").assertIsDisplayed().getUnclippedBoundsInRoot()
         val viewBounds = composeRule.onNodeWithTag("view_bill_VJ-ORD-320-001").assertIsDisplayed().getUnclippedBoundsInRoot()
-        val printBounds = composeRule.onNodeWithTag("print_bill_VJ-ORD-320-001").assertIsDisplayed().getUnclippedBoundsInRoot()
         val whatsappBounds = composeRule.onNodeWithTag("resend_whatsapp_VJ-ORD-320-001").assertIsDisplayed().getUnclippedBoundsInRoot()
 
         // Badge stays single-line nowrap
         assertTrue("CASH DELIVERED badge must stay single-line (< 32dp)", (badgeBounds.bottom - badgeBounds.top).value < 32f)
 
-        // 2x2 grid: Return & View on row 1, Print & WhatsApp on row 2 — WhatsApp is NEVER a narrow vertical green bar!
+        // Row 1: Return & View side-by-side; Row 2: wide Send WhatsApp button below Row 1
         assertTrue("Cold Chain Return and View Bill should be side-by-side", returnBounds.right <= viewBounds.left)
-        assertTrue("Print and Send WhatsApp should be side-by-side", printBounds.right <= whatsappBounds.left)
-        assertTrue("Row 2 buttons sit cleanly below Row 1", printBounds.top >= returnBounds.bottom)
+        assertTrue("Row 2 WhatsApp button sits cleanly below Row 1", whatsappBounds.top >= returnBounds.bottom)
         assertTrue(
             "Send WhatsApp button must have wide mobile width (>= 100dp), got ${whatsappBounds.right - whatsappBounds.left}",
             (whatsappBounds.right - whatsappBounds.left).value >= 100f
