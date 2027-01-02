@@ -113,7 +113,7 @@ object WhatsAppHelper {
         sb.appendLine("   (Send your next day order before 8:00 PM)")
         sb.appendLine("💳 *UPI ID:* vjagency@upi")
         sb.appendLine("❄️ *Keep Milk & Dairy Products Below 4°C*")
-        sb.appendLine("🙏 *நன்றி! மீண்டும் வருக! (Thank You!)*")
+        sb.appendLine(com.example.data.config.AppRemoteConfigManager.whatsappBillFooterText())
         sb.appendLine("════════════════════════════════")
 
         return sb.toString()

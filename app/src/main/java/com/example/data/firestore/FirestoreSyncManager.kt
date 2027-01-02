@@ -145,7 +145,7 @@ object FirestoreQueryBounds {
     const val CATALOG_LIMIT = 500L
 
     fun historyLimitForScope(isAdminScope: Boolean): Long =
-        if (isAdminScope) ADMIN_HISTORY_LIMIT else STAFF_HISTORY_LIMIT
+        com.example.data.config.AppRemoteConfigManager.effectiveSyncListenerLimit(isAdminScope)
 
     fun shopsLimitForScope(isAdminScope: Boolean): Long =
         if (isAdminScope) ADMIN_SHOPS_LIMIT else STAFF_SHOPS_LIMIT
@@ -609,6 +609,11 @@ class FirestoreSyncManager(private val context: Context) {
         skipManagedSnapshotChannels: Boolean = false,
         skipShopsChannel: Boolean = false
     ) {
+        if (com.example.data.config.AppRemoteConfigManager.isSyncKillSwitchEnabled()) {
+            Log.w(tag, "Skipping Firestore realtime listeners: Remote Config sync_kill_switch_enabled=true")
+            stopOperationalListeners()
+            return
+        }
         if (!hasVerifiedAuth()) {
             Log.w(tag, "Skipping Firestore realtime listeners: verified Firebase Auth required")
             stopOperationalListeners()

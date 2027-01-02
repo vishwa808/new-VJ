@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<defaultsMap>
+    <entry>
+        <key>sync_listener_limit</key>
+        <value>300</value>
+    </entry>
+    <entry>
+        <key>min_supported_version_code</key>
+        <value>1</value>
+    </entry>
+    <entry>
+        <key>maintenance_banner_enabled</key>
+        <value>false</value>
+    </entry>
+    <entry>
+        <key>maintenance_banner_text</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>sync_kill_switch_enabled</key>
+        <value>false</value>
+    </entry>
+    <entry>
+        <key>whatsapp_bill_footer_text</key>
+        <value>🙏 *நன்றி! மீண்டும் வருக! (Thank You!)*</value>
+    </entry>
+</defaultsMap>
