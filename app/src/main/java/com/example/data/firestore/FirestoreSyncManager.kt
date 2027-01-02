@@ -150,6 +150,21 @@ object FirestoreQueryBounds {
     fun shopsLimitForScope(isAdminScope: Boolean): Long =
         if (isAdminScope) ADMIN_SHOPS_LIMIT else STAFF_SHOPS_LIMIT
 
+    enum class CoreListenerOwner {
+        NONE,
+        FOREGROUND_SERVICE,
+        REPOSITORY_FALLBACK
+    }
+
+    fun resolveCoreListenerOwner(
+        isForegroundServiceRunning: Boolean,
+        isKillSwitchEnabled: Boolean
+    ): CoreListenerOwner = when {
+        isKillSwitchEnabled -> CoreListenerOwner.NONE
+        isForegroundServiceRunning -> CoreListenerOwner.FOREGROUND_SERVICE
+        else -> CoreListenerOwner.REPOSITORY_FALLBACK
+    }
+
     fun shouldApplyVanInventoryUpdate(
         remoteExists: Boolean,
         remoteUpdatedAtLong: Long,
@@ -934,7 +949,8 @@ class FirestoreSyncManager(private val context: Context) {
         if (isAdminScope) {
             try {
                 inwardPurchasesListenerReg = db.collection("supplier_inward_purchases")
-                    .limit(300)
+                    .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(FirestoreQueryBounds.historyLimitForScope(true))
                     .addSnapshotListener { snapshots, error ->
                     if (error != null) {
                         val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
@@ -1609,6 +1625,11 @@ class FirestoreSyncManager(private val context: Context) {
             Log.w(tag, "fetchDriveFolderConfigOnce failed: ${e.message}")
             null
         }
+    }
+
+    fun stopShopsListener() {
+        shopsListenerReg?.remove()
+        shopsListenerReg = null
     }
 
     fun stopOperationalListeners() {

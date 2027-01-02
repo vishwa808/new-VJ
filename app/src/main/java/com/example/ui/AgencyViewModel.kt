@@ -1479,6 +1479,19 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
                     if (cloudAuthorized && fgsState.lastHeartbeatAtMs > 0L && _lastRealtimePing.value != fgsState.lastHeartbeatAtMs) {
                         _lastRealtimePing.value = fgsState.lastHeartbeatAtMs
                     }
+                    if (fgsState.isForegroundServiceRunning) {
+                        if (repoOrdersSnapshotJob?.isActive == true) {
+                            repoOrdersSnapshotJob?.cancel()
+                            repoOrdersSnapshotJob = null
+                            firestoreSyncManager.repoOrdersSnapshotActive = false
+                        }
+                        if (repoProductsSnapshotJob?.isActive == true) {
+                            repoProductsSnapshotJob?.cancel()
+                            repoProductsSnapshotJob = null
+                            firestoreSyncManager.repoProductsSnapshotActive = false
+                        }
+                        firestoreSyncManager.stopShopsListener()
+                    }
                     val fgsOnline = cloudAuthorized && (
                         fgsState.status == LiveSyncHealthStatus.LIVE_SYNCED ||
                             fgsState.activeCoreListenerCount > 0
@@ -1620,8 +1633,14 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         repoProductsSnapshotJob?.cancel()
         repoVanInventorySnapshotJob?.cancel()
 
-        val fgsOwnsCoreListeners = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning
-        if (!fgsOwnsCoreListeners) {
+        val coreOwner = com.example.data.firestore.FirestoreQueryBounds.resolveCoreListenerOwner(
+            isForegroundServiceRunning = LiveSyncStatusRegistry.SyncStatusStateFlow.value.isForegroundServiceRunning,
+            isKillSwitchEnabled = com.example.data.config.AppRemoteConfigManager.isSyncKillSwitchEnabled()
+        )
+        if (coreOwner == com.example.data.firestore.FirestoreQueryBounds.CoreListenerOwner.NONE) {
+            return
+        }
+        if (coreOwner == com.example.data.firestore.FirestoreQueryBounds.CoreListenerOwner.REPOSITORY_FALLBACK) {
         repoOrdersSnapshotJob = viewModelScope.launch {
             repository.observeLiveOrdersSnapshot(
                 isAdminScope = isAdminScope,
