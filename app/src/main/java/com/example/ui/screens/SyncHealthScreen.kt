@@ -354,6 +354,27 @@ fun SyncHealthScreen(
                         color = ForestGreen
                     )
                 }
+                if (isAdminSession) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            AppSoundEffectManager.playClick()
+                            viewModel.runAdminLegacyTimestampBackfill()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_admin_backfill_legacy_timestamps")
+                    ) {
+                        Text(
+                            text = "Backfill Legacy Timestamps (Admin)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrimaryInk
+                        )
+                    }
+                }
             }
         }
 

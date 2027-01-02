@@ -231,7 +231,7 @@ service cloud.firestore {
                'registeredByStaffId', 'registeredByStaffName',
                'employeeId', 'employeeName',
                'lastDeliveryStatus', 'lastVisitedByEmployeeId', 'lastVisitedByEmployeeName', 'lastVisitedAt',
-               'latitude', 'longitude', 'createdAt', 'createdAtLong', 'updatedAt', 'ownerUid'
+               'latitude', 'longitude', 'createdAt', 'createdAtLong', 'updatedAt', 'updatedAtLong', 'ownerUid'
              ]) &&
              data.shopId is string && data.shopId == shopId && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
@@ -255,6 +255,7 @@ service cloud.firestore {
              (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
              (!('createdAtLong' in data) || data.createdAtLong is number) &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
+             (!('updatedAtLong' in data) || (data.updatedAtLong is number && data.updatedAtLong >= 0)) &&
              (!('ownerUid' in data) || (data.ownerUid is string && (data.ownerUid == request.auth.uid || isAgencyAdmin())));
     }
 
@@ -876,7 +877,8 @@ service cloud.firestore {
                          : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidId(staffId) &&
-                       (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
+                       ((resource == null && isBootstrappedAdmin()) ||
+                        (resource != null && (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory())));
     }
 
     match /authorized_emails/{emailKey} {
@@ -897,7 +899,8 @@ service cloud.firestore {
                          : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidEmailDocId(emailKey) &&
-                       (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory());
+                       ((resource == null && isBootstrappedAdmin()) ||
+                        (resource != null && (resource.data.role == 'ADMIN' ? isBootstrappedAdmin() : canManageStaffDirectory())));
     }
 
     match /users/{userId} {
@@ -924,7 +927,8 @@ service cloud.firestore {
                          : canManageStaffDirectory());
       allow delete: if isAuthenticated() &&
                        isValidUserProfileDocId(userId) &&
-                       (resource.data.role == 'admin' ? isBootstrappedAdmin() : canManageStaffDirectory());
+                       ((resource == null && isBootstrappedAdmin()) ||
+                        (resource != null && (resource.data.role == 'admin' ? isBootstrappedAdmin() : canManageStaffDirectory())));
     }
 
     match /cash_collections/{collectionId} {

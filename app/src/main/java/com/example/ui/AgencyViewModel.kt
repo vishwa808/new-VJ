@@ -1121,6 +1121,22 @@ class AgencyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun runAdminLegacyTimestampBackfill() {
+        if (_activeAdminSession.value == null) {
+            _uiMessage.value = UiMessage.Error("Only Admin can run legacy timestamp backfill.")
+            return
+        }
+        viewModelScope.launch {
+            _uiMessage.value = UiMessage.Info("Scanning legacy shops & van_inventory timestamps...")
+            val res = firestoreSyncManager.backfillLegacyUpdatedAtLong()
+            res.onSuccess { (updated, skipped) ->
+                _uiMessage.value = UiMessage.Success("Legacy backfill complete: updated $updated, skipped $skipped.")
+            }.onFailure { err ->
+                _uiMessage.value = UiMessage.Error("Legacy backfill failed: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
     fun retryFailedOutboxEvents() {
         viewModelScope.launch {
             val resetCount = withContext(Dispatchers.IO) {
