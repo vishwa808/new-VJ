@@ -116,10 +116,16 @@ class FirestoreLiveSnapshotRepository(
             return flowOf(LiveSnapshotState.Standby)
         }
 
+        val limitCount = com.example.data.firestore.FirestoreQueryBounds.historyLimitForScope(isAdminScope)
         val query = if (isAdminScope) {
-            db.collection("orders").limit(300)
+            db.collection("orders")
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(limitCount)
         } else {
-            db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(200)
+            db.collection("orders")
+                .whereEqualTo("staffId", cleanStaffId)
+                .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(limitCount)
         }
 
         return callbackFlow {
