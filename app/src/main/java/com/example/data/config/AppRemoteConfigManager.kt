@@ -100,6 +100,11 @@ object AppRemoteConfigManager {
 
     fun isSyncKillSwitchEnabled(): Boolean = _snapshot.value.syncKillSwitchEnabled
 
+    fun shouldResumeSyncOnKillSwitchTransition(
+        previousKillSwitchEnabled: Boolean,
+        currentKillSwitchEnabled: Boolean
+    ): Boolean = previousKillSwitchEnabled && !currentKillSwitchEnabled
+
     fun whatsappBillFooterText(): String = _snapshot.value.whatsappBillFooterText
 
     fun resetToDefaultsForTest() {

@@ -95,6 +95,7 @@ class LiveSyncForegroundService : Service() {
     private var heartbeatJob: Job? = null
     private var outboxObserverJob: Job? = null
     private var scopeObserverJob: Job? = null
+    private var remoteConfigObserverJob: Job? = null
     private var outboxFlushJob: Job? = null
 
     @Volatile
@@ -173,6 +174,7 @@ class LiveSyncForegroundService : Service() {
         attachFirebaseAuthObserver()
         startScopeObserver()
         startOutboxQueueObserver()
+        startRemoteConfigObserver()
         startFifteenSecondHeartbeatLoop()
 
         LiveSyncStatusRegistry.updateState {
@@ -243,6 +245,7 @@ class LiveSyncForegroundService : Service() {
         heartbeatJob?.cancel()
         outboxObserverJob?.cancel()
         scopeObserverJob?.cancel()
+        remoteConfigObserverJob?.cancel()
         outboxFlushJob?.cancel()
         detachFirebaseAuthObserver()
         stopAllListeners()
@@ -346,6 +349,36 @@ class LiveSyncForegroundService : Service() {
                         lastScopeKey = nextKey
                         rebindSnapshotListeners(config, reason = "SCOPE_UPDATED")
                     }
+                }
+        }
+    }
+
+    private fun startRemoteConfigObserver() {
+        remoteConfigObserverJob?.cancel()
+        remoteConfigObserverJob = serviceScope.launch {
+            var previousKillSwitch = com.example.data.config.AppRemoteConfigManager.isSyncKillSwitchEnabled()
+            com.example.data.config.AppRemoteConfigManager.snapshot
+                .map { it.syncKillSwitchEnabled }
+                .distinctUntilChanged()
+                .collect { currentKillSwitch ->
+                    if (currentKillSwitch && !previousKillSwitch) {
+                        stopAllListeners()
+                        updateSyncState(
+                            reason = "REMOTE_CONFIG_KILL_SWITCH",
+                            pingHealthy = false,
+                            reconnecting = false
+                        )
+                    } else if (com.example.data.config.AppRemoteConfigManager.shouldResumeSyncOnKillSwitchTransition(
+                            previousKillSwitchEnabled = previousKillSwitch,
+                            currentKillSwitchEnabled = currentKillSwitch
+                        )
+                    ) {
+                        reinitializeCloudSync(
+                            reason = "REMOTE_CONFIG_KILL_SWITCH_CLEARED",
+                            forceReconnectNetwork = false
+                        )
+                    }
+                    previousKillSwitch = currentKillSwitch
                 }
         }
     }

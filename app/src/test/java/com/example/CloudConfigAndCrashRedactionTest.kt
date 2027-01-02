@@ -80,4 +80,32 @@ class CloudConfigAndCrashRedactionTest {
         assertFalse(AppRemoteConfigManager.isVersionSupported(currentVersionCode = 33))
         assertTrue(AppRemoteConfigManager.isVersionSupported(currentVersionCode = 34))
     }
+
+    @Test
+    fun `shouldResumeSyncOnKillSwitchTransition triggers only on true to false edge`() {
+        assertTrue(
+            AppRemoteConfigManager.shouldResumeSyncOnKillSwitchTransition(
+                previousKillSwitchEnabled = true,
+                currentKillSwitchEnabled = false
+            )
+        )
+        assertFalse(
+            AppRemoteConfigManager.shouldResumeSyncOnKillSwitchTransition(
+                previousKillSwitchEnabled = false,
+                currentKillSwitchEnabled = false
+            )
+        )
+        assertFalse(
+            AppRemoteConfigManager.shouldResumeSyncOnKillSwitchTransition(
+                previousKillSwitchEnabled = false,
+                currentKillSwitchEnabled = true
+            )
+        )
+        assertFalse(
+            AppRemoteConfigManager.shouldResumeSyncOnKillSwitchTransition(
+                previousKillSwitchEnabled = true,
+                currentKillSwitchEnabled = true
+            )
+        )
+    }
 }
