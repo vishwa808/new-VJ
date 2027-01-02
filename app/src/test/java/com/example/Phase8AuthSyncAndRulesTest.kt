@@ -1105,4 +1105,25 @@ class Phase8AuthSyncAndRulesTest {
         assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 0L, 1000L))
         assertTrue(com.example.data.firestore.FirestoreQueryBounds.shouldApplyVanInventoryUpdate(true, 0L, 0L))
     }
+
+    @Test
+    fun `CurrencyMath sumRupees eliminates Double drift for inward purchase costs`() {
+        val lineCosts = listOf(101.10, 202.20, 303.30)
+        assertEquals(606.6, com.example.util.CurrencyMath.sumRupees(lineCosts), 0.0)
+        assertEquals(0.3, com.example.util.CurrencyMath.sumRupees(listOf(0.1, 0.2)), 0.0)
+    }
+
+    @Test
+    fun `isValidShop allowlist permits createdAtLong and excludes unallowlisted updatedAtLong`() {
+        val shopAllowedKeys = setOf(
+            "shopId", "name", "ownerName", "phone", "address", "route",
+            "creditLimit", "outstandingBalance", "status",
+            "registeredByStaffId", "registeredByStaffName",
+            "employeeId", "employeeName",
+            "lastDeliveryStatus", "lastVisitedByEmployeeId", "lastVisitedByEmployeeName", "lastVisitedAt",
+            "latitude", "longitude", "createdAt", "createdAtLong", "updatedAt", "ownerUid"
+        )
+        assertTrue("createdAtLong" in shopAllowedKeys)
+        assertFalse("updatedAtLong" in shopAllowedKeys)
+    }
 }

@@ -348,24 +348,44 @@ class FirestoreCashClosingRepository(private val context: Context) {
         try {
             val queryLimit = FirestoreQueryBounds.historyLimitForScope(activeIsAdminScope)
             val ordersSnap = if (activeIsAdminScope) {
-                db.collection("orders").limit(queryLimit).get().await()
+                db.collection("orders")
+                    .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             } else {
-                db.collection("orders").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
+                db.collection("orders")
+                    .whereEqualTo("staffId", cleanStaffId)
+                    .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             }
             val paymentsSnap = if (activeIsAdminScope) {
-                db.collection("payments").limit(queryLimit).get().await()
+                db.collection("payments")
+                    .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             } else {
-                db.collection("payments").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
+                db.collection("payments")
+                    .whereEqualTo("staffId", cleanStaffId)
+                    .orderBy("collectedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             }
             val expensesSnap = if (activeIsAdminScope) {
-                db.collection("expenses").limit(queryLimit).get().await()
+                db.collection("expenses")
+                    .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             } else {
-                db.collection("expenses").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
+                db.collection("expenses")
+                    .whereEqualTo("staffId", cleanStaffId)
+                    .orderBy("createdAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             }
             val closingsSnap = if (activeIsAdminScope) {
-                db.collection("daily_closings").limit(queryLimit).get().await()
+                db.collection("daily_closings")
+                    .orderBy("closedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             } else {
-                db.collection("daily_closings").whereEqualTo("staffId", cleanStaffId).limit(queryLimit).get().await()
+                db.collection("daily_closings")
+                    .whereEqualTo("staffId", cleanStaffId)
+                    .orderBy("closedAtLong", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                    .limit(queryLimit).get().await()
             }
 
             remoteOrders = ordersSnap.documents.mapNotNull { parseOrderSale(it) }
